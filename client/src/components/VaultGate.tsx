@@ -10,7 +10,12 @@ import {
   Server,
   ShieldCheck,
 } from "lucide-react";
-import { isTauriRuntime, syncLogin, syncRegister } from "../lib/tauri";
+import {
+  isTauriRuntime,
+  syncCheckHealth,
+  syncLogin,
+  syncRegister,
+} from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 
 export const VaultGate: React.FC = () => {
@@ -27,7 +32,7 @@ export const VaultGate: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
-  const [serverUrl, setServerUrl] = useState("https://sync.portus.local");
+  const [serverUrl, setServerUrl] = useState("");
   const [email, setEmail] = useState("");
   const [deviceName, setDeviceName] = useState(() =>
     typeof navigator !== "undefined" && navigator.platform
@@ -36,6 +41,11 @@ export const VaultGate: React.FC = () => {
   );
 
   const [busy, setBusy] = useState(false);
+  const [testingConn, setTestingConn] = useState(false);
+  const [connStatus, setConnStatus] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const isSetup = !vaultStatus.initialized;
@@ -96,6 +106,33 @@ export const VaultGate: React.FC = () => {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    setError(null);
+    setConnStatus(null);
+    if (!serverUrl.trim()) {
+      setError(
+        "Please enter your Sync Server URL first (e.g. https://sync.example.com or http://192.168.1.10:8080)."
+      );
+      return;
+    }
+    setTestingConn(true);
+    try {
+      const res = await syncCheckHealth(serverUrl.trim());
+      setServerUrl(res.serverUrl);
+      setConnStatus({
+        ok: true,
+        text: `Connected (${res.serverUrl} • status: ${res.status}, db: ${res.db})`,
+      });
+    } catch (err) {
+      setConnStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTestingConn(false);
     }
   };
 
@@ -167,6 +204,7 @@ export const VaultGate: React.FC = () => {
             onClick={() => {
               setMode("local");
               setError(null);
+              setConnStatus(null);
             }}
             className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
               mode === "local"
@@ -182,6 +220,7 @@ export const VaultGate: React.FC = () => {
             onClick={() => {
               setMode("sync");
               setError(null);
+              setConnStatus(null);
             }}
             className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
               mode === "sync"
@@ -325,16 +364,43 @@ export const VaultGate: React.FC = () => {
               <label className="mb-1 block text-xs font-medium text-slate-300">
                 Self-Hosted Sync Server URL
               </label>
-              <div className="relative">
-                <Server className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-                <input
-                  type="url"
-                  value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
-                  placeholder="https://sync.example.com"
-                  className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] py-2 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
-                />
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Server className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                  <input
+                    type="url"
+                    value={serverUrl}
+                    onChange={(e) => {
+                      setServerUrl(e.target.value);
+                      setConnStatus(null);
+                    }}
+                    placeholder="https://sync.example.com or http://192.168.1.10:8080"
+                    className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] py-2 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={testingConn || busy}
+                  onClick={() => void handleTestConnection()}
+                  className="shrink-0 rounded-lg border border-slate-700 bg-[#161c2c] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-[#1e263b] disabled:opacity-50"
+                >
+                  {testingConn ? "Testing..." : "Test Connection"}
+                </button>
               </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Enter the base server URL only (do not append /health or /api/v1).
+              </p>
+              {connStatus && (
+                <div
+                  className={`mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] break-words ${
+                    connStatus.ok
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                      : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                  }`}
+                >
+                  {connStatus.text}
+                </div>
+              )}
             </div>
 
             <div>

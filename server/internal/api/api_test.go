@@ -471,3 +471,52 @@ func TestSyncPushPullLWWAndPaginationAndWebSocket(t *testing.T) {
 		t.Fatalf("expected empty pull at head, got %+v", emptyPull)
 	}
 }
+
+func TestServerRealTCPHealth(t *testing.T) {
+	srv := setupTestServer(t)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	addr := ln.Addr().String()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.App.Listener(ln)
+	}()
+	t.Cleanup(func() {
+		srv.Hub.CloseAll()
+		_ = srv.App.Shutdown()
+	})
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	var resp *http.Response
+	for i := 0; i < 20; i++ {
+		resp, err = client.Get(fmt.Sprintf("http://%s/health", addr))
+		if err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("GET /health failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read /health body: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from /health, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	var health models.HealthResponse
+	if err := json.Unmarshal(raw, &health); err != nil {
+		t.Fatalf("unmarshal /health JSON: %v (raw=%s)", err, string(raw))
+	}
+	if health.Status != "ok" || health.DB != "sqlite" {
+		t.Fatalf("unexpected health payload: %+v", health)
+	}
+}
+

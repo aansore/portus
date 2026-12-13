@@ -49,7 +49,7 @@ func Load() (*Config, error) {
 	jwtSecret := os.Getenv("JWT_SECRET")
 	if strings.TrimSpace(jwtSecret) == "" {
 		if strings.EqualFold(env, "production") || strings.EqualFold(env, "prod") {
-			return nil, fmt.Errorf("JWT_SECRET must be set in production")
+			return nil, fmt.Errorf("JWT_SECRET must be set in production (copy .env.example to .env and set JWT_SECRET=$(openssl rand -hex 32))")
 		}
 		generated, err := generateRandomHex(32)
 		if err != nil {
@@ -57,6 +57,8 @@ func Load() (*Config, error) {
 		}
 		jwtSecret = generated
 		log.Println("WARNING: JWT_SECRET not set; using auto-generated ephemeral secret (sessions will reset on restart)")
+	} else if strings.TrimSpace(jwtSecret) == "replace-with-a-64-char-hex-secret" {
+		log.Println("WARNING: JWT_SECRET is set to the example placeholder value; replace it immediately with `openssl rand -hex 32`")
 	}
 
 	accessTTL, err := parseDurationEnv("ACCESS_TOKEN_TTL", 15*time.Minute)

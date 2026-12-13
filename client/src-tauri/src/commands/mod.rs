@@ -7,9 +7,9 @@ use crate::{
     error::Result,
     models::{
         AppSettings, ConnectionHistory, Host, HostGroup, KeyDeployResult, PlatformInfo,
-        PortForwardRule, SftpListResult, SftpOpenResult, Snippet, SnippetExecHostResult,
-        SshConfigImportResult, SshKey, SyncDevice, SyncResult, SyncStatus, TerminalSessionInfo,
-        TunnelStats, UpdateInfo, VaultStatus,
+        PortForwardRule, ServerHealth, SftpListResult, SftpOpenResult, Snippet,
+        SnippetExecHostResult, SshConfigImportResult, SshKey, SyncDevice, SyncResult, SyncStatus,
+        TerminalSessionInfo, TunnelStats, UpdateInfo, VaultStatus,
     },
     mosh, pty,
     sftp::SftpManager,
@@ -496,6 +496,14 @@ pub async fn tunnel_status_list(state: State<'_, AppState>) -> Result<Vec<Tunnel
 // ============================================================================
 // Sync Commands
 // ============================================================================
+
+#[tauri::command]
+pub async fn sync_check_health(
+    state: State<'_, AppState>,
+    server_url: String,
+) -> Result<ServerHealth> {
+    state.sync.check_health(server_url).await
+}
 
 #[tauri::command]
 pub async fn sync_register(

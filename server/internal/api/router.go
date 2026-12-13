@@ -47,6 +47,7 @@ func NewServer(cfg *config.Config, store storage.Store, opts ...Options) *Server
 
 	app := fiber.New(fiber.Config{
 		AppName:               "Portus Sync & Update Server",
+		Network:               fiber.NetworkTCP,
 		DisableStartupMessage: true,
 		BodyLimit:             16 * 1024 * 1024,
 		ErrorHandler: func(c *fiber.Ctx, err error) error {

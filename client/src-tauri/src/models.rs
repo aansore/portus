@@ -303,6 +303,14 @@ pub struct SyncStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ServerHealth {
+    pub status: String,
+    pub db: String,
+    pub server_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncResult {
     pub pushed: usize,
     pub pulled: usize,
@@ -391,6 +399,13 @@ pub struct UpdaterProgressEvent {
 // ============================================================================
 // Contract A Server Wire Models (snake_case)
 // ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ServerHealthResponse {
+    pub status: String,
+    pub db: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -490,6 +505,7 @@ pub struct ServerDeviceInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct DevicesResponse {
+    #[serde(default)]
     pub devices: Vec<ServerDeviceInfo>,
 }
 
@@ -527,7 +543,9 @@ pub struct SyncItemWithCursor {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct SyncPushResponse {
+    #[serde(default)]
     pub accepted: Vec<String>,
+    #[serde(default)]
     pub conflicts: Vec<SyncItemWithCursor>,
     pub server_cursor: i64,
 }
@@ -535,6 +553,7 @@ pub struct SyncPushResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct SyncPullResponse {
+    #[serde(default)]
     pub items: Vec<SyncItemWithCursor>,
     pub server_cursor: i64,
     pub has_more: bool,

@@ -188,53 +188,84 @@ portus/
 
 ---
 
-## Quick Start
+## Quick Start & Connection Guide (服务端部署与客户端连接完整流程)
 
-### 1. Self-Hosted Server (`docker compose up -d` via GHCR)
+### 1. 自托管服务端部署 (Self-Hosted Server via GHCR)
 
-`server/docker-compose.yml` pulls the prebuilt multi-arch (`linux/amd64`, `linux/arm64`) image `ghcr.io/aansore/portus-server` directly — no local Go toolchain or reverse proxy container required:
+`server/docker-compose.yml` 直接拉取 GHCR 预构建的多架构镜像 `ghcr.io/aansore/portus-server`（支持 `linux/amd64` 与 `linux/arm64`），无需在服务器上安装 Go 编译环境，也不绑定 Caddy 容器（反向代理与 HTTPS 可由宿主机 Caddy / Nginx 独立接管）。
+
+#### 步骤 1：准备配置文件
 
 ```bash
 cd server
 cp .env.example .env
 ```
 
-Edit `server/.env`:
-- Set `PORTUS_VERSION=latest` (or pin a specific release tag such as `0.1.1`)
-- Set `PORTUS_ENV=production`
-- Set `PORTUS_BIND=127.0.0.1` if placing a reverse proxy (Caddy / Nginx / Traefik) on the same host, or `0.0.0.0` to expose `:8080` directly
-- Generate a strong `JWT_SECRET`:
-  ```bash
-  openssl rand -hex 32
-  ```
-- Optionally configure `UPDATER_GITHUB_REPO=aansore/portus` and `UPDATER_PROXY_DOWNLOAD` (see [Updater Setup Guide](docs/UPDATER_SETUP.md)).
+编辑 `server/.env`（重点核对以下参数）：
 
-Start the server (default SQLite with WAL persistence in the `portus_data` volume):
+| 环境变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.1.1`） |
+| `PORTUS_ENV` | `production` | 运行环境；`production` 下强制校验 `JWT_SECRET` |
+| `PORTUS_BIND` | `0.0.0.0` | 宿主机监听地址；**直接通过 IP/局域网访问填 `0.0.0.0`**，本机前置 Caddy/Nginx 反代建议填 `127.0.0.1` |
+| `PORT` | `8080` | **宿主机对外映射端口**（容器内部始终监听 `8080`，可安全改写为如 `18080` 而不会导致端口错位） |
+| `JWT_SECRET` | **必填** | JWT 签名密钥；请先执行 `openssl rand -hex 32` 生成 64 位随机十六进制字符串填入 |
+| `DB_DRIVER` | `sqlite` | 数据库后端；默认嵌入式 `sqlite`（数据持久化于 `portus_data` 卷的 `/data/portus.db`），团队版可改为 `postgres` |
+| `UPDATER_GITHUB_REPO` | `aansore/portus` | 客户端检查更新的 GitHub 仓库 |
+| `UPDATER_PROXY_DOWNLOAD` | `false` | 设为 `true` 时可通过自托管服务端代理转发更新安装包下载流量（需同步设置 `UPDATER_PUBLIC_BASE_URL`） |
+
+快速生成密钥并写入 `.env` 示例：
 
 ```bash
+sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" .env
+```
+
+#### 步骤 2：启动服务端并验证健康检查
+
+```bash
+# 拉取最新镜像并后台启动（默认 SQLite）
+docker compose pull
 docker compose up -d
 ```
 
-To use **PostgreSQL 16** instead of SQLite, set `DB_DRIVER=postgres` and `DATABASE_URL=postgres://portus:<password>@postgres:5432/portus?sslmode=disable` in `server/.env`, then launch with the `postgres` profile:
+如团队使用 **PostgreSQL 16**，请在 `.env` 中设置 `DB_DRIVER=postgres` 与 `DATABASE_URL=postgres://portus:<password>@postgres:5432/portus?sslmode=disable`，然后执行：
 
 ```bash
+docker compose --profile postgres pull
 docker compose --profile postgres up -d
 ```
 
-Verify the server is healthy:
+验证容器运行状态、日志及 `/health` 接口：
 
 ```bash
-curl -i http://127.0.0.1:8080/health
-# {"status":"ok","db":"sqlite"}
+# 1. 确认容器状态为 Up (healthy)
+docker compose ps
+
+# 2. 查看启动日志（应看到 "Portus server listening on :8080 (db=sqlite)"）
+docker compose logs -f portus-server
+
+# 3. 本机健康检查（加 --noproxy '*' 可避免宿主机代理环境变量干扰）
+curl --noproxy '*' -i http://127.0.0.1:${PORT:-8080}/health
 ```
 
-#### Reverse Proxy & Automatic HTTPS (Caddy Reference Configuration)
+健康检查成功返回示例：
 
-Place **Caddy 2** (or Nginx/Traefik) in front of `127.0.0.1:8080` to terminate TLS automatically and proxy WebSocket real-time sync (`/api/v1/sync/ws`) plus streaming updates (`/api/v1/updates/download`):
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"status":"ok","db":"sqlite"}
+```
+
+#### 步骤 3（生产环境推荐）：配置反向代理与自动 HTTPS
+
+同步端到端加密流量和实时 WebSocket（`/api/v1/sync/ws`）建议在公网环境下通过 **Caddy 2** 或 **Nginx** 终结 HTTPS：
+
+**Caddy 2 参考配置 (`/etc/caddy/Caddyfile`)：**
 
 ```caddyfile
 sync.example.com {
-    encode zstd gzip
+    encode gzip
 
     header {
         X-Content-Type-Options "nosniff"
@@ -249,10 +280,38 @@ sync.example.com {
 }
 ```
 
-> [!TIP]
-> `flush_interval -1` ensures Caddy disables response buffering for `/api/v1/sync/ws` WebSocket notifications and `UPDATER_PROXY_DOWNLOAD=true` binary streams. When fronting with Caddy on the same machine, set `PORTUS_BIND=127.0.0.1` in `server/.env` so port `8080` is not exposed directly on public interfaces.
+**Nginx 参考配置：**
 
-#### Running the Server Without Docker
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name sync.example.com;
+
+    # ssl_certificate / ssl_certificate_key ...
+    client_max_body_size 20m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # WebSocket (/api/v1/sync/ws) & Updater 下载流透传必需
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+> [!TIP]
+> - Caddy 中设置 `flush_interval -1`、Nginx 中设置 `proxy_buffering off` 与 `Upgrade`/`Connection` 头，可确保 `/api/v1/sync/ws` 实时推送与 `UPDATER_PROXY_DOWNLOAD=true` 安装包流式下载正常工作。
+> - 若反向代理与 Portus 运行在同一台机器上，建议在 `server/.env` 中设置 `PORTUS_BIND=127.0.0.1`，并在防火墙/安全组仅开放 `80`/`443`；若客户端不经过域名反代而直接连接 IP:端口，则需设置 `PORTUS_BIND=0.0.0.0` 并放行宿主机 `${PORT}`（默认 `8080`）端口。
+
+#### 无 Docker 环境直接源码运行
 
 ```bash
 cd server
@@ -261,7 +320,58 @@ JWT_SECRET=$(openssl rand -hex 32) SQLITE_PATH=./portus.db go run ./cmd/server
 
 ---
 
-### 2. Desktop Development
+### 2. 客户端配置与连接流程 (Client Setup & Multi-Device Sync)
+
+#### 场景 A：首次使用（第一台设备注册云端账号）
+
+你可以采用以下任一方式完成首台设备接入：
+
+- **方式 1：启动向导直接注册同步（推荐）**
+  1. 打开 Portus 客户端，在 **Portus Vault** 页面顶部切换至 **Sync Server** 标签页，模式选择 **Register**。
+  2. **Self-Hosted Sync Server URL**：填写服务端**纯基础地址**（例如 `https://sync.example.com` 或无反代内网直连 `http://192.168.1.10:8080`）。**不要**自行在末尾拼接 `/health` 或 `/api/v1`。
+  3. 点击输入框右侧的 **Test Connection** 按钮，确认提示绿色 `Connected (... • status: ok, db: sqlite)`。
+  4. 填写 **Email**、**Master Password** 与 **Device Name**（例如 `MacBook Pro`）。
+     > [!IMPORTANT]
+     > **Master Password（主密码）** 仅在本地通过 `Argon2id + HKDF-SHA256` 派生 SQLCipher 与 AES-256-GCM 密钥，**永不会上传到服务端**。请务必牢记该主密码，多端同步时必须输入完全相同的主密码。
+  5. 点击 **Create Account & Initialize**，客户端会自动完成账号注册、初始化本地加密库并建立 WebSocket 实时同步。
+
+- **方式 2：先建本地 Vault，稍后再开启同步**
+  1. 在 **Create Vault** 标签页设置主密码并初始化本地加密库。
+  2. 进入主界面左侧/底部 **Settings -> E2EE Self-Hosted Sync Server**，切换为 **Register New Account**。
+  3. 输入服务端基础 URL 并点击 **Test Connection** 验证连通，再输入 Email、**与本地 Vault 一致的 Master Password** 与设备名，点击 **Register & Sync**。
+
+#### 场景 B：新增设备接入（多端同步）
+
+1. 在第二台电脑或手机打开 Portus，于 **Portus Vault** 切换到 **Sync Server -> Sign In & Pull**（若本地已建库，则进入 **Settings -> E2EE Self-Hosted Sync Server -> Login Existing Account**）。
+2. 输入**同一服务端基础 URL**，先点 **Test Connection** 确认可达。
+3. 输入注册时的 **Email** 与**完全一致的 Master Password**，点击 **Sign In & Pull Encrypted Vault**。
+4. 客户端向服务端请求账号 `kdf_salt` 与参数后在本地重新派生 `sync_enc_key`，拉取加密数据并在本地解密还原 Hosts、Groups、SSH Keys、Snippets 与 Port Forwarding 规则。
+
+#### 场景 C：已授权设备管理 & 自托管在线更新（桌面端）
+
+- **查看与远程吊销设备**：登录同步后，在 **Settings -> E2EE Self-Hosted Sync Server -> Authorized Devices** 查看所有已登录设备的在线状态与最后活跃时间；点击目标设备右侧 **Revoke** 可立即作废其 JWT/Refresh Token 并踢下线。
+- **配置自托管更新源（可选）**：桌面端进入 **Settings -> Updates & About Portus -> Custom Self-Hosted Updater Server URL**，填写服务端基础地址（例如 `https://sync.example.com`），客户端会自动请求 `/api/v1/updates/{{target}}/{{arch}}/{{current_version}}` 并使用内置 Ed25519 公钥校验签名。
+
+---
+
+### 3. 常见问题排查 (Troubleshooting)
+
+1. **`curl: (56) Recv failure: Connection reset by peer`**
+   - **端口映射错位（常见于旧版 `docker-compose.yml`）**：旧版中 `.env` 修改了 `PORT`（如 `PORT=18080`）会导致容器内部改监听 `18080`，而端口映射仍写死 `...:8080`，容器外部访问就会立刻被 RST 重置。请更新 `docker-compose.yml`（容器内部 `PORT` 固定 `"8080"`，仅宿主机侧使用 `${PORT:-8080}:8080`）后重启 `docker compose up -d`。
+   - **缺少 `JWT_SECRET` 导致重启循环**：`PORTUS_ENV=production` 时未设置 `JWT_SECRET` 会让服务退出重启；请检查 `docker compose logs portus-server` 并确认 `.env` 中已写入 `openssl rand -hex 32` 生成的密钥。
+   - **协议/代理干扰**：确认没有用 `http://` 访问只开 HTTPS 的端口，或终端存在代理时使用 `curl --noproxy '*' -i http://127.0.0.1:${PORT:-8080}/health` 测试。
+2. **客户端报错 `HTTP request error: error decoding response body` 或 `expected JSON ... but received HTML`**
+   - 请先使用输入框旁的 **Test Connection** 检查 `/health`：如果服务端地址填成了其他网站/反代默认欢迎页/Cloudflare 拦截页、或路径写错，服务端返回了 HTML 或空响应体，即会触发解码错误。最新客户端会明确提示实际 HTTP 状态码、`Content-Type` 及响应体预览片段。
+   - **HTTP 跳转 HTTPS**：若反代将 `http://` `301/302` 重定向至 `https://`，`POST` 登录/注册请求可能被重定向为 `GET` 并返回 `405` 或 HTML 页面；请在客户端直接填写 `https://...`。
+   - **响应压缩**：Portus 客户端已内置纯 Rust `gzip` / `deflate` / `brotli` 自动解压（如 Caddy 开启了 `zstd` 且反代强制压缩，建议在反代配置中仅启用 `encode gzip`）。
+3. **Docker 运行报 `sqlite: unable to open database file: out of memory (14)`**
+   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 WAL 文件；请执行 `docker compose pull && docker compose up -d` 升级至包含 `docker-entrypoint.sh` 自动修正权限的最新 `0.1.1` / `latest` 镜像。
+
+---
+
+## Client Development
+
+### Desktop Development
 
 #### Prerequisites
 - **Node.js 22+** and **npm**
@@ -303,7 +413,7 @@ npx @tauri-apps/cli@2 build
 
 ---
 
-### 3. Mobile Development (Android & iOS)
+### Mobile Development (Android & iOS)
 
 #### Android
 1. Install **JDK 17**, **Android Studio / SDK**, and **Android NDK**, and export `ANDROID_HOME` and `NDK_HOME`.

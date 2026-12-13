@@ -9,6 +9,7 @@ import type {
   KeyDeployResult,
   PlatformInfo,
   PortForwardRule,
+  ServerHealth,
   SftpListResult,
   SftpOpenResult,
   SftpProgressEvent,
@@ -285,7 +286,7 @@ const previewState: BrowserPreviewState = {
       name: "Browser Preview Session",
       platform: "web",
       osVersion: navigator.platform || "browser",
-      appVersion: "0.1.0",
+      appVersion: "0.1.1",
       lastSeenAt: nowIso(),
       createdAt: nowIso(),
       revoked: false,
@@ -1154,6 +1155,22 @@ export function tunnelStatusList(): Promise<TunnelStats[]> {
 // Sync Commands
 // ============================================================================
 
+export function syncCheckHealth(serverUrl: string): Promise<ServerHealth> {
+  return invokeCmd("sync_check_health", { serverUrl }, () => {
+    const trimmed = serverUrl.trim().replace(/\/+$/, "");
+    if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+      throw new Error(
+        "Sync server URL must start with http:// or https:// (for example: http://192.168.1.10:8080 or https://sync.example.com)"
+      );
+    }
+    return {
+      status: "ok",
+      db: "sqlite",
+      serverUrl: trimmed,
+    };
+  });
+}
+
 export function syncRegister(
   serverUrl: string,
   email: string,
@@ -1287,7 +1304,7 @@ export function updaterCheck(
   return invokeCmd("updater_check", { serverUrl: serverUrl ?? null }, () => ({
     supported: false,
     available: false,
-    currentVersion: "0.1.0",
+    currentVersion: "0.1.1",
   }));
 }
 
@@ -1312,7 +1329,7 @@ export function appPlatformInfo(): Promise<PlatformInfo> {
       arch: "wasm",
       isMobile: isNarrow,
       isDesktop: !isNarrow,
-      appVersion: "0.1.0",
+      appVersion: "0.1.1",
     };
   });
 }

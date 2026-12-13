@@ -109,6 +109,7 @@ pub fn run() {
             commands::tunnel_stop,
             commands::tunnel_status_list,
             // Sync
+            commands::sync_check_health,
             commands::sync_register,
             commands::sync_login,
             commands::sync_logout,

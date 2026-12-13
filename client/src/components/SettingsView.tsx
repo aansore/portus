@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { UpdaterController } from "../hooks/useUpdater";
 import {
+  syncCheckHealth,
   syncLogin,
   syncLogout,
   syncRegister,
@@ -43,7 +44,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const pushToast = usePortusStore((s) => s.pushToast);
 
   const [serverUrl, setServerUrl] = useState(
-    syncStatus.serverUrl || settings.customServerUrl || "https://sync.portus.local"
+    syncStatus.serverUrl || settings.customServerUrl || ""
   );
   const [email, setEmail] = useState(syncStatus.email || "");
   const [masterPassword, setMasterPassword] = useState("");
@@ -52,6 +53,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   );
   const [syncMode, setSyncMode] = useState<"login" | "register">("login");
   const [syncBusy, setSyncBusy] = useState(false);
+  const [testingConn, setTestingConn] = useState(false);
+  const [connStatus, setConnStatus] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [customFontMode, setCustomFontMode] = useState(
     () => matchFontPreset(settings.fontFamily) === "custom"
   );
@@ -84,6 +90,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
         title: "Biometric toggle failed",
         message: err instanceof Error ? err.message : String(err),
       });
+    }
+  };
+
+  const handleTestConnection = async () => {
+    setConnStatus(null);
+    if (!serverUrl.trim()) {
+      setConnStatus({
+        ok: false,
+        text: "Please enter a Sync Server URL (e.g. https://sync.example.com or http://192.168.1.10:8080).",
+      });
+      return;
+    }
+    setTestingConn(true);
+    try {
+      const res = await syncCheckHealth(serverUrl.trim());
+      setServerUrl(res.serverUrl);
+      setConnStatus({
+        ok: true,
+        text: `Connected to ${res.serverUrl} (status: ${res.status}, db: ${res.db})`,
+      });
+    } catch (err) {
+      setConnStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTestingConn(false);
     }
   };
 
@@ -515,14 +548,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <input
-                  type="url"
-                  value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
-                  placeholder="https://sync.portus.local"
-                  className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
-                />
+              <div className="space-y-2">
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    value={serverUrl}
+                    onChange={(e) => {
+                      setServerUrl(e.target.value);
+                      setConnStatus(null);
+                    }}
+                    placeholder="https://sync.example.com or http://192.168.1.10:8080"
+                    className="flex-1 rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={testingConn || syncBusy}
+                    onClick={() => void handleTestConnection()}
+                    className="shrink-0 rounded-lg border border-slate-700 bg-[#161c2c] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-[#1e263b] disabled:opacity-50"
+                  >
+                    {testingConn ? "Testing..." : "Test Connection"}
+                  </button>
+                </div>
+                {connStatus && (
+                  <div
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] break-words ${
+                      connStatus.ok
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                        : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                    }`}
+                  >
+                    {connStatus.text}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <input
                   type="email"
                   value={email}
@@ -546,11 +606,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 />
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-[11px] text-slate-500">
                   <ShieldAlert className="h-3.5 w-3.5 text-emerald-400" />
-                  Master password derives keys locally; server stores AES-GCM
-                  ciphertext only.
+                  Enter base server URL (do not append /health or /api/v1).
+                  Master password derives keys locally.
                 </span>
                 <button
                   type="submit"
@@ -576,7 +636,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               Updates &amp; About Portus
             </div>
             <div className="rounded-md border border-slate-800 bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-slate-300">
-              v{platform?.appVersion ?? "0.1.0"} • {platform?.os ?? "desktop"} (
+              v{platform?.appVersion ?? "0.1.1"} • {platform?.os ?? "desktop"} (
               {platform?.arch ?? "x86_64"})
             </div>
           </div>

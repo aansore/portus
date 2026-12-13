@@ -192,6 +192,12 @@ export interface SyncStatus {
   lastError?: string | null;
 }
 
+export interface ServerHealth {
+  status: string;
+  db: string;
+  serverUrl: string;
+}
+
 export interface SyncResult {
   pushed: number;
   pulled: number;

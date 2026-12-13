@@ -1,9 +1,9 @@
-use std::{sync::Arc, time::Duration};
+use std::{error::Error as StdError, sync::Arc, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Utc;
 use futures_util::StreamExt;
-use reqwest::{Method, StatusCode};
+use reqwest::{header::CONTENT_TYPE, Method, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{watch, Mutex, RwLock};
@@ -18,9 +18,9 @@ use crate::{
     error::{PortusError, Result},
     models::{
         AuthResponse, DevicesResponse, KdfParams, KdfParamsRequest, KdfParamsResponse,
-        LoginRequest, RefreshRequest, RefreshResponse, RegisterRequest, SyncDevice,
-        SyncPullResponse, SyncPushItem, SyncPushRequest, SyncPushResponse, SyncResult, SyncStatus,
-        WsSyncAvailableMessage,
+        LoginRequest, RefreshRequest, RefreshResponse, RegisterRequest, ServerHealth,
+        ServerHealthResponse, SyncDevice, SyncPullResponse, SyncPushItem, SyncPushRequest,
+        SyncPushResponse, SyncResult, SyncStatus, WsSyncAvailableMessage,
     },
     storage::VaultStorage,
 };
@@ -91,6 +91,30 @@ impl SyncManager {
         })
     }
 
+    pub async fn check_health(&self, server_url: String) -> Result<ServerHealth> {
+        let base_url = normalize_server_url(&server_url)?;
+        let url = format!("{base_url}/health");
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format_reqwest_error("Server health check", &url, e))?;
+        let health: ServerHealthResponse =
+            decode_json_response(resp, "Server health check").await?;
+        if !health.status.eq_ignore_ascii_case("ok") {
+            return Err(PortusError::Sync(format!(
+                "Server health check at {url} returned status '{}' (db: {})",
+                health.status, health.db
+            )));
+        }
+        Ok(ServerHealth {
+            status: health.status,
+            db: health.db,
+            server_url: base_url,
+        })
+    }
+
     pub async fn register(
         self: &Arc<Self>,
         app: AppHandle,
@@ -140,22 +164,24 @@ impl SyncManager {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
         };
 
-        let resp = self
-            .http
-            .post(format!("{base_url}/api/v1/auth/register"))
-            .json(&payload)
-            .send()
-            .await?;
+        let url = format!("{base_url}/api/v1/auth/register");
+        let resp = match self.http.post(&url).json(&payload).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let err = format_reqwest_error("Registration", &url, e);
+                self.set_last_error(Some(err.to_string())).await;
+                return Err(err);
+            }
+        };
 
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            let msg = format!("Registration failed ({status}): {body}");
-            self.set_last_error(Some(msg.clone())).await;
-            return Err(PortusError::Sync(msg));
-        }
+        let auth: AuthResponse = match decode_json_response(resp, "Registration").await {
+            Ok(v) => v,
+            Err(e) => {
+                self.set_last_error(Some(e.to_string())).await;
+                return Err(e);
+            }
+        };
 
-        let auth: AuthResponse = resp.json().await?;
         let sync_enc_key_b64 = Zeroizing::new(B64.encode(keys.sync_enc_key));
         self.persist_auth_session(&base_url, &email, &dev_name, &auth, Some(&sync_enc_key_b64))?;
         self.set_last_error(None).await;
@@ -182,22 +208,31 @@ impl SyncManager {
         };
 
         // 1. Fetch server KDF params
-        let kdf_resp = self
+        let kdf_url = format!("{base_url}/api/v1/auth/kdf-params");
+        let kdf_resp = match self
             .http
-            .post(format!("{base_url}/api/v1/auth/kdf-params"))
+            .post(&kdf_url)
             .json(&KdfParamsRequest {
                 email: email.clone(),
             })
             .send()
-            .await?;
-        if !kdf_resp.status().is_success() {
-            let status = kdf_resp.status();
-            let body = kdf_resp.text().await.unwrap_or_default();
-            let msg = format!("Failed to fetch KDF parameters ({status}): {body}");
-            self.set_last_error(Some(msg.clone())).await;
-            return Err(PortusError::Sync(msg));
-        }
-        let kdf: KdfParamsResponse = kdf_resp.json().await?;
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let err = format_reqwest_error("Fetch KDF parameters", &kdf_url, e);
+                self.set_last_error(Some(err.to_string())).await;
+                return Err(err);
+            }
+        };
+        let kdf: KdfParamsResponse =
+            match decode_json_response(kdf_resp, "Fetch KDF parameters").await {
+                Ok(v) => v,
+                Err(e) => {
+                    self.set_last_error(Some(e.to_string())).await;
+                    return Err(e);
+                }
+            };
         let salt_bytes = B64
             .decode(&kdf.kdf_salt)
             .map_err(|e| PortusError::Sync(format!("Invalid server kdf_salt: {e}")))?;
@@ -214,21 +249,23 @@ impl SyncManager {
             os_version: os_version_string(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
         };
-        let login_resp = self
-            .http
-            .post(format!("{base_url}/api/v1/auth/login"))
-            .json(&login_req)
-            .send()
-            .await?;
+        let login_url = format!("{base_url}/api/v1/auth/login");
+        let login_resp = match self.http.post(&login_url).json(&login_req).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                let err = format_reqwest_error("Sync login", &login_url, e);
+                self.set_last_error(Some(err.to_string())).await;
+                return Err(err);
+            }
+        };
 
-        if !login_resp.status().is_success() {
-            let status = login_resp.status();
-            let body = login_resp.text().await.unwrap_or_default();
-            let msg = format!("Sync login failed ({status}): {body}");
-            self.set_last_error(Some(msg.clone())).await;
-            return Err(PortusError::Sync(msg));
-        }
-        let auth: AuthResponse = login_resp.json().await?;
+        let auth: AuthResponse = match decode_json_response(login_resp, "Sync login").await {
+            Ok(v) => v,
+            Err(e) => {
+                self.set_last_error(Some(e.to_string())).await;
+                return Err(e);
+            }
+        };
 
         // 4. Initialize or unlock local vault
         if !self.storage.is_initialized() {
@@ -605,22 +642,17 @@ impl SyncManager {
                 PortusError::Sync("Refresh token missing; please sign in again".into())
             })?;
 
+        let url = format!("{base_url}/api/v1/auth/refresh");
         let resp = self
             .http
-            .post(format!("{base_url}/api/v1/auth/refresh"))
+            .post(&url)
             .json(&RefreshRequest { refresh_token })
             .send()
-            .await?;
+            .await
+            .map_err(|e| format_reqwest_error("Session refresh", &url, e))?;
 
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(PortusError::Sync(format!(
-                "Session expired or device revoked ({status}): {body}"
-            )));
-        }
-
-        let refreshed: RefreshResponse = resp.json().await?;
+        let refreshed: RefreshResponse =
+            decode_json_response(resp, "Session expired or device revoked").await?;
         self.storage
             .save_sync_kv("access_token", Some(&refreshed.access_token))?;
         self.storage
@@ -642,27 +674,23 @@ impl SyncManager {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| PortusError::Sync("Not logged into sync server".into()))?;
 
+        let url = format!("{base_url}{path}");
+        let context = format!("Sync request ({path})");
+
         for attempt in 0..2 {
-            let mut req = self
-                .http
-                .request(method.clone(), format!("{base_url}{path}"))
-                .bearer_auth(&token);
+            let mut req = self.http.request(method.clone(), &url).bearer_auth(&token);
             if let Some(b) = body {
                 req = req.json(b);
             }
-            let resp = req.send().await?;
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format_reqwest_error(&context, &url, e))?;
             if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
                 token = self.refresh_tokens(base_url).await?;
                 continue;
             }
-            if !resp.status().is_success() {
-                let status = resp.status();
-                let txt = resp.text().await.unwrap_or_default();
-                return Err(PortusError::Sync(format!(
-                    "Sync server error ({status}) on {path}: {txt}"
-                )));
-            }
-            return Ok(resp.json::<R>().await?);
+            return decode_json_response(resp, &context).await;
         }
 
         Err(PortusError::Sync(
@@ -678,22 +706,28 @@ impl SyncManager {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| PortusError::Sync("Not logged into sync server".into()))?;
 
+        let url = format!("{base_url}{path}");
+        let context = format!("Sync request ({path})");
+
         for attempt in 0..2 {
             let resp = self
                 .http
-                .request(method.clone(), format!("{base_url}{path}"))
+                .request(method.clone(), &url)
                 .bearer_auth(&token)
                 .send()
-                .await?;
+                .await
+                .map_err(|e| format_reqwest_error(&context, &url, e))?;
             if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
                 token = self.refresh_tokens(base_url).await?;
                 continue;
             }
             if !resp.status().is_success() {
                 let status = resp.status();
+                let final_url = resp.url().to_string();
                 let txt = resp.text().await.unwrap_or_default();
+                let preview = collapse_preview(txt.as_bytes(), 240);
                 return Err(PortusError::Sync(format!(
-                    "Sync server error ({status}) on {path}: {txt}"
+                    "{context} failed ({status}) from {final_url}: {preview}"
                 )));
             }
             return Ok(());
@@ -709,19 +743,163 @@ impl SyncManager {
     }
 }
 
+fn format_reqwest_error(context: &str, url: &str, err: reqwest::Error) -> PortusError {
+    let mut chain = vec![err.to_string()];
+    let mut cur: Option<&(dyn StdError + 'static)> = StdError::source(&err);
+    while let Some(src) = cur {
+        let s = src.to_string();
+        if chain.last() != Some(&s) {
+            chain.push(s);
+        }
+        cur = src.source();
+    }
+    PortusError::Sync(format!(
+        "{context} failed connecting to {url}: {}",
+        chain.join(": ")
+    ))
+}
+
+fn collapse_preview(bytes: &[u8], max_chars: usize) -> String {
+    let lossy = String::from_utf8_lossy(bytes);
+    let mut out = String::new();
+    let mut last_space = false;
+    for ch in lossy.trim().chars() {
+        let mapped = if ch.is_whitespace() { ' ' } else { ch };
+        if mapped == ' ' {
+            if last_space || out.is_empty() {
+                continue;
+            }
+            last_space = true;
+        } else {
+            last_space = false;
+        }
+        if out.chars().count() >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(mapped);
+    }
+    out
+}
+
+fn parse_json_body<T: DeserializeOwned>(
+    status: StatusCode,
+    url: &str,
+    content_type: &str,
+    body: &[u8],
+    context: &str,
+) -> Result<T> {
+    let ct_display = if content_type.trim().is_empty() {
+        "<none>"
+    } else {
+        content_type.trim()
+    };
+    let preview = collapse_preview(body, 240);
+
+    if !status.is_success() {
+        let detail = if preview.is_empty() {
+            "<empty body>".to_string()
+        } else {
+            preview
+        };
+        return Err(PortusError::Sync(format!(
+            "{context} failed ({status}) from {url}: {detail}"
+        )));
+    }
+
+    if preview.is_empty() {
+        return Err(PortusError::Sync(format!(
+            "{context} received an empty HTTP {status} response from {url}. Verify the Sync Server URL points to a running Portus server."
+        )));
+    }
+
+    match serde_json::from_slice::<T>(body) {
+        Ok(val) => Ok(val),
+        Err(serde_err) => {
+            let ct_lower = content_type.to_ascii_lowercase();
+            let preview_lower = preview.to_ascii_lowercase();
+            if ct_lower.contains("text/html")
+                || ct_lower.contains("application/xhtml")
+                || preview_lower.starts_with("<!doctype")
+                || preview_lower.starts_with("<html")
+                || preview_lower.starts_with("<?xml")
+            {
+                return Err(PortusError::Sync(format!(
+                    "{context} expected JSON from {url} (HTTP {status}, content-type: {ct_display}), but received HTML. Check your Sync Server URL and reverse proxy (Caddy/Nginx) configuration."
+                )));
+            }
+            Err(PortusError::Sync(format!(
+                "{context} received invalid JSON from {url} (HTTP {status}, content-type: {ct_display}): {serde_err}. Body preview: {preview}"
+            )))
+        }
+    }
+}
+
+async fn decode_json_response<T: DeserializeOwned>(
+    resp: reqwest::Response,
+    context: &str,
+) -> Result<T> {
+    let status = resp.status();
+    let url = resp.url().to_string();
+    let content_type = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| format_reqwest_error(context, &url, e))?;
+    parse_json_body(status, &url, &content_type, &body, context)
+}
+
 fn normalize_server_url(raw: &str) -> Result<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
+    let mut s = raw.trim().trim_end_matches('/').to_string();
+    if s.is_empty() {
         return Err(PortusError::InvalidInput(
-            "Sync server URL cannot be empty".into(),
+            "Sync server URL cannot be empty (example: https://sync.example.com or http://192.168.1.10:8080)".into(),
         ));
     }
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+
+    loop {
+        let lower = s.to_ascii_lowercase();
+        if lower.ends_with("/health") {
+            let new_len = s.len() - "/health".len();
+            s.truncate(new_len);
+        } else if lower.ends_with("/api/v1") {
+            let new_len = s.len() - "/api/v1".len();
+            s.truncate(new_len);
+        } else {
+            break;
+        }
+        s = s.trim_end_matches('/').to_string();
+    }
+
+    let lower = s.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
         return Err(PortusError::InvalidInput(
-            "Sync server URL must start with http:// or https://".into(),
+            "Sync server URL must start with http:// or https:// (for example: http://192.168.1.10:8080 or https://sync.example.com)".into(),
         ));
     }
-    Ok(trimmed.to_string())
+
+    if lower.starts_with("http://") && !s.starts_with("http://") {
+        s = format!("http://{}", &s[7..]);
+    } else if lower.starts_with("https://") && !s.starts_with("https://") {
+        s = format!("https://{}", &s[8..]);
+    }
+
+    let host_part = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .unwrap_or("");
+    if host_part.is_empty() {
+        return Err(PortusError::InvalidInput(
+            "Sync server URL must include a hostname or IP address (for example: http://192.168.1.10:8080 or https://sync.example.com)".into(),
+        ));
+    }
+
+    Ok(s)
 }
 
 fn to_ws_url(http_url: &str) -> String {
@@ -751,13 +929,31 @@ mod tests {
     #[test]
     fn sync_url_and_ws_conversion() {
         assert_eq!(
-            normalize_server_url("https://sync.portus.local/").unwrap(),
-            "https://sync.portus.local"
+            normalize_server_url("https://sync.example.com/").unwrap(),
+            "https://sync.example.com"
+        );
+        assert_eq!(
+            normalize_server_url("http://192.168.1.10:8080/health").unwrap(),
+            "http://192.168.1.10:8080"
+        );
+        assert_eq!(
+            normalize_server_url("http://192.168.1.10:8080/health/").unwrap(),
+            "http://192.168.1.10:8080"
+        );
+        assert_eq!(
+            normalize_server_url("https://sync.example.com/api/v1/").unwrap(),
+            "https://sync.example.com"
+        );
+        assert_eq!(
+            normalize_server_url("  HTTP://127.0.0.1:8080/API/V1/  ").unwrap(),
+            "http://127.0.0.1:8080"
         );
         assert!(normalize_server_url("ftp://bad").is_err());
+        assert!(normalize_server_url("").is_err());
+        assert!(normalize_server_url("https:///health").is_err());
         assert_eq!(
-            to_ws_url("https://sync.portus.local"),
-            "wss://sync.portus.local"
+            to_ws_url("https://sync.example.com"),
+            "wss://sync.example.com"
         );
         assert_eq!(to_ws_url("http://127.0.0.1:8080"), "ws://127.0.0.1:8080");
     }
@@ -771,5 +967,132 @@ mod tests {
         let pt = decrypt_b64(&key, &nonce, &ct, aad).unwrap();
         assert_eq!(pt, json);
         assert!(decrypt_b64(&key, &nonce, &ct, b"group:h-123").is_err());
+    }
+
+    #[test]
+    fn parse_json_body_decodes_go_server_contract() {
+        let health: ServerHealthResponse = parse_json_body(
+            StatusCode::OK,
+            "http://127.0.0.1:8080/health",
+            "application/json",
+            br#"{"status":"ok","db":"sqlite"}"#,
+            "Health",
+        )
+        .unwrap();
+        assert_eq!(health.status, "ok");
+        assert_eq!(health.db, "sqlite");
+
+        let auth: AuthResponse = parse_json_body(
+            StatusCode::CREATED,
+            "http://127.0.0.1:8080/api/v1/auth/register",
+            "application/json",
+            br#"{"user_id":"u1","device_id":"d1","kdf_salt":"c2FsdA==","kdf_params":{"memory_kib":65536,"iterations":3,"parallelism":1},"access_token":"jwt","refresh_token":"ref","expires_in":900}"#,
+            "Register",
+        )
+        .unwrap();
+        assert_eq!(auth.user_id, "u1");
+        assert_eq!(auth.kdf_params.memory_kib, 65536);
+
+        let kdf: KdfParamsResponse = parse_json_body(
+            StatusCode::OK,
+            "http://127.0.0.1:8080/api/v1/auth/kdf-params",
+            "application/json",
+            br#"{"kdf_salt":"c2FsdA==","kdf_params":{"memory_kib":65536,"iterations":3,"parallelism":1}}"#,
+            "KDF",
+        )
+        .unwrap();
+        assert_eq!(kdf.kdf_salt, "c2FsdA==");
+
+        let devices: DevicesResponse = parse_json_body(
+            StatusCode::OK,
+            "http://127.0.0.1:8080/api/v1/devices",
+            "application/json",
+            br#"{"devices":[{"id":"d1","name":"Laptop","platform":"linux","os_version":"linux-x86_64","app_version":"0.1.1","last_seen_at":"2026-12-13T13:59:16.808061378Z","created_at":"2026-12-13T13:59:16.571564546Z","revoked":false,"is_current":true}]}"#,
+            "Devices",
+        )
+        .unwrap();
+        assert_eq!(devices.devices.len(), 1);
+        assert!(devices.devices[0].is_current);
+
+        let push: SyncPushResponse = parse_json_body(
+            StatusCode::OK,
+            "http://127.0.0.1:8080/api/v1/sync/push",
+            "application/json",
+            br#"{"accepted":["h1"],"conflicts":[],"server_cursor":1}"#,
+            "Push",
+        )
+        .unwrap();
+        assert_eq!(push.accepted, vec!["h1"]);
+        assert_eq!(push.server_cursor, 1);
+
+        let pull: SyncPullResponse = parse_json_body(
+            StatusCode::OK,
+            "http://127.0.0.1:8080/api/v1/sync/pull",
+            "application/json",
+            br#"{"items":[{"id":"h1","item_type":"host","ciphertext":"Y2lwaGVy","nonce":"bm9uY2U=","version":1,"deleted":false,"updated_at":"2026-12-13T13:57:00.123456789Z","server_cursor":1}],"server_cursor":1,"has_more":false}"#,
+            "Pull",
+        )
+        .unwrap();
+        assert_eq!(pull.items.len(), 1);
+        assert!(!pull.has_more);
+
+        let refresh: RefreshResponse = parse_json_body(
+            StatusCode::OK,
+            "http://127.0.0.1:8080/api/v1/auth/refresh",
+            "application/json",
+            br#"{"access_token":"jwt2","refresh_token":"ref2","expires_in":900}"#,
+            "Refresh",
+        )
+        .unwrap();
+        assert_eq!(refresh.access_token, "jwt2");
+    }
+
+    #[test]
+    fn parse_json_body_reports_html_empty_and_malformed_diagnostics() {
+        let empty_err = parse_json_body::<ServerHealthResponse>(
+            StatusCode::OK,
+            "https://sync.example.com/health",
+            "application/json",
+            b"   ",
+            "Server health check",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(empty_err.contains("empty HTTP 200 OK"), "{empty_err}");
+
+        let html_err = parse_json_body::<AuthResponse>(
+            StatusCode::OK,
+            "https://sync.example.com/api/v1/auth/login",
+            "text/html; charset=utf-8",
+            b"<!DOCTYPE html><html><body>Welcome to Nginx</body></html>",
+            "Sync login",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(html_err.contains("received HTML"), "{html_err}");
+
+        let bad_json_err = parse_json_body::<AuthResponse>(
+            StatusCode::OK,
+            "https://sync.example.com/api/v1/auth/login",
+            "application/json",
+            br#"{"unexpected":"shape"}"#,
+            "Sync login",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(bad_json_err.contains("invalid JSON"), "{bad_json_err}");
+        assert!(bad_json_err.contains("Body preview:"), "{bad_json_err}");
+
+        let http_err = parse_json_body::<AuthResponse>(
+            StatusCode::BAD_GATEWAY,
+            "https://sync.example.com/api/v1/auth/login",
+            "text/plain",
+            b"upstream refused",
+            "Sync login",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(http_err.contains("502 Bad Gateway"), "{http_err}");
+        assert!(http_err.contains("upstream refused"), "{http_err}");
     }
 }
