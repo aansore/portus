@@ -12,10 +12,9 @@ use russh::{
     client::{self, Config, Handle, Handler, KeyboardInteractiveAuthResponse, Msg},
     Channel,
 };
-use russh_keys::{
-    agent::client::AgentClient, decode_secret_key, key::PrivateKeyWithHashAlg, ssh_key,
-    Certificate, HashAlg,
-};
+#[cfg(unix)]
+use russh_keys::agent::client::AgentClient;
+use russh_keys::{decode_secret_key, key::PrivateKeyWithHashAlg, ssh_key, Certificate, HashAlg};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,

@@ -43,9 +43,9 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM3OUU5N0YzNzZCMjY0RjgKUldUNFpMSjI4NWVleDh6WTdBaUFXVElPMy96cDJQZGpKWDhVRDk5TnlGYnhxTmwwMExFdlhmT2wK",
       "endpoints": [
-        "https://updates.portus.local/api/v1/updates/{{target}}/{{arch}}/{{current_version}}"
+        "https://github.com/aansore/portus/releases/latest/download/latest.json"
       ]
     }
   }

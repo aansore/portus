@@ -22,20 +22,27 @@ permissions:
   packages: write
 
 jobs:
-  build-server-docker:
-    name: Server Docker (multi-arch)
+  prepare-release:
+    name: Prepare Release Metadata
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      is_latest: ${{ steps.meta.outputs.is_latest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Resolve release metadata
+      - name: Resolve release metadata and ensure GitHub Release exists
         id: meta
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
+          set -euo pipefail
           if [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
           elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
@@ -53,10 +60,38 @@ jobs:
           if [ "$PRERELEASE" = "true" ]; then
             IS_LATEST="false"
           fi
+
+          cat > "${RUNNER_TEMP}/release-notes.md" << EOF
+          Portus ${TAG} release.
+
+          - Self-hosted Docker server image: \`ghcr.io/${{ github.repository_owner }}/portus-server:${VERSION}\`
+          - Desktop installers (\`.AppImage\`, \`.deb\`, \`.rpm\`, \`.msi\`, \`.exe\`, \`.dmg\`), desktop updater manifest (\`latest.json\`), and Android packages (\`.apk\`, \`.aab\`) attached below.
+          EOF
+
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            EXTRA_FLAGS=()
+            if [ "$PRERELEASE" = "true" ]; then
+              EXTRA_FLAGS+=(--prerelease)
+            fi
+            gh release create "$TAG" \
+              --title "Portus ${TAG}" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md" \
+              --target "${GITHUB_SHA}" \
+              "${EXTRA_FLAGS[@]}"
+          fi
+
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
+
+  build-server-docker:
+    name: Server Docker (multi-arch)
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -80,8 +115,8 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=raw,value=${{ steps.meta.outputs.version }},enable=${{ github.event_name == 'workflow_dispatch' }}
-            type=raw,value=latest,enable=${{ steps.meta.outputs.is_latest == 'true' }}
+            type=raw,value=${{ needs.prepare-release.outputs.version }},enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=latest,enable=${{ needs.prepare-release.outputs.is_latest == 'true' }}
             type=sha,prefix=sha-
 
       - name: Build and push multi-arch server image
@@ -98,6 +133,7 @@ jobs:
 
   build-desktop:
     name: Desktop (${{ matrix.label }})
+    needs: prepare-release
     runs-on: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -119,28 +155,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Resolve release metadata
-        id: meta
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
-        run: |
-          if [ -n "$INPUT_TAG" ]; then
-            TAG="$INPUT_TAG"
-          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            APP_VERSION=$(jq -r '.version' client/src-tauri/tauri.conf.json)
-            TAG="v${APP_VERSION}"
-          fi
-          PRERELEASE="false"
-          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
-            PRERELEASE="true"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
-
       - name: Install Linux Tauri system dependencies
         if: matrix.platform == 'ubuntu-22.04'
         run: |
@@ -154,6 +168,36 @@ jobs:
             libxdo-dev \
             libssl-dev \
             libfuse2
+
+      - name: Set up Windows OpenSSL build environment (Strawberry Perl)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Strawberry\perl\bin\perl.exe')) {
+            choco install strawberryperl -y --no-progress
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value 'C:\Strawberry\perl\bin'
+          Add-Content -Path $env:GITHUB_ENV -Value 'OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe'
+          Add-Content -Path $env:GITHUB_ENV -Value 'OPENSSL_RUST_USE_NASM=0'
+
+      - name: Import Windows Authenticode certificate (self-signed or CA)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if ($env:WINDOWS_CERTIFICATE_BASE64 -and $env:WINDOWS_CERTIFICATE_PASSWORD) {
+            $pfxPath = Join-Path $env:RUNNER_TEMP 'portus-win.pfx'
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+            $securePwd = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+            $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $securePwd
+            $thumbprint = ($cert | Select-Object -First 1).Thumbprint
+            Add-Content -Path $env:GITHUB_ENV -Value "WIN_CERT_THUMBPRINT=$thumbprint"
+            Write-Host "Imported Windows code-signing certificate with thumbprint $thumbprint"
+          } else {
+            Write-Host "::notice::WINDOWS_CERTIFICATE_BASE64 is not configured; Windows installers will be unsigned."
+          }
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -180,20 +224,58 @@ jobs:
             npm install
           fi
 
-      - name: Configure updater signing mode
+      - name: Configure updater and platform signing overrides
         id: signing
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
         run: |
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            echo "has_key=true" >> "$GITHUB_OUTPUT"
-            echo "extra_args=" >> "$GITHUB_OUTPUT"
-          else
+          set -euo pipefail
+          HAS_KEY="true"
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             echo "::notice::TAURI_SIGNING_PRIVATE_KEY is not configured; building unsigned desktop installers without updater signatures."
-            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > client/src-tauri/tauri.unsigned.json
-            echo "has_key=false" >> "$GITHUB_OUTPUT"
-            echo "extra_args=--config src-tauri/tauri.unsigned.json" >> "$GITHUB_OUTPUT"
+            HAS_KEY="false"
+          fi
+          echo "has_key=${HAS_KEY}" >> "$GITHUB_OUTPUT"
+
+          HAS_OVERRIDE=$(HAS_KEY="$HAS_KEY" node -e '
+            const fs = require("fs");
+            const cfg = {};
+            const hasKey = process.env.HAS_KEY === "true";
+            const runnerOs = process.env.RUNNER_OS || "";
+            const winThumbprint = process.env.WIN_CERT_THUMBPRINT || "";
+            const hasMacCert = Boolean(process.env.MACOS_CERTIFICATE_BASE64);
+
+            if (!hasKey) {
+              cfg.bundle = cfg.bundle || {};
+              cfg.bundle.createUpdaterArtifacts = false;
+            }
+            if (runnerOs === "Windows" && winThumbprint) {
+              cfg.bundle = cfg.bundle || {};
+              cfg.bundle.windows = {
+                certificateThumbprint: winThumbprint,
+                digestAlgorithm: "sha256"
+              };
+            }
+            if (runnerOs === "macOS" && hasMacCert) {
+              cfg.bundle = cfg.bundle || {};
+              cfg.bundle.macOS = {
+                hardenedRuntime: false
+              };
+            }
+            if (Object.keys(cfg).length > 0) {
+              fs.writeFileSync("client/src-tauri/tauri.signing.override.json", JSON.stringify(cfg, null, 2) + "\n");
+              process.stdout.write("true");
+            } else {
+              process.stdout.write("false");
+            }
+          ')
+
+          if [ "$HAS_OVERRIDE" = "true" ]; then
+            echo "extra_args=--config src-tauri/tauri.signing.override.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "extra_args=" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build and upload desktop bundles
@@ -202,52 +284,33 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ matrix.platform == 'macos-latest' && secrets.MACOS_CERTIFICATE_BASE64 || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ matrix.platform == 'macos-latest' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ matrix.platform == 'macos-latest' && secrets.MACOS_SIGNING_IDENTITY || '' }}
           APPIMAGE_EXTRACT_AND_RUN: 1
         with:
           projectPath: client
-          tagName: ${{ steps.meta.outputs.tag }}
-          releaseName: Portus ${{ steps.meta.outputs.tag }}
-          releaseBody: |
-            Portus ${{ steps.meta.outputs.tag }} release.
-
-            - Self-hosted Docker server image: `ghcr.io/${{ github.repository_owner }}/portus-server:${{ steps.meta.outputs.tag }}`
-            - Desktop installers (`.AppImage`, `.deb`, `.rpm`, `.msi`, `.exe`, `.dmg`) and mobile packages attached below.
+          tagName: ${{ needs.prepare-release.outputs.tag }}
+          releaseName: Portus ${{ needs.prepare-release.outputs.tag }}
           releaseDraft: false
-          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          prerelease: ${{ needs.prepare-release.outputs.prerelease == 'true' }}
           includeUpdaterJson: ${{ steps.signing.outputs.has_key == 'true' }}
-          retryAttempts: 3
+          retryAttempts: 5
           args: ${{ matrix.args }} ${{ steps.signing.outputs.extra_args }}
+
+      - name: Clean up temporary signing files
+        if: always()
+        shell: bash
+        run: |
+          rm -f "${RUNNER_TEMP}/portus-win.pfx" client/src-tauri/tauri.signing.override.json
 
   build-android:
     name: Android (.apk & .aab)
+    needs: prepare-release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Resolve release metadata
-        id: meta
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
-        run: |
-          if [ -n "$INPUT_TAG" ]; then
-            TAG="$INPUT_TAG"
-          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            APP_VERSION=$(jq -r '.version' client/src-tauri/tauri.conf.json)
-            TAG="v${APP_VERSION}"
-          fi
-          VERSION="${TAG#v}"
-          PRERELEASE="false"
-          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
-            PRERELEASE="true"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -269,6 +332,7 @@ jobs:
           echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -304,7 +368,7 @@ jobs:
 
       - name: Build Android APK and AAB
         working-directory: client
-        run: npx tauri android build
+        run: npx tauri android build --ci --apk --aab
 
       - name: Package and sign Android artifacts
         env:
@@ -312,12 +376,15 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p dist-android
 
-          APK_SRC=$(find client/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1 || true)
+          APK_SRC=$(find client/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | grep -E 'universal|release' | head -n 1 || true)
+          if [ -z "$APK_SRC" ]; then
+            APK_SRC=$(find client/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1 || true)
+          fi
           AAB_SRC=$(find client/src-tauri/gen/android/app/build/outputs/bundle -type f -name '*.aab' | head -n 1 || true)
 
           if [ -z "$APK_SRC" ] && [ -z "$AAB_SRC" ]; then
@@ -351,6 +418,7 @@ jobs:
                 -keypass "$KEY_PASS" \
                 "dist-android/Portus_${VERSION}_universal.aab" \
                 "$ANDROID_KEY_ALIAS"
+              jarsigner -verify "dist-android/Portus_${VERSION}_universal.aab"
             fi
           else
             echo "::notice::ANDROID_KEYSTORE_BASE64 / keystore credentials are not set; publishing unsigned release .apk/.aab."
@@ -367,43 +435,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: Portus ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          tag_name: ${{ needs.prepare-release.outputs.tag }}
+          name: Portus ${{ needs.prepare-release.outputs.tag }}
+          prerelease: ${{ needs.prepare-release.outputs.prerelease == 'true' }}
           files: dist-android/*
           fail_on_unmatched_files: true
 
   build-ios:
     name: iOS (.ipa)
+    needs: prepare-release
     runs-on: macos-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Resolve release metadata
-        id: meta
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
-        run: |
-          if [ -n "$INPUT_TAG" ]; then
-            TAG="$INPUT_TAG"
-          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            APP_VERSION=$(jq -r '.version' client/src-tauri/tauri.conf.json)
-            TAG="v${APP_VERSION}"
-          fi
-          VERSION="${TAG#v}"
-          PRERELEASE="false"
-          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
-            PRERELEASE="true"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
-
       - name: Check Apple iOS signing secrets
         id: apple_signing
         env:
@@ -415,30 +457,39 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Apple iOS signing secrets (APPLE_CERTIFICATE_BASE64, APPLE_PROVISIONING_PROFILE_BASE64, APPLE_TEAM_ID) are not configured; skipping signed .ipa build and export."
+            echo "::notice::Apple iOS signing secrets (APPLE_CERTIFICATE_BASE64, APPLE_PROVISIONING_PROFILE_BASE64, APPLE_TEAM_ID) are not configured; skipping signed iOS build and .ipa export."
           fi
 
+      - name: Checkout repository
+        if: steps.apple_signing.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
       - name: Set up Xcode
+        if: steps.apple_signing.outputs.enabled == 'true'
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
 
       - name: Set up Node.js
+        if: steps.apple_signing.outputs.enabled == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
       - name: Set up Rust stable toolchain with iOS target
+        if: steps.apple_signing.outputs.enabled == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
 
       - name: Cache Rust build artifacts
+        if: steps.apple_signing.outputs.enabled == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
 
       - name: Install frontend dependencies and build frontend
+        if: steps.apple_signing.outputs.enabled == 'true'
         working-directory: client
         run: |
           if [ -f package-lock.json ]; then
@@ -452,6 +503,7 @@ jobs:
           npm run build
 
       - name: Initialize Tauri iOS project
+        if: steps.apple_signing.outputs.enabled == 'true'
         working-directory: client
         run: npx tauri ios init --ci
 
@@ -515,7 +567,7 @@ jobs:
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           IOS_MOBILE_PROVISION: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
           set -euo pipefail
           npx tauri ios build \
@@ -535,9 +587,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: Portus ${{ steps.meta.outputs.tag }}
-          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          tag_name: ${{ needs.prepare-release.outputs.tag }}
+          name: Portus ${{ needs.prepare-release.outputs.tag }}
+          prerelease: ${{ needs.prepare-release.outputs.prerelease == 'true' }}
           files: dist-ios/*.ipa
           fail_on_unmatched_files: true
 
