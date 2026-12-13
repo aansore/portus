@@ -273,6 +273,22 @@ mod tests {
     }
 
     #[test]
+    fn shared_kdf_known_answer_vector() {
+        let params = KdfParams {
+            memory_kib: 8192,
+            iterations: 1,
+            parallelism: 1,
+        };
+        let keys =
+            derive_vault_keys("portus-test-master-password", b"0123456789abcdef", &params).unwrap();
+        let verifier_b64 = keys.auth_verifier_b64();
+        assert_eq!(
+            &*verifier_b64,
+            "b8SmBukDBxB5plrD4a4R2whrXJeV26PnFQw/ikHP9rg="
+        );
+    }
+
+    #[test]
     fn aes_gcm_roundtrip_and_aad_enforcement() {
         let key = generate_random_bytes::<32>();
         let aad = b"host:host-123";

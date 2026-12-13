@@ -12,8 +12,10 @@ import {
   Settings,
   Terminal,
   TerminalSquare,
+  Users,
   X,
 } from "lucide-react";
+import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ActiveSection } from "../types";
 
@@ -22,6 +24,7 @@ export const MobileHeader: React.FC = () => {
   const openLocalTerminal = usePortusStore((s) => s.openLocalTerminal);
   const lockVault = usePortusStore((s) => s.lockVault);
   const activeSection = usePortusStore((s) => s.activeSection);
+  const isTauri = isTauriRuntime();
 
   const titles: Record<ActiveSection, string> = {
     hosts: "Hosts",
@@ -30,6 +33,7 @@ export const MobileHeader: React.FC = () => {
     keychain: "Keychain",
     tunnels: "Port Forwarding",
     snippets: "Snippets",
+    admin: "Users",
     settings: "Settings",
   };
 
@@ -44,14 +48,16 @@ export const MobileHeader: React.FC = () => {
         </span>
       </div>
       <div className="flex items-center gap-1">
-        <button
-          type="button"
-          onClick={() => void openLocalTerminal()}
-          className="rounded-lg p-2 text-sky-400 active:bg-slate-800"
-          aria-label="Open Local Terminal"
-        >
-          <Terminal className="h-4 w-4" />
-        </button>
+        {isTauri && (
+          <button
+            type="button"
+            onClick={() => void openLocalTerminal()}
+            className="rounded-lg p-2 text-sky-400 active:bg-slate-800"
+            aria-label="Open Local Terminal"
+          >
+            <Terminal className="h-4 w-4" />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
@@ -78,6 +84,7 @@ export const MobileNav: React.FC = () => {
   const activeSection = usePortusStore((s) => s.activeSection);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
   const tabs = usePortusStore((s) => s.tabs);
+  const syncStatus = usePortusStore((s) => s.syncStatus);
 
   const primaryItems: Array<{
     id: ActiveSection;
@@ -98,6 +105,9 @@ export const MobileNav: React.FC = () => {
     { id: "keychain", label: "Keychain", icon: KeyRound },
     { id: "tunnels", label: "Tunnels", icon: Network },
     { id: "snippets", label: "Snippets", icon: Code2 },
+    ...(syncStatus.role === "admin"
+      ? [{ id: "admin" as const, label: "Users", icon: Users }]
+      : []),
   ];
 
   const isSecondaryActive = secondaryItems.some((i) => i.id === activeSection);

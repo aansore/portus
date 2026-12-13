@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   ChevronUp,
+  Download,
   Edit3,
   File,
   Folder,
@@ -12,9 +13,11 @@ import {
   RefreshCw,
   Server,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import {
+  isTauriRuntime,
   sftpChmod,
   sftpClose,
   sftpDelete,
@@ -23,6 +26,8 @@ import {
   sftpMkdir,
   sftpOpen,
   sftpRename,
+  sftpWebDownloadUrl,
+  sftpWebEnsureAuth,
 } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { SftpEntry } from "../types";
@@ -65,8 +70,12 @@ export const SftpView: React.FC = () => {
   const activeSftpHostId = usePortusStore((s) => s.activeSftpHostId);
   const openHostInSftp = usePortusStore((s) => s.openHostInSftp);
   const queueUpload = usePortusStore((s) => s.queueUpload);
+  const queueWebUploads = usePortusStore((s) => s.queueWebUploads);
   const queueDownload = usePortusStore((s) => s.queueDownload);
   const pushToast = usePortusStore((s) => s.pushToast);
+
+  const isWeb = !isTauriRuntime();
+  const webFileInputRef = useRef<HTMLInputElement>(null);
 
   const [selectedHostId, setSelectedHostId] = useState<string>(
     activeSftpHostId || hosts[0]?.id || ""
@@ -104,6 +113,7 @@ export const SftpView: React.FC = () => {
 
   const loadLocalDir = useCallback(
     async (targetPath?: string | null) => {
+      if (isWeb) return;
       setLoadingLocal(true);
       try {
         const res = await sftpListLocalDir(targetPath ?? null);
@@ -120,7 +130,7 @@ export const SftpView: React.FC = () => {
         setLoadingLocal(false);
       }
     },
-    [pushToast]
+    [isWeb, pushToast]
   );
 
   const loadRemoteDir = useCallback(
@@ -145,8 +155,10 @@ export const SftpView: React.FC = () => {
   );
 
   useEffect(() => {
-    void loadLocalDir(null);
-  }, [loadLocalDir]);
+    if (!isWeb) {
+      void loadLocalDir(null);
+    }
+  }, [isWeb, loadLocalDir]);
 
   const connectSftpHost = useCallback(
     async (hostId: string) => {
@@ -245,10 +257,42 @@ export const SftpView: React.FC = () => {
     await loadLocalDir(localPath);
   };
 
+  const handleWebFileUploadList = async (files: FileList | File[]) => {
+    if (!sftpId || files.length === 0) return;
+    await queueWebUploads(sftpId, remotePath || "/", files);
+    await loadRemoteDir(sftpId, remotePath || "/");
+  };
+
+  const handleWebDownloadFile = async (entry: SftpEntry) => {
+    if (!sftpId || entry.isDir) return;
+    try {
+      await sftpWebEnsureAuth();
+      const url = sftpWebDownloadUrl(sftpId, entry.path);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = entry.name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: "Download failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
   const handleDropOnRemote = async (e: React.DragEvent) => {
     e.preventDefault();
     setDragOverPane(null);
     if (!sftpId) return;
+
+    if (isWeb && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      await handleWebFileUploadList(e.dataTransfer.files);
+      return;
+    }
+
     const raw = e.dataTransfer.getData("application/x-portus-local");
     if (!raw) return;
     const paths = JSON.parse(raw) as string[];
@@ -262,7 +306,7 @@ export const SftpView: React.FC = () => {
   const handleDropOnLocal = async (e: React.DragEvent) => {
     e.preventDefault();
     setDragOverPane(null);
-    if (!sftpId) return;
+    if (!sftpId || isWeb) return;
     const raw = e.dataTransfer.getData("application/x-portus-remote");
     if (!raw) return;
     const paths = JSON.parse(raw) as string[];
@@ -354,6 +398,19 @@ export const SftpView: React.FC = () => {
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[#0b0e14]">
+      <input
+        ref={webFileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void handleWebFileUploadList(e.target.files);
+            e.target.value = "";
+          }
+        }}
+      />
+
       {/* Connection Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0e131d] px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -394,164 +451,196 @@ export const SftpView: React.FC = () => {
           </button>
         </div>
 
-        {/* Batch Transfer Buttons */}
+        {/* Batch Transfer / Web Upload Buttons */}
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={!sftpId || localSelected.size === 0}
-            onClick={() => void handleUploadSelected()}
-            className="flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
-          >
-            Upload ({localSelected.size})
-            <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={!sftpId || remoteSelected.size === 0}
-            onClick={() => void handleDownloadSelected()}
-            className="flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Download ({remoteSelected.size})
-          </button>
+          {isWeb ? (
+            <button
+              type="button"
+              disabled={!sftpId}
+              onClick={() => webFileInputRef.current?.click()}
+              className="flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Upload Files
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={!sftpId || localSelected.size === 0}
+                onClick={() => void handleUploadSelected()}
+                className="flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+              >
+                Upload ({localSelected.size})
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!sftpId || remoteSelected.size === 0}
+                onClick={() => void handleDownloadSelected()}
+                className="flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Download ({remoteSelected.size})
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Mobile Tab Switcher */}
-      <div className="grid grid-cols-2 border-b border-slate-800 bg-[#111622] p-1 md:hidden">
-        <button
-          type="button"
-          onClick={() => setMobileTab("local")}
-          className={`rounded-md py-1.5 text-xs font-semibold ${
-            mobileTab === "local"
-              ? "bg-[#1a2234] text-slate-100"
-              : "text-slate-400"
-          }`}
-        >
-          Local Files
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobileTab("remote")}
-          className={`rounded-md py-1.5 text-xs font-semibold ${
-            mobileTab === "remote"
-              ? "bg-[#1a2234] text-slate-100"
-              : "text-slate-400"
-          }`}
-        >
-          Remote ({selectedHost?.name ?? "Disconnected"})
-        </button>
-      </div>
+      {/* Mobile Tab Switcher (Desktop/Mobile Native dual-pane only) */}
+      {!isWeb && (
+        <div className="grid grid-cols-2 border-b border-slate-800 bg-[#111622] p-1 md:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileTab("local")}
+            className={`rounded-md py-1.5 text-xs font-semibold ${
+              mobileTab === "local"
+                ? "bg-[#1a2234] text-slate-100"
+                : "text-slate-400"
+            }`}
+          >
+            Local Files
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileTab("remote")}
+            className={`rounded-md py-1.5 text-xs font-semibold ${
+              mobileTab === "remote"
+                ? "bg-[#1a2234] text-slate-100"
+                : "text-slate-400"
+            }`}
+          >
+            Remote ({selectedHost?.name ?? "Disconnected"})
+          </button>
+        </div>
+      )}
 
-      {/* Dual-Pane File Browsers */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-800 md:grid-cols-2 md:divide-x md:divide-y-0">
-        {/* Local Pane */}
-        <div
-          onDragOver={(e) => {
-            if (e.dataTransfer.types.includes("application/x-portus-remote")) {
-              e.preventDefault();
-              setDragOverPane("local");
-            }
-          }}
-          onDragLeave={() => setDragOverPane(null)}
-          onDrop={(e) => void handleDropOnLocal(e)}
-          className={`flex min-h-0 flex-col bg-[#0b0e14] ${
-            mobileTab === "local" ? "flex" : "hidden md:flex"
-          } ${dragOverPane === "local" ? "ring-2 ring-inset ring-emerald-500/60" : ""}`}
-        >
-          <div className="flex items-center gap-2 border-b border-slate-800/80 bg-[#111622] px-3 py-2">
-            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-300">
-              Local
-            </span>
-            <button
-              type="button"
-              onClick={() => void loadLocalDir(parentPath(localPath))}
-              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-              title="Up directory"
-            >
-              <ChevronUp className="h-3.5 w-3.5" />
-            </button>
-            <input
-              type="text"
-              value={localPath}
-              onChange={(e) => setLocalPath(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void loadLocalDir(localPath);
-              }}
-              className="min-w-0 flex-1 rounded border border-slate-800 bg-[#0b0e14] px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-sky-500"
-            />
-            <button
-              type="button"
-              onClick={() => void loadLocalDir(localPath)}
-              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-              title="Refresh"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${loadingLocal ? "animate-spin" : ""}`}
+      {/* File Browser(s) */}
+      <div
+        className={`grid min-h-0 flex-1 grid-cols-1 ${
+          isWeb
+            ? ""
+            : "divide-y divide-slate-800 md:grid-cols-2 md:divide-x md:divide-y-0"
+        }`}
+      >
+        {/* Local Pane (Tauri native only) */}
+        {!isWeb && (
+          <div
+            onDragOver={(e) => {
+              if (e.dataTransfer.types.includes("application/x-portus-remote")) {
+                e.preventDefault();
+                setDragOverPane("local");
+              }
+            }}
+            onDragLeave={() => setDragOverPane(null)}
+            onDrop={(e) => void handleDropOnLocal(e)}
+            className={`flex min-h-0 flex-col bg-[#0b0e14] ${
+              mobileTab === "local" ? "flex" : "hidden md:flex"
+            } ${dragOverPane === "local" ? "ring-2 ring-inset ring-emerald-500/60" : ""}`}
+          >
+            <div className="flex items-center gap-2 border-b border-slate-800/80 bg-[#111622] px-3 py-2">
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-300">
+                Local
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadLocalDir(parentPath(localPath))}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                title="Up directory"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+              </button>
+              <input
+                type="text"
+                value={localPath}
+                onChange={(e) => setLocalPath(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void loadLocalDir(localPath);
+                }}
+                className="min-w-0 flex-1 rounded border border-slate-800 bg-[#0b0e14] px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-sky-500"
               />
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => void loadLocalDir(localPath)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                title="Refresh"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${loadingLocal ? "animate-spin" : ""}`}
+                />
+              </button>
+            </div>
 
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-800/40">
-            {localEntries.map((entry) => {
-              const checked = localSelected.has(entry.path);
-              return (
-                <div
-                  key={entry.path}
-                  draggable={!entry.isDir}
-                  onDragStart={(e) => {
-                    const list = checked
-                      ? Array.from(localSelected)
-                      : [entry.path];
-                    e.dataTransfer.setData(
-                      "application/x-portus-local",
-                      JSON.stringify(list)
-                    );
-                  }}
-                  onDoubleClick={() => {
-                    if (entry.isDir) void loadLocalDir(entry.path);
-                  }}
-                  className={`flex items-center justify-between gap-2 px-3 py-2 text-xs transition hover:bg-[#141b29] ${
-                    checked ? "bg-sky-500/10" : ""
-                  }`}
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleSelect(setLocalSelected, entry.path)}
-                      className="h-3.5 w-3.5 rounded accent-sky-500"
-                    />
-                    {entry.isDir ? (
-                      <Folder className="h-4 w-4 shrink-0 text-amber-400" />
-                    ) : (
-                      <File className="h-4 w-4 shrink-0 text-slate-400" />
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (entry.isDir) void loadLocalDir(entry.path);
-                        else toggleSelect(setLocalSelected, entry.path);
-                      }}
-                      className="truncate text-left font-medium text-slate-200 hover:text-sky-300"
-                    >
-                      {entry.name}
-                    </button>
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-800/40">
+              {localEntries.map((entry) => {
+                const checked = localSelected.has(entry.path);
+                return (
+                  <div
+                    key={entry.path}
+                    draggable={!entry.isDir}
+                    onDragStart={(e) => {
+                      const list = checked
+                        ? Array.from(localSelected)
+                        : [entry.path];
+                      e.dataTransfer.setData(
+                        "application/x-portus-local",
+                        JSON.stringify(list)
+                      );
+                    }}
+                    onDoubleClick={() => {
+                      if (entry.isDir) void loadLocalDir(entry.path);
+                    }}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 text-xs transition hover:bg-[#141b29] ${
+                      checked ? "bg-sky-500/10" : ""
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          toggleSelect(setLocalSelected, entry.path)
+                        }
+                        className="h-3.5 w-3.5 rounded accent-sky-500"
+                      />
+                      {entry.isDir ? (
+                        <Folder className="h-4 w-4 shrink-0 text-amber-400" />
+                      ) : (
+                        <File className="h-4 w-4 shrink-0 text-slate-400" />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (entry.isDir) void loadLocalDir(entry.path);
+                          else toggleSelect(setLocalSelected, entry.path);
+                        }}
+                        className="truncate text-left font-medium text-slate-200 hover:text-sky-300"
+                      >
+                        {entry.name}
+                      </button>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-3 font-mono text-[11px] tabular-nums text-slate-500">
+                      <span>{formatSize(entry.size, entry.isDir)}</span>
+                      <span className="hidden sm:inline">
+                        {entry.permissions}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-3 font-mono text-[11px] tabular-nums text-slate-500">
-                    <span>{formatSize(entry.size, entry.isDir)}</span>
-                    <span className="hidden sm:inline">{entry.permissions}</span>
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Remote Pane */}
         <div
           onDragOver={(e) => {
-            if (e.dataTransfer.types.includes("application/x-portus-local")) {
+            if (
+              (isWeb && e.dataTransfer.types.includes("Files")) ||
+              (!isWeb &&
+                e.dataTransfer.types.includes("application/x-portus-local"))
+            ) {
               e.preventDefault();
               setDragOverPane("remote");
             }
@@ -559,7 +648,7 @@ export const SftpView: React.FC = () => {
           onDragLeave={() => setDragOverPane(null)}
           onDrop={(e) => void handleDropOnRemote(e)}
           className={`flex min-h-0 flex-col bg-[#0b0e14] ${
-            mobileTab === "remote" ? "flex" : "hidden md:flex"
+            !isWeb && mobileTab !== "remote" ? "hidden md:flex" : "flex"
           } ${dragOverPane === "remote" ? "ring-2 ring-inset ring-sky-500/60" : ""}`}
         >
           <div className="flex items-center gap-2 border-b border-slate-800/80 bg-[#111622] px-3 py-2">
@@ -616,11 +705,14 @@ export const SftpView: React.FC = () => {
             <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
               <Server className="h-8 w-8 text-slate-600" />
               <p className="mt-2 text-xs font-medium text-slate-300">
-                Select a host and click Connect SFTP
+                {selectedHost
+                  ? `Ready to connect to ${selectedHost.name} — click Connect SFTP`
+                  : "Select a host and click Connect SFTP"}
               </p>
-              <p className="mt-1 text-[11px] text-slate-500">
-                Drag files between Local and Remote panes, edit remote text
-                files inline, and adjust permissions.
+              <p className="mt-1 max-w-md text-[11px] text-slate-500">
+                {isWeb
+                  ? "Upload files via Upload Files or drag-and-drop from your computer, download files directly, edit remote text files inline, and adjust permissions."
+                  : "Drag files between Local and Remote panes, edit remote text files inline, and adjust permissions."}
               </p>
             </div>
           ) : (
@@ -630,8 +722,9 @@ export const SftpView: React.FC = () => {
                 return (
                   <div
                     key={entry.path}
-                    draggable={!entry.isDir}
+                    draggable={!isWeb && !entry.isDir}
                     onDragStart={(e) => {
+                      if (isWeb) return;
                       const list = checked
                         ? Array.from(remoteSelected)
                         : [entry.path];
@@ -652,14 +745,16 @@ export const SftpView: React.FC = () => {
                     }`}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          toggleSelect(setRemoteSelected, entry.path)
-                        }
-                        className="h-3.5 w-3.5 rounded accent-sky-500"
-                      />
+                      {!isWeb && (
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            toggleSelect(setRemoteSelected, entry.path)
+                          }
+                          className="h-3.5 w-3.5 rounded accent-sky-500"
+                        />
+                      )}
                       {entry.isDir ? (
                         <Folder className="h-4 w-4 shrink-0 text-sky-400" />
                       ) : (
@@ -689,15 +784,29 @@ export const SftpView: React.FC = () => {
                         onClick={() =>
                           setChmodTarget({
                             entry,
-                            octal: (entry.mode & 0o777).toString(8).padStart(3, "0"),
+                            octal: (entry.mode & 0o777)
+                              .toString(8)
+                              .padStart(3, "0"),
                           })
                         }
                         title="Change permissions (chmod)"
                         className="flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] text-slate-400 hover:bg-slate-800 hover:text-slate-200"
                       >
                         <Lock className="h-3 w-3 sm:hidden" />
-                        <span className="hidden sm:inline">{entry.permissions}</span>
+                        <span className="hidden sm:inline">
+                          {entry.permissions}
+                        </span>
                       </button>
+                      {isWeb && !entry.isDir && (
+                        <button
+                          type="button"
+                          onClick={() => void handleWebDownloadFile(entry)}
+                          title="Download file"
+                          className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-emerald-300"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       {!entry.isDir && (
                         <button
                           type="button"
@@ -825,122 +934,126 @@ export const SftpView: React.FC = () => {
       )}
 
       {/* Chmod Permissions Modal */}
-      {chmodTarget && (() => {
-        const numericMode = Number.isNaN(parseInt(chmodTarget.octal, 8))
-          ? 0
-          : parseInt(chmodTarget.octal, 8) & 0o777;
-        const toggleBit = (bit: number) => {
-          const next = numericMode ^ bit;
-          setChmodTarget((c) =>
-            c ? { ...c, octal: next.toString(8).padStart(3, "0") } : null
-          );
-        };
-        const scopes = [
-          { label: "Owner", shift: 6 },
-          { label: "Group", shift: 3 },
-          { label: "Others", shift: 0 },
-        ];
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-            <form
-              onSubmit={handleSaveChmod}
-              className="w-full max-w-sm rounded-xl border border-slate-700 bg-[#111622] p-5 shadow-2xl"
-            >
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-slate-100">
-                  Permissions (chmod)
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setChmodTarget(null)}
-                  className="rounded p-1 text-slate-400 hover:bg-slate-800"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <div className="mt-1 truncate font-mono text-[11px] text-slate-400">
-                {chmodTarget.entry.path}
-              </div>
-
-              <div className="mt-4 space-y-2 rounded-lg border border-slate-800 bg-[#0b0e14] p-3 text-xs">
-                <div className="grid grid-cols-4 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  <span>Scope</span>
-                  <span className="text-center">Read</span>
-                  <span className="text-center">Write</span>
-                  <span className="text-center">Exec</span>
-                </div>
-                {scopes.map((sc) => (
-                  <div key={sc.label} className="grid grid-cols-4 items-center">
-                    <span className="text-slate-300">{sc.label}</span>
-                    {[4, 2, 1].map((permBit) => {
-                      const bit = permBit << sc.shift;
-                      const checked = (numericMode & bit) !== 0;
-                      return (
-                        <div key={permBit} className="flex justify-center">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleBit(bit)}
-                            className="h-3.5 w-3.5 accent-sky-500"
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-
-              <div className="mt-3">
-                <label className="mb-1 block text-xs text-slate-300">
-                  Octal Mode (e.g. 755, 644, 600)
-                </label>
-                <input
-                  type="text"
-                  autoFocus
-                  value={chmodTarget.octal}
-                  onChange={(e) =>
-                    setChmodTarget((c) =>
-                      c ? { ...c, octal: e.target.value } : null
-                    )
-                  }
-                  className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-sky-500"
-                />
-              </div>
-              <div className="mt-2.5 flex gap-1.5">
-                {["600", "644", "755", "775"].map((preset) => (
+      {chmodTarget &&
+        (() => {
+          const numericMode = Number.isNaN(parseInt(chmodTarget.octal, 8))
+            ? 0
+            : parseInt(chmodTarget.octal, 8) & 0o777;
+          const toggleBit = (bit: number) => {
+            const next = numericMode ^ bit;
+            setChmodTarget((c) =>
+              c ? { ...c, octal: next.toString(8).padStart(3, "0") } : null
+            );
+          };
+          const scopes = [
+            { label: "Owner", shift: 6 },
+            { label: "Group", shift: 3 },
+            { label: "Others", shift: 0 },
+          ];
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+              <form
+                onSubmit={handleSaveChmod}
+                className="w-full max-w-sm rounded-xl border border-slate-700 bg-[#111622] p-5 shadow-2xl"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Permissions (chmod)
+                  </h3>
                   <button
-                    key={preset}
                     type="button"
-                    onClick={() =>
+                    onClick={() => setChmodTarget(null)}
+                    className="rounded p-1 text-slate-400 hover:bg-slate-800"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="mt-1 truncate font-mono text-[11px] text-slate-400">
+                  {chmodTarget.entry.path}
+                </div>
+
+                <div className="mt-4 space-y-2 rounded-lg border border-slate-800 bg-[#0b0e14] p-3 text-xs">
+                  <div className="grid grid-cols-4 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    <span>Scope</span>
+                    <span className="text-center">Read</span>
+                    <span className="text-center">Write</span>
+                    <span className="text-center">Exec</span>
+                  </div>
+                  {scopes.map((sc) => (
+                    <div
+                      key={sc.label}
+                      className="grid grid-cols-4 items-center"
+                    >
+                      <span className="text-slate-300">{sc.label}</span>
+                      {[4, 2, 1].map((permBit) => {
+                        const bit = permBit << sc.shift;
+                        const checked = (numericMode & bit) !== 0;
+                        return (
+                          <div key={permBit} className="flex justify-center">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleBit(bit)}
+                              className="h-3.5 w-3.5 accent-sky-500"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-3">
+                  <label className="mb-1 block text-xs text-slate-300">
+                    Octal Mode (e.g. 755, 644, 600)
+                  </label>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={chmodTarget.octal}
+                    onChange={(e) =>
                       setChmodTarget((c) =>
-                        c ? { ...c, octal: preset } : null
+                        c ? { ...c, octal: e.target.value } : null
                       )
                     }
-                    className="rounded border border-slate-700 bg-[#0b0e14] px-2 py-1 font-mono text-xs text-slate-300 hover:border-sky-500"
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div className="mt-2.5 flex gap-1.5">
+                  {["600", "644", "755", "775"].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() =>
+                        setChmodTarget((c) =>
+                          c ? { ...c, octal: preset } : null
+                        )
+                      }
+                      className="rounded border border-slate-700 bg-[#0b0e14] px-2 py-1 font-mono text-xs text-slate-300 hover:border-sky-500"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-5 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setChmodTarget(null)}
+                    className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
                   >
-                    {preset}
+                    Cancel
                   </button>
-                ))}
-              </div>
-              <div className="mt-5 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setChmodTarget(null)}
-                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white"
-                >
-                  Apply chmod
-                </button>
-              </div>
-            </form>
-          </div>
-        );
-      })()}
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white"
+                  >
+                    Apply chmod
+                  </button>
+                </div>
+              </form>
+            </div>
+          );
+        })()}
     </div>
   );
 };

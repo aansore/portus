@@ -24,6 +24,7 @@ import (
 const (
 	LocalUserID   = "user_id"
 	LocalDeviceID = "device_id"
+	LocalUserRole = "user_role"
 
 	argonMemoryKiB   uint32 = 19456 // 19 MiB (OWASP recommended baseline)
 	argonIterations  uint32 = 2
@@ -35,6 +36,26 @@ const (
 // DeviceCloseHook is called when a device is revoked or logs out so active WebSockets are terminated.
 type DeviceCloseHook func(userID, deviceID string)
 
+// UserRevokeHook is called when an entire user account is disabled, deleted, or has its password admin-reset.
+type UserRevokeHook func(userID string)
+
+// Option configures optional auth Service behavior.
+type Option func(*Service)
+
+// WithAllowPublicRegistration controls whether POST /api/v1/auth/register is enabled.
+func WithAllowPublicRegistration(allow bool) Option {
+	return func(s *Service) {
+		s.allowPublicRegistration = allow
+	}
+}
+
+// WithUserRevokeHook sets a callback invoked whenever all sessions for a user must terminate.
+func WithUserRevokeHook(hook UserRevokeHook) Option {
+	return func(s *Service) {
+		s.onUserRevoked = hook
+	}
+}
+
 // Claims defines JWT payload claims including user_id and device_id.
 type Claims struct {
 	UserID   string `json:"user_id"`
@@ -44,22 +65,30 @@ type Claims struct {
 
 // Service implements authentication, Argon2id verifier hashing, JWTs, refresh rotation, and device management.
 type Service struct {
-	store           storage.Store
-	jwtSecret       []byte
-	accessTokenTTL  time.Duration
-	refreshTokenTTL time.Duration
-	onDeviceRevoked DeviceCloseHook
+	store                   storage.Store
+	jwtSecret               []byte
+	accessTokenTTL          time.Duration
+	refreshTokenTTL         time.Duration
+	allowPublicRegistration bool
+	onDeviceRevoked         DeviceCloseHook
+	onUserRevoked           UserRevokeHook
 }
 
 // NewService constructs an auth Service.
-func NewService(store storage.Store, jwtSecret string, accessTTL, refreshTTL time.Duration, onDeviceRevoked DeviceCloseHook) *Service {
-	return &Service{
+func NewService(store storage.Store, jwtSecret string, accessTTL, refreshTTL time.Duration, onDeviceRevoked DeviceCloseHook, opts ...Option) *Service {
+	svc := &Service{
 		store:           store,
 		jwtSecret:       []byte(jwtSecret),
 		accessTokenTTL:  accessTTL,
 		refreshTokenTTL: refreshTTL,
 		onDeviceRevoked: onDeviceRevoked,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
+	}
+	return svc
 }
 
 // HashVerifier hashes the client-supplied auth_verifier using Argon2id with a random salt.
@@ -164,7 +193,7 @@ func (s *Service) ParseAccessToken(tokenString string) (*Claims, error) {
 	return claims, nil
 }
 
-// RequireAuth returns Fiber middleware enforcing JWT validity and non-revoked device status.
+// RequireAuth returns Fiber middleware enforcing JWT validity, active account, and non-revoked device status.
 func (s *Service) RequireAuth(allowQueryToken bool) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		tokenStr := extractBearerToken(c.Get("Authorization"))
@@ -188,7 +217,23 @@ func (s *Service) RequireAuth(allowQueryToken bool) fiber.Handler {
 			return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "internal server error"})
 		}
 
-		if device.UserID != claims.UserID || device.Revoked {
+		if device.UserID != claims.UserID {
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "device has been revoked"})
+		}
+
+		user, err := s.store.GetUserByID(c.UserContext(), claims.UserID)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "user not found"})
+			}
+			return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "internal server error"})
+		}
+
+		if user.Disabled {
+			return c.Status(fiber.StatusForbidden).JSON(models.ErrorResponse{Error: "account is disabled"})
+		}
+
+		if device.Revoked {
 			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "device has been revoked"})
 		}
 
@@ -197,14 +242,26 @@ func (s *Service) RequireAuth(allowQueryToken bool) fiber.Handler {
 			_ = s.store.TouchDevice(c.UserContext(), device.ID, now)
 		}
 
+		role := user.Role
+		if role == "" {
+			role = models.RoleUser
+		}
+
 		c.Locals(LocalUserID, claims.UserID)
 		c.Locals(LocalDeviceID, claims.DeviceID)
+		c.Locals(LocalUserRole, role)
 		return c.Next()
 	}
 }
 
 // Register handles POST /api/v1/auth/register.
 func (s *Service) Register(c *fiber.Ctx) error {
+	if !s.allowPublicRegistration {
+		return c.Status(fiber.StatusForbidden).JSON(models.ErrorResponse{
+			Error: "public registration is disabled; please contact your administrator",
+		})
+	}
+
 	var req models.RegisterRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "invalid request body"})
@@ -220,8 +277,8 @@ func (s *Service) Register(c *fiber.Ctx) error {
 	if strings.TrimSpace(req.KdfSalt) == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "kdf_salt is required"})
 	}
-	if req.KdfParams.MemoryKiB == 0 || req.KdfParams.Iterations == 0 || req.KdfParams.Parallelism == 0 {
-		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "kdf_params values must be positive"})
+	if req.KdfParams.MemoryKiB == 0 || req.KdfParams.Iterations == 0 || req.KdfParams.Parallelism == 0 || req.KdfParams.Parallelism > 255 {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "kdf_params values must be valid and positive"})
 	}
 
 	verifierHash, err := HashVerifier(req.AuthVerifier)
@@ -239,13 +296,17 @@ func (s *Service) Register(c *fiber.Ctx) error {
 	deviceID := uuid.NewString()
 
 	user := models.User{
-		ID:           userID,
-		Email:        email,
-		VerifierHash: verifierHash,
-		KdfSalt:      req.KdfSalt,
-		KdfParams:    req.KdfParams,
-		SyncCursor:   0,
-		CreatedAt:    now,
+		ID:                 userID,
+		Email:              email,
+		DisplayName:        "",
+		Role:               models.RoleUser,
+		Disabled:           false,
+		MustChangePassword: false,
+		VerifierHash:       verifierHash,
+		KdfSalt:            req.KdfSalt,
+		KdfParams:          req.KdfParams,
+		SyncCursor:         0,
+		CreatedAt:          now,
 	}
 
 	device := models.Device{
@@ -283,13 +344,17 @@ func (s *Service) Register(c *fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(models.AuthResponse{
-		UserID:       userID,
-		DeviceID:     deviceID,
-		KdfSalt:      user.KdfSalt,
-		KdfParams:    user.KdfParams,
-		AccessToken:  accessToken,
-		RefreshToken: rawRefresh,
-		ExpiresIn:    int64(s.accessTokenTTL.Seconds()),
+		UserID:             userID,
+		DeviceID:           deviceID,
+		Email:              user.Email,
+		DisplayName:        user.DisplayName,
+		Role:               user.Role,
+		MustChangePassword: user.MustChangePassword,
+		KdfSalt:            user.KdfSalt,
+		KdfParams:          user.KdfParams,
+		AccessToken:        accessToken,
+		RefreshToken:       rawRefresh,
+		ExpiresIn:          int64(s.accessTokenTTL.Seconds()),
 	})
 }
 
@@ -344,6 +409,10 @@ func (s *Service) Login(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "invalid credentials"})
 	}
 
+	if user.Disabled {
+		return c.Status(fiber.StatusForbidden).JSON(models.ErrorResponse{Error: "account is disabled"})
+	}
+
 	rawRefresh, refreshHash, err := generateRefreshToken()
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to generate refresh token"})
@@ -382,14 +451,23 @@ func (s *Service) Login(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to sign access token"})
 	}
 
+	role := user.Role
+	if role == "" {
+		role = models.RoleUser
+	}
+
 	return c.Status(fiber.StatusOK).JSON(models.AuthResponse{
-		UserID:       user.ID,
-		DeviceID:     deviceID,
-		KdfSalt:      user.KdfSalt,
-		KdfParams:    user.KdfParams,
-		AccessToken:  accessToken,
-		RefreshToken: rawRefresh,
-		ExpiresIn:    int64(s.accessTokenTTL.Seconds()),
+		UserID:             user.ID,
+		DeviceID:           deviceID,
+		Email:              user.Email,
+		DisplayName:        user.DisplayName,
+		Role:               role,
+		MustChangePassword: user.MustChangePassword,
+		KdfSalt:            user.KdfSalt,
+		KdfParams:          user.KdfParams,
+		AccessToken:        accessToken,
+		RefreshToken:       rawRefresh,
+		ExpiresIn:          int64(s.accessTokenTTL.Seconds()),
 	})
 }
 
@@ -423,6 +501,8 @@ func (s *Service) Refresh(c *fiber.Ctx) error {
 	userID, deviceID, err := s.store.RotateRefreshToken(c.UserContext(), oldHash, newRT)
 	if err != nil {
 		switch {
+		case errors.Is(err, storage.ErrUserDisabled):
+			return c.Status(fiber.StatusForbidden).JSON(models.ErrorResponse{Error: "account is disabled"})
 		case errors.Is(err, storage.ErrNotFound),
 			errors.Is(err, storage.ErrTokenRevoked),
 			errors.Is(err, storage.ErrTokenExpired),
@@ -443,6 +523,142 @@ func (s *Service) Refresh(c *fiber.Ctx) error {
 		RefreshToken: newRaw,
 		ExpiresIn:    int64(s.accessTokenTTL.Seconds()),
 	})
+}
+
+// GetMe handles GET /api/v1/auth/me.
+func (s *Service) GetMe(c *fiber.Ctx) error {
+	userID, _ := c.Locals(LocalUserID).(string)
+	deviceID, _ := c.Locals(LocalDeviceID).(string)
+
+	user, err := s.store.GetUserByID(c.UserContext(), userID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "user not found"})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "internal server error"})
+	}
+
+	if user.Disabled {
+		return c.Status(fiber.StatusForbidden).JSON(models.ErrorResponse{Error: "account is disabled"})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(toUserProfileResponse(user, deviceID))
+}
+
+// ChangePassword handles POST /api/v1/auth/change-password, rotating the user's KDF/verifier
+// and atomically replacing re-encrypted E2EE vault items without LWW conflict rejection.
+func (s *Service) ChangePassword(c *fiber.Ctx) error {
+	userID, _ := c.Locals(LocalUserID).(string)
+	deviceID, _ := c.Locals(LocalDeviceID).(string)
+
+	var req models.ChangePasswordRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "invalid request body"})
+	}
+
+	if strings.TrimSpace(req.CurrentAuthVerifier) == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "current_auth_verifier is required"})
+	}
+	if strings.TrimSpace(req.NewAuthVerifier) == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "new_auth_verifier is required"})
+	}
+	if strings.TrimSpace(req.NewKdfSalt) == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "new_kdf_salt is required"})
+	}
+	if req.NewKdfParams.MemoryKiB == 0 || req.NewKdfParams.Iterations == 0 || req.NewKdfParams.Parallelism == 0 || req.NewKdfParams.Parallelism > 255 {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "new_kdf_params values must be valid and positive"})
+	}
+
+	now := time.Now().UTC()
+	for i := range req.Items {
+		item := &req.Items[i]
+		item.ID = strings.TrimSpace(item.ID)
+		if item.ID == "" {
+			return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "item id is required"})
+		}
+		if !item.ItemType.Valid() {
+			return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "invalid item_type"})
+		}
+		if !item.Deleted {
+			if strings.TrimSpace(item.Ciphertext) == "" {
+				return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "ciphertext is required for non-deleted items"})
+			}
+			if strings.TrimSpace(item.Nonce) == "" {
+				return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "nonce is required for non-deleted items"})
+			}
+		}
+		if item.Version < 0 {
+			return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "version must be non-negative"})
+		}
+		if item.UpdatedAt.IsZero() {
+			item.UpdatedAt = now
+		}
+	}
+
+	user, err := s.store.GetUserByID(c.UserContext(), userID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "user not found"})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "internal server error"})
+	}
+
+	if user.Disabled {
+		return c.Status(fiber.StatusForbidden).JSON(models.ErrorResponse{Error: "account is disabled"})
+	}
+
+	matched, err := VerifyVerifier(req.CurrentAuthVerifier, user.VerifierHash)
+	if err != nil || !matched {
+		return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "current password is incorrect"})
+	}
+
+	newVerifierHash, err := HashVerifier(req.NewAuthVerifier)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to process credentials"})
+	}
+
+	if err := s.store.UpdateUserPassword(
+		c.UserContext(),
+		userID,
+		newVerifierHash,
+		req.NewKdfSalt,
+		req.NewKdfParams,
+		false,
+		false,
+		req.Items,
+	); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "user not found"})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to update password"})
+	}
+
+	updated, err := s.store.GetUserByID(c.UserContext(), userID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to load updated profile"})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(toUserProfileResponse(updated, deviceID))
+}
+
+func toUserProfileResponse(user *models.User, deviceID string) models.UserProfileResponse {
+	role := user.Role
+	if role == "" {
+		role = models.RoleUser
+	}
+	return models.UserProfileResponse{
+		ID:                 user.ID,
+		Email:              user.Email,
+		DisplayName:        user.DisplayName,
+		Role:               role,
+		Disabled:           user.Disabled,
+		MustChangePassword: user.MustChangePassword,
+		DeviceID:           deviceID,
+		KdfSalt:            user.KdfSalt,
+		KdfParams:          user.KdfParams,
+		SyncCursor:         user.SyncCursor,
+		CreatedAt:          user.CreatedAt,
+	}
 }
 
 // Logout handles POST /api/v1/auth/logout.

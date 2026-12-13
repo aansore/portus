@@ -32,15 +32,24 @@ type RegisterRequest struct {
 	AppVersion   string    `json:"app_version"`
 }
 
+const (
+	RoleAdmin = "admin"
+	RoleUser  = "user"
+)
+
 // AuthResponse represents register (201) and login (200) responses.
 type AuthResponse struct {
-	UserID       string    `json:"user_id"`
-	DeviceID     string    `json:"device_id"`
-	KdfSalt      string    `json:"kdf_salt"`
-	KdfParams    KdfParams `json:"kdf_params"`
-	AccessToken  string    `json:"access_token"`
-	RefreshToken string    `json:"refresh_token"`
-	ExpiresIn    int64     `json:"expires_in"`
+	UserID             string    `json:"user_id"`
+	DeviceID           string    `json:"device_id"`
+	Email              string    `json:"email"`
+	DisplayName        string    `json:"display_name"`
+	Role               string    `json:"role"`
+	MustChangePassword bool      `json:"must_change_password"`
+	KdfSalt            string    `json:"kdf_salt"`
+	KdfParams          KdfParams `json:"kdf_params"`
+	AccessToken        string    `json:"access_token"`
+	RefreshToken       string    `json:"refresh_token"`
+	ExpiresIn          int64     `json:"expires_in"`
 }
 
 // KdfParamsRequest represents POST /api/v1/auth/kdf-params payload.
@@ -74,6 +83,77 @@ type RefreshResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int64  `json:"expires_in"`
+}
+
+// UserProfileResponse represents GET /api/v1/auth/me response.
+type UserProfileResponse struct {
+	ID                 string    `json:"id"`
+	Email              string    `json:"email"`
+	DisplayName        string    `json:"display_name"`
+	Role               string    `json:"role"`
+	Disabled           bool      `json:"disabled"`
+	MustChangePassword bool      `json:"must_change_password"`
+	DeviceID           string    `json:"device_id"`
+	KdfSalt            string    `json:"kdf_salt"`
+	KdfParams          KdfParams `json:"kdf_params"`
+	SyncCursor         int64     `json:"sync_cursor"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+// ChangePasswordRequest represents POST /api/v1/auth/change-password payload.
+type ChangePasswordRequest struct {
+	CurrentAuthVerifier string         `json:"current_auth_verifier"`
+	NewAuthVerifier     string         `json:"new_auth_verifier"`
+	NewKdfSalt          string         `json:"new_kdf_salt"`
+	NewKdfParams        KdfParams      `json:"new_kdf_params"`
+	Items               []SyncPushItem `json:"items"`
+}
+
+// AdminUserSummary represents a user record returned by admin endpoints.
+type AdminUserSummary struct {
+	ID                 string    `json:"id"`
+	Email              string    `json:"email"`
+	DisplayName        string    `json:"display_name"`
+	Role               string    `json:"role"`
+	Disabled           bool      `json:"disabled"`
+	MustChangePassword bool      `json:"must_change_password"`
+	DeviceCount        int       `json:"device_count"`
+	SyncCursor         int64     `json:"sync_cursor"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+// AdminUsersResponse represents GET /api/v1/admin/users response.
+type AdminUsersResponse struct {
+	Users []AdminUserSummary `json:"users"`
+}
+
+// AdminCreateUserRequest represents POST /api/v1/admin/users payload.
+type AdminCreateUserRequest struct {
+	Email              string     `json:"email"`
+	DisplayName        string     `json:"display_name"`
+	Role               string     `json:"role"`
+	Password           string     `json:"password,omitempty"`
+	AuthVerifier       string     `json:"auth_verifier,omitempty"`
+	KdfSalt            string     `json:"kdf_salt,omitempty"`
+	KdfParams          *KdfParams `json:"kdf_params,omitempty"`
+	MustChangePassword *bool      `json:"must_change_password,omitempty"`
+}
+
+// AdminUpdateUserRequest represents PATCH /api/v1/admin/users/:id payload.
+type AdminUpdateUserRequest struct {
+	DisplayName *string `json:"display_name,omitempty"`
+	Role        *string `json:"role,omitempty"`
+	Disabled    *bool   `json:"disabled,omitempty"`
+}
+
+// AdminResetPasswordRequest represents POST /api/v1/admin/users/:id/reset-password payload.
+type AdminResetPasswordRequest struct {
+	Password           string     `json:"password,omitempty"`
+	AuthVerifier       string     `json:"auth_verifier,omitempty"`
+	KdfSalt            string     `json:"kdf_salt,omitempty"`
+	KdfParams          *KdfParams `json:"kdf_params,omitempty"`
+	ClearVault         bool       `json:"clear_vault"`
+	MustChangePassword *bool      `json:"must_change_password,omitempty"`
 }
 
 // DeviceInfo represents a registered device in GET /api/v1/devices.
@@ -176,13 +256,17 @@ type UpdateInfo struct {
 
 // User is the stored account domain model.
 type User struct {
-	ID           string
-	Email        string
-	VerifierHash string
-	KdfSalt      string
-	KdfParams    KdfParams
-	SyncCursor   int64
-	CreatedAt    time.Time
+	ID                 string
+	Email              string
+	DisplayName        string
+	Role               string
+	Disabled           bool
+	MustChangePassword bool
+	VerifierHash       string
+	KdfSalt            string
+	KdfParams          KdfParams
+	SyncCursor         int64
+	CreatedAt          time.Time
 }
 
 // Device is the stored device session domain model.

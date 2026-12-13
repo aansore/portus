@@ -1,8 +1,12 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowUpCircle,
   Cloud,
+  Eye,
+  EyeOff,
   Fingerprint,
+  KeyRound,
   Laptop,
   LogOut,
   Palette,
@@ -13,10 +17,11 @@ import {
 } from "lucide-react";
 import type { UpdaterController } from "../hooks/useUpdater";
 import {
+  authChangePassword,
+  isTauriRuntime,
   syncCheckHealth,
   syncLogin,
   syncLogout,
-  syncRegister,
   syncRevokeDevice,
   vaultSetBiometric,
 } from "../lib/tauri";
@@ -43,6 +48,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const platform = usePortusStore((s) => s.platform);
   const pushToast = usePortusStore((s) => s.pushToast);
 
+  const isTauri = isTauriRuntime();
+
   const [serverUrl, setServerUrl] = useState(
     syncStatus.serverUrl || settings.customServerUrl || ""
   );
@@ -51,7 +58,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const [deviceName, setDeviceName] = useState(
     syncStatus.deviceName || "Portus Workstation"
   );
-  const [syncMode, setSyncMode] = useState<"login" | "register">("login");
   const [syncBusy, setSyncBusy] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [connStatus, setConnStatus] = useState<{
@@ -61,6 +67,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const [customFontMode, setCustomFontMode] = useState(
     () => matchFontPreset(settings.fontFamily) === "custom"
   );
+
+  // Change Master Password state
+  const [currentPw, setCurrentPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [confirmNewPw, setConfirmNewPw] = useState("");
+  const [showPwFields, setShowPwFields] = useState(false);
+  const [changingPw, setChangingPw] = useState(false);
+  const [pwError, setPwError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void refreshSyncState();
+  }, [refreshSyncState]);
+
+  const newPwStrength = (() => {
+    if (!newPw) return { label: "", pct: 0, color: "bg-slate-700" };
+    let score = 0;
+    if (newPw.length >= 8) score += 1;
+    if (newPw.length >= 12) score += 1;
+    if (/[A-Z]/.test(newPw) && /[a-z]/.test(newPw)) score += 1;
+    if (/\d/.test(newPw) || /[^A-Za-z0-9]/.test(newPw)) score += 1;
+    if (score <= 1) return { label: "Weak", pct: 25, color: "bg-rose-500" };
+    if (score === 2) return { label: "Fair", pct: 50, color: "bg-amber-500" };
+    if (score === 3) return { label: "Strong", pct: 75, color: "bg-sky-500" };
+    return { label: "Excellent", pct: 100, color: "bg-emerald-500" };
+  })();
 
   const handleAppearanceSave = async (patch: Partial<typeof settings>) => {
     try {
@@ -122,36 +153,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
 
   const handleSyncAuth = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!serverUrl.trim() || !email.trim() || !masterPassword) return;
+    if ((isTauri && !serverUrl.trim()) || !email.trim() || !masterPassword) {
+      return;
+    }
     setSyncBusy(true);
     try {
-      if (syncMode === "register") {
-        await syncRegister(
-          serverUrl.trim(),
-          email.trim(),
-          masterPassword,
-          deviceName.trim() || "Portus Device"
-        );
-      } else {
-        await syncLogin(
-          serverUrl.trim(),
-          email.trim(),
-          masterPassword,
-          deviceName.trim() || "Portus Device"
-        );
+      await syncLogin(
+        isTauri ? serverUrl.trim() : "",
+        email.trim(),
+        masterPassword,
+        deviceName.trim() || "Portus Device"
+      );
+      if (isTauri) {
+        await saveSettings({
+          ...settings,
+          customServerUrl: serverUrl.trim(),
+        });
       }
-      await saveSettings({
-        ...settings,
-        customServerUrl: serverUrl.trim(),
-      });
       await refreshSyncState();
       setMasterPassword("");
       pushToast({
         kind: "success",
-        title:
-          syncMode === "register"
-            ? "Sync account registered"
-            : "Signed in to E2EE Sync Server",
+        title: "Signed in to E2EE Sync Server",
       });
     } catch (err) {
       pushToast({
@@ -161,6 +184,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
       });
     } finally {
       setSyncBusy(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwError(null);
+    if (!currentPw || !newPw) {
+      setPwError("Current and new Master Passwords are required.");
+      return;
+    }
+    if (newPw.length < 8) {
+      setPwError("New Master Password must be at least 8 characters.");
+      return;
+    }
+    if (newPw !== confirmNewPw) {
+      setPwError("New passwords do not match.");
+      return;
+    }
+    setChangingPw(true);
+    try {
+      await authChangePassword(currentPw, newPw);
+      await refreshSyncState();
+      setCurrentPw("");
+      setNewPw("");
+      setConfirmNewPw("");
+      pushToast({
+        kind: "success",
+        title: "Master password updated",
+        message:
+          "Your E2EE vault was re-encrypted with the new key and saved to the server.",
+      });
+    } catch (err) {
+      setPwError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChangingPw(false);
     }
   };
 
@@ -193,8 +251,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
         <div>
           <h1 className="text-base font-semibold text-slate-100">Settings</h1>
           <p className="mt-0.5 text-xs text-slate-400">
-            Terminal appearance, E2EE self-hosted sync, device revocation,
-            biometric vault unlock, and self-hosted updater.
+            {isTauri
+              ? "Terminal appearance, E2EE self-hosted sync, device revocation, biometric vault unlock, and self-hosted updater."
+              : "Terminal appearance, E2EE vault account security, and authorized device revocation."}
           </p>
         </div>
 
@@ -366,39 +425,166 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
           </label>
         </section>
 
-        {/* Security / Biometrics */}
-        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <Fingerprint className="mt-0.5 h-5 w-5 text-sky-400" />
-              <div>
-                <div className="text-sm font-semibold text-slate-100">
-                  Biometric Vault Unlock
+        {/* Security / Biometrics (Native Tauri only) */}
+        {isTauri && (
+          <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <Fingerprint className="mt-0.5 h-5 w-5 text-sky-400" />
+                <div>
+                  <div className="text-sm font-semibold text-slate-100">
+                    Biometric Vault Unlock
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    {vaultStatus.biometricAvailable
+                      ? "Use Touch ID / Face ID / Biometric prompt to unlock your local vault."
+                      : "Biometric hardware unlock is unavailable in this environment."}
+                  </p>
                 </div>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  {vaultStatus.biometricAvailable
-                    ? "Use Touch ID / Face ID / Biometric prompt to unlock your local vault."
-                    : "Biometric hardware unlock is unavailable in this environment."}
-                </p>
               </div>
+
+              <button
+                type="button"
+                disabled={!vaultStatus.biometricAvailable}
+                onClick={() =>
+                  void handleToggleBiometric(!vaultStatus.biometricEnabled)
+                }
+                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                  vaultStatus.biometricEnabled
+                    ? "bg-emerald-600/20 text-emerald-300 ring-1 ring-emerald-500/40"
+                    : "border border-slate-700 bg-[#0b0e14] text-slate-300"
+                } disabled:opacity-40`}
+              >
+                {vaultStatus.biometricEnabled ? "Enabled" : "Disabled"}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Change Master Password (Sync Account) */}
+        {syncStatus.loggedIn && (
+          <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                <KeyRound className="h-4 w-4 text-sky-400" />
+                Change Master Password
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPwFields((v) => !v)}
+                className="flex items-center gap-1 rounded-md border border-slate-700 bg-[#0b0e14] px-2.5 py-1 text-[11px] text-slate-300 hover:text-white"
+              >
+                {showPwFields ? (
+                  <>
+                    <EyeOff className="h-3 w-3" />
+                    Hide
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3 w-3" />
+                    Show
+                  </>
+                )}
+              </button>
             </div>
 
-            <button
-              type="button"
-              disabled={!vaultStatus.biometricAvailable}
-              onClick={() =>
-                void handleToggleBiometric(!vaultStatus.biometricEnabled)
-              }
-              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-                vaultStatus.biometricEnabled
-                  ? "bg-emerald-600/20 text-emerald-300 ring-1 ring-emerald-500/40"
-                  : "border border-slate-700 bg-[#0b0e14] text-slate-300"
-              } disabled:opacity-40`}
-            >
-              {vaultStatus.biometricEnabled ? "Enabled" : "Disabled"}
-            </button>
-          </div>
-        </section>
+            {syncStatus.mustChangePassword && (
+              <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div>
+                  <div className="font-semibold">
+                    Temporary Master Password Active
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-amber-300/90">
+                    Your account is using an administrator-provisioned temporary
+                    password. Please set a new personal Master Password now —
+                    all vault records will be re-encrypted locally before upload.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleChangePassword} className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">
+                    Current Master Password
+                  </label>
+                  <input
+                    type={showPwFields ? "text" : "password"}
+                    value={currentPw}
+                    onChange={(e) => setCurrentPw(e.target.value)}
+                    placeholder="Current password"
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">
+                    New Master Password
+                  </label>
+                  <input
+                    type={showPwFields ? "text" : "password"}
+                    value={newPw}
+                    onChange={(e) => setNewPw(e.target.value)}
+                    placeholder="At least 8 characters"
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-300">
+                    Confirm New Password
+                  </label>
+                  <input
+                    type={showPwFields ? "text" : "password"}
+                    value={confirmNewPw}
+                    onChange={(e) => setConfirmNewPw(e.target.value)}
+                    placeholder="Re-enter new password"
+                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                  />
+                </div>
+              </div>
+
+              {newPw && (
+                <div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full transition-all ${newPwStrength.color}`}
+                      style={{ width: `${newPwStrength.pct}%` }}
+                    />
+                  </div>
+                  <div className="mt-1 flex justify-between text-[11px] text-slate-400">
+                    <span>
+                      Re-encrypts all vault hosts, keys, snippets &amp; tunnels
+                      with a fresh Argon2id salt
+                    </span>
+                    <span>{newPwStrength.label}</span>
+                  </div>
+                </div>
+              )}
+
+              {pwError && (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {pwError}
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={changingPw}
+                  className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+                >
+                  {changingPw && (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  )}
+                  {changingPw
+                    ? "Re-encrypting Vault..."
+                    : "Update Master Password"}
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
 
         {/* E2EE Self-Hosted Sync Server */}
         <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
@@ -439,8 +625,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-800 bg-[#0b0e14] p-3 text-xs sm:grid-cols-3">
                 <div>
                   <span className="text-slate-500">Account</span>
-                  <div className="mt-0.5 font-medium text-slate-200">
-                    {syncStatus.email}
+                  <div className="mt-0.5 flex items-center gap-2 font-medium text-slate-200">
+                    <span className="truncate">{syncStatus.email}</span>
+                    {syncStatus.role && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                          syncStatus.role === "admin"
+                            ? "bg-amber-500/20 text-amber-300"
+                            : "bg-slate-800 text-slate-300"
+                        }`}
+                      >
+                        {syncStatus.role}
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div>
@@ -523,64 +720,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             </div>
           ) : (
             <form onSubmit={handleSyncAuth} className="space-y-3">
-              <div className="flex items-center gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setSyncMode("login")}
-                  className={`rounded-md px-2.5 py-1 font-medium ${
-                    syncMode === "login"
-                      ? "bg-sky-500/20 text-sky-300"
-                      : "text-slate-400"
-                  }`}
-                >
-                  Login Existing Account
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSyncMode("register")}
-                  className={`rounded-md px-2.5 py-1 font-medium ${
-                    syncMode === "register"
-                      ? "bg-sky-500/20 text-sky-300"
-                      : "text-slate-400"
-                  }`}
-                >
-                  Register New Account
-                </button>
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex gap-2">
-                  <input
-                    type="url"
-                    value={serverUrl}
-                    onChange={(e) => {
-                      setServerUrl(e.target.value);
-                      setConnStatus(null);
-                    }}
-                    placeholder="https://sync.example.com or http://192.168.1.10:8080"
-                    className="flex-1 rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
-                  />
-                  <button
-                    type="button"
-                    disabled={testingConn || syncBusy}
-                    onClick={() => void handleTestConnection()}
-                    className="shrink-0 rounded-lg border border-slate-700 bg-[#161c2c] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-[#1e263b] disabled:opacity-50"
-                  >
-                    {testingConn ? "Testing..." : "Test Connection"}
-                  </button>
-                </div>
-                {connStatus && (
-                  <div
-                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] break-words ${
-                      connStatus.ok
-                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                        : "border-rose-500/30 bg-rose-500/10 text-rose-300"
-                    }`}
-                  >
-                    {connStatus.text}
+              {isTauri && (
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={serverUrl}
+                      onChange={(e) => {
+                        setServerUrl(e.target.value);
+                        setConnStatus(null);
+                      }}
+                      placeholder="https://sync.example.com or http://192.168.1.10:8080"
+                      className="flex-1 rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={testingConn || syncBusy}
+                      onClick={() => void handleTestConnection()}
+                      className="shrink-0 rounded-lg border border-slate-700 bg-[#161c2c] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-[#1e263b] disabled:opacity-50"
+                    >
+                      {testingConn ? "Testing..." : "Test Connection"}
+                    </button>
                   </div>
-                )}
-              </div>
+                  {connStatus && (
+                    <div
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] break-words ${
+                        connStatus.ok
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                          : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                      }`}
+                    >
+                      {connStatus.text}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <input
@@ -609,93 +783,92 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-[11px] text-slate-500">
                   <ShieldAlert className="h-3.5 w-3.5 text-emerald-400" />
-                  Enter base server URL (do not append /health or /api/v1).
-                  Master password derives keys locally.
+                  {isTauri
+                    ? "Enter base server URL (do not append /health or /api/v1). Accounts are created by your administrator."
+                    : "Accounts are created by your administrator."}
                 </span>
                 <button
                   type="submit"
                   disabled={syncBusy}
                   className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
                 >
-                  {syncBusy
-                    ? "Connecting..."
-                    : syncMode === "register"
-                      ? "Register & Sync"
-                      : "Sign In & Sync"}
+                  {syncBusy ? "Connecting..." : "Sign In & Sync"}
                 </button>
               </div>
             </form>
           )}
         </section>
 
-        {/* Custom Updater & About */}
-        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <ArrowUpCircle className="h-4 w-4 text-sky-400" />
-              Updates &amp; About Portus
-            </div>
-            <div className="rounded-md border border-slate-800 bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-slate-300">
-              v{platform?.appVersion ?? "0.1.1"} • {platform?.os ?? "desktop"} (
-              {platform?.arch ?? "x86_64"})
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs text-slate-300">
-                Custom Self-Hosted Updater Server URL (optional)
-              </label>
-              <input
-                type="url"
-                value={settings.customUpdaterUrl}
-                onChange={(e) =>
-                  void handleAppearanceSave({
-                    customUpdaterUrl: e.target.value,
-                  })
-                }
-                placeholder="https://updates.example.com"
-                className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
-              />
+        {/* Custom Updater & About (Native Tauri only) */}
+        {isTauri && (
+          <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                <ArrowUpCircle className="h-4 w-4 text-sky-400" />
+                Updates &amp; About Portus
+              </div>
+              <div className="rounded-md border border-slate-800 bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-slate-300">
+                v{platform?.appVersion ?? "0.2.0"} • {platform?.os ?? "desktop"}{" "}
+                ({platform?.arch ?? "x86_64"})
+              </div>
             </div>
 
-            <div className="flex items-end justify-between gap-3">
-              <label className="flex items-center gap-2 pb-2 text-xs text-slate-300">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs text-slate-300">
+                  Custom Self-Hosted Updater Server URL (optional)
+                </label>
                 <input
-                  type="checkbox"
-                  checked={settings.autoCheckUpdates}
+                  type="url"
+                  value={settings.customUpdaterUrl}
                   onChange={(e) =>
                     void handleAppearanceSave({
-                      autoCheckUpdates: e.target.checked,
+                      customUpdaterUrl: e.target.value,
                     })
                   }
-                  className="accent-sky-500"
+                  placeholder="https://updates.example.com"
+                  className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
                 />
-                Auto-check updates on desktop startup
-              </label>
-            </div>
-          </div>
+              </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-3">
-            <span className="text-xs text-slate-400">
-              {updater.statusMessage ||
-                "Signed updates verified with Ed25519 minisign public key."}
-            </span>
-            <button
-              type="button"
-              disabled={updater.checking}
-              onClick={() => void updater.checkForUpdates({ silent: false })}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#161c2c] px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-[#1e263b] disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${
-                  updater.checking ? "animate-spin" : ""
-                }`}
-              />
-              {updater.checking ? "Checking..." : "Check for Updates"}
-            </button>
-          </div>
-        </section>
+              <div className="flex items-end justify-between gap-3">
+                <label className="flex items-center gap-2 pb-2 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={settings.autoCheckUpdates}
+                    onChange={(e) =>
+                      void handleAppearanceSave({
+                        autoCheckUpdates: e.target.checked,
+                      })
+                    }
+                    className="accent-sky-500"
+                  />
+                  Auto-check updates on desktop startup
+                </label>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-3">
+              <span className="text-xs text-slate-400">
+                {updater.statusMessage ||
+                  "Signed updates verified with Ed25519 minisign public key."}
+              </span>
+              <button
+                type="button"
+                disabled={updater.checking}
+                onClick={() => void updater.checkForUpdates({ silent: false })}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#161c2c] px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-[#1e263b] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${
+                    updater.checking ? "animate-spin" : ""
+                  }`}
+                />
+                {updater.checking ? "Checking..." : "Check for Updates"}
+              </button>
+            </div>
+          </section>
+        )}
       </div>
     </div>
   );

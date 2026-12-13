@@ -8,6 +8,7 @@ import {
   hostDelete,
   hostList,
   hostSave,
+  isTauriRuntime,
   keyDelete,
   keyList,
   keySave,
@@ -22,6 +23,7 @@ import {
   settingsSave,
   sftpDownload,
   sftpUpload,
+  sftpWebUploadFile,
   snippetDelete,
   snippetList,
   snippetSave,
@@ -42,6 +44,7 @@ import {
   vaultUnlock,
   vaultUnlockBiometric,
 } from "../lib/tauri";
+import { randomUuid } from "../lib/webCrypto";
 import { terminalStreamHub } from "../lib/terminalStreamHub";
 import type {
   ActiveSection,
@@ -61,6 +64,7 @@ import type {
   SyncStatus,
   TerminalSessionInfo,
   TerminalSessionMeta,
+  TerminalStatusState,
   TerminalTab,
   TunnelStats,
   VaultStatus,
@@ -102,10 +106,11 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 function genId(prefix: string): string {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
-    return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+  try {
+    return `${prefix}-${randomUuid().slice(0, 8)}`;
+  } catch {
+    return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
   }
-  return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function collectSessionIds(node: SplitPaneNode): string[] {
@@ -304,6 +309,11 @@ interface PortusStore {
     remotePath: string,
     resume?: boolean
   ) => Promise<void>;
+  queueWebUploads: (
+    sftpId: string,
+    remoteDir: string,
+    files: FileList | File[]
+  ) => Promise<void>;
   queueDownload: (
     sftpId: string,
     remotePath: string,
@@ -315,6 +325,10 @@ interface PortusStore {
 }
 
 let listenersRegistered = false;
+const pendingTerminalStatuses = new Map<
+  string,
+  { status: TerminalStatusState; message?: string | null }
+>();
 
 export const usePortusStore = create<PortusStore>((set, get) => {
   const registerEventListeners = async () => {
@@ -328,7 +342,10 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     await onTerminalStatus(({ sessionId, status, message }) => {
       set((state) => {
         const existing = state.sessions[sessionId];
-        if (!existing) return state;
+        if (!existing) {
+          pendingTerminalStatuses.set(sessionId, { status, message });
+          return state;
+        }
         return {
           sessions: {
             ...state.sessions,
@@ -370,9 +387,10 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     });
 
     await onSyncUpdated(async (res) => {
+      const latestSyncStatus = await fetchSyncStatus().catch(() => null);
       set((state) => ({
         syncStatus: {
-          ...state.syncStatus,
+          ...(latestSyncStatus ?? state.syncStatus),
           lastSyncedAt: res.syncedAt,
           serverCursor: res.serverCursor,
           syncing: false,
@@ -394,13 +412,18 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       splitDirection?: SplitDirection;
     }
   ) => {
+    const pending = pendingTerminalStatuses.get(info.sessionId);
+    if (pending) {
+      pendingTerminalStatuses.delete(info.sessionId);
+    }
     const meta: TerminalSessionMeta = {
       sessionId: info.sessionId,
       title: info.hostName || title,
       protocol: info.protocol,
       hostId,
       hostName: info.hostName ?? title,
-      status: "connecting",
+      status: pending?.status ?? "connecting",
+      statusMessage: pending?.message ?? null,
       moshPort: info.moshPort,
       moshKey: info.moshKey,
       createdAt: new Date().toISOString(),
@@ -571,7 +594,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           devices = await syncListDevices().catch(() => []);
         }
 
-        set({
+        set((state) => ({
           hosts,
           groups,
           keys,
@@ -589,9 +612,13 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           },
           syncStatus: sStatus,
           devices,
+          activeSection:
+            state.activeSection === "admin" && sStatus.role !== "admin"
+              ? "hosts"
+              : state.activeSection,
           loadingData: false,
           settingsLoaded: true,
-        });
+        }));
       } catch (err) {
         set({ loadingData: false, settingsLoaded: true });
         get().pushToast({
@@ -631,8 +658,16 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       await Promise.allSettled(activeIds.map((id) => terminalClose(id)));
       activeIds.forEach((id) => terminalStreamHub.clearSession(id));
       const vStatus = await vaultLock();
+      const sStatus = await fetchSyncStatus().catch(() => ({
+        configured: false,
+        loggedIn: false,
+        serverCursor: 0,
+        syncing: false,
+        wsConnected: false,
+      }));
       set({
         vaultStatus: vStatus,
+        activeSection: "hosts",
         settingsLoaded: false,
         hosts: [],
         groups: [],
@@ -641,9 +676,13 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         tunnels: [],
         tunnelStats: {},
         history: [],
+        devices: [],
+        syncStatus: sStatus,
         sessions: {},
         tabs: [],
         activeTabId: null,
+        activeSftpHostId: null,
+        transfers: [],
         broadcastEnabled: false,
         broadcastSessionIds: [],
       });
@@ -1043,6 +1082,66 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       }
     },
 
+    queueWebUploads: async (sftpId, remoteDir, files) => {
+      const list = Array.from(files);
+      for (const file of list) {
+        const transferId = genId("tx");
+        const remotePath =
+          !remoteDir || remoteDir === "/"
+            ? `/${file.name}`
+            : `${remoteDir.replace(/\/+$/, "")}/${file.name}`;
+        const item: SftpTransferItem = {
+          transferId,
+          sftpId,
+          direction: "upload",
+          localPath: file.name,
+          remotePath,
+          fileName: file.name,
+          bytesTransferred: 0,
+          totalBytes: file.size,
+          status: "running",
+          startedAt: new Date().toISOString(),
+        };
+        set((state) => ({
+          transfers: [item, ...state.transfers],
+        }));
+        try {
+          const written = await sftpWebUploadFile(
+            sftpId,
+            transferId,
+            remoteDir,
+            file
+          );
+          set((state) => ({
+            transfers: state.transfers.map((t) =>
+              t.transferId === transferId
+                ? {
+                    ...t,
+                    status: "completed",
+                    bytesTransferred: written,
+                    totalBytes: file.size || written,
+                  }
+                : t
+            ),
+          }));
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          set((state) => ({
+            transfers: state.transfers.map((t) =>
+              t.transferId === transferId
+                ? { ...t, status: "error", error: message }
+                : t
+            ),
+          }));
+          get().pushToast({
+            kind: "error",
+            title: `Upload failed: ${file.name}`,
+            message,
+          });
+        }
+      }
+    },
+
     queueDownload: async (sftpId, remotePath, localPath, resume = false) => {
       const transferId = genId("tx");
       const fileName =
@@ -1088,6 +1187,14 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     },
 
     retryTransfer: async (transfer) => {
+      if (!isTauriRuntime()) {
+        get().pushToast({
+          kind: "info",
+          title: "Re-select file to retry upload",
+          message: "Browsers require re-selecting local files for upload.",
+        });
+        return;
+      }
       if (transfer.direction === "upload") {
         await get().queueUpload(
           transfer.sftpId,

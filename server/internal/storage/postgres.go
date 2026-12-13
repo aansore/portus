@@ -122,6 +122,15 @@ func (s *PostgresStore) migrate(ctx context.Context) error {
 				`CREATE INDEX IF NOT EXISTS idx_sync_items_user_cursor ON sync_items(user_id, server_cursor);`,
 			},
 		},
+		{
+			version: 2,
+			stmts: []string{
+				`ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user';`,
+				`ALTER TABLE users ADD COLUMN IF NOT EXISTS disabled BOOLEAN NOT NULL DEFAULT FALSE;`,
+				`ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT NOT NULL DEFAULT '';`,
+				`ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;`,
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -155,6 +164,21 @@ func (s *PostgresStore) migrate(ctx context.Context) error {
 	return nil
 }
 
+func (s *PostgresStore) CreateUser(ctx context.Context, user models.User) error {
+	role := normalizeUserRole(user.Role)
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO users (id, email, display_name, role, disabled, must_change_password, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	`, user.ID, user.Email, user.DisplayName, role, user.Disabled, user.MustChangePassword, user.VerifierHash, user.KdfSalt, user.KdfParams.MemoryKiB, user.KdfParams.Iterations, user.KdfParams.Parallelism, user.SyncCursor, user.CreatedAt.UTC())
+	if err != nil {
+		if isPgUniqueViolation(err) {
+			return ErrConflict
+		}
+		return err
+	}
+	return nil
+}
+
 func (s *PostgresStore) CreateUserWithDeviceAndToken(ctx context.Context, user models.User, device models.Device, token models.RefreshToken) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -162,10 +186,11 @@ func (s *PostgresStore) CreateUserWithDeviceAndToken(ctx context.Context, user m
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	role := normalizeUserRole(user.Role)
 	_, err = tx.Exec(ctx, `
-		INSERT INTO users (id, email, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, user.ID, user.Email, user.VerifierHash, user.KdfSalt, user.KdfParams.MemoryKiB, user.KdfParams.Iterations, user.KdfParams.Parallelism, user.SyncCursor, user.CreatedAt.UTC())
+		INSERT INTO users (id, email, display_name, role, disabled, must_change_password, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	`, user.ID, user.Email, user.DisplayName, role, user.Disabled, user.MustChangePassword, user.VerifierHash, user.KdfSalt, user.KdfParams.MemoryKiB, user.KdfParams.Iterations, user.KdfParams.Parallelism, user.SyncCursor, user.CreatedAt.UTC())
 	if err != nil {
 		if isPgUniqueViolation(err) {
 			return ErrConflict
@@ -193,9 +218,9 @@ func (s *PostgresStore) CreateUserWithDeviceAndToken(ctx context.Context, user m
 func (s *PostgresStore) GetUserByEmail(ctx context.Context, email string) (*models.User, error) {
 	var u models.User
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, email, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at
+		SELECT id, email, display_name, role, disabled, must_change_password, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at
 		FROM users WHERE email = $1
-	`, email).Scan(&u.ID, &u.Email, &u.VerifierHash, &u.KdfSalt, &u.KdfParams.MemoryKiB, &u.KdfParams.Iterations, &u.KdfParams.Parallelism, &u.SyncCursor, &u.CreatedAt)
+	`, email).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.Disabled, &u.MustChangePassword, &u.VerifierHash, &u.KdfSalt, &u.KdfParams.MemoryKiB, &u.KdfParams.Iterations, &u.KdfParams.Parallelism, &u.SyncCursor, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -209,9 +234,9 @@ func (s *PostgresStore) GetUserByEmail(ctx context.Context, email string) (*mode
 func (s *PostgresStore) GetUserByID(ctx context.Context, userID string) (*models.User, error) {
 	var u models.User
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, email, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at
+		SELECT id, email, display_name, role, disabled, must_change_password, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at
 		FROM users WHERE id = $1
-	`, userID).Scan(&u.ID, &u.Email, &u.VerifierHash, &u.KdfSalt, &u.KdfParams.MemoryKiB, &u.KdfParams.Iterations, &u.KdfParams.Parallelism, &u.SyncCursor, &u.CreatedAt)
+	`, userID).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.Disabled, &u.MustChangePassword, &u.VerifierHash, &u.KdfSalt, &u.KdfParams.MemoryKiB, &u.KdfParams.Iterations, &u.KdfParams.Parallelism, &u.SyncCursor, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -220,6 +245,157 @@ func (s *PostgresStore) GetUserByID(ctx context.Context, userID string) (*models
 	}
 	u.CreatedAt = u.CreatedAt.UTC()
 	return &u, nil
+}
+
+func (s *PostgresStore) CountAdmins(ctx context.Context) (int, error) {
+	var count int
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(1) FROM users WHERE role = 'admin' AND disabled = FALSE`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (s *PostgresStore) ListUsers(ctx context.Context) ([]models.AdminUserSummary, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT u.id, u.email, u.display_name, u.role, u.disabled, u.must_change_password,
+		       COUNT(d.id) AS device_count,
+		       u.sync_cursor, u.created_at
+		FROM users u
+		LEFT JOIN devices d ON d.user_id = u.id AND d.revoked = FALSE
+		GROUP BY u.id, u.email, u.display_name, u.role, u.disabled, u.must_change_password, u.sync_cursor, u.created_at
+		ORDER BY u.created_at ASC, u.id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	users := make([]models.AdminUserSummary, 0)
+	for rows.Next() {
+		var u models.AdminUserSummary
+		if err := rows.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.Disabled, &u.MustChangePassword, &u.DeviceCount, &u.SyncCursor, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		u.CreatedAt = u.CreatedAt.UTC()
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return users, nil
+}
+
+func (s *PostgresStore) UpdateUser(ctx context.Context, userID string, displayName *string, role *string, disabled *bool) (*models.User, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var u models.User
+	err = tx.QueryRow(ctx, `
+		SELECT id, email, display_name, role, disabled, must_change_password, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at
+		FROM users WHERE id = $1
+		FOR UPDATE
+	`, userID).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &u.Disabled, &u.MustChangePassword, &u.VerifierHash, &u.KdfSalt, &u.KdfParams.MemoryKiB, &u.KdfParams.Iterations, &u.KdfParams.Parallelism, &u.SyncCursor, &u.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.CreatedAt = u.CreatedAt.UTC()
+
+	if displayName != nil {
+		u.DisplayName = *displayName
+	}
+	if role != nil {
+		u.Role = normalizeUserRole(*role)
+	}
+	if disabled != nil {
+		u.Disabled = *disabled
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE users SET display_name = $1, role = $2, disabled = $3 WHERE id = $4
+	`, u.DisplayName, u.Role, u.Disabled, userID); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (s *PostgresStore) UpdateUserPassword(ctx context.Context, userID, verifierHash, kdfSalt string, kdfParams models.KdfParams, mustChangePassword bool, clearSyncItems bool, reencryptedItems []models.SyncPushItem) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var cursor int64
+	if err := tx.QueryRow(ctx, `SELECT sync_cursor FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&cursor); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE users
+		SET verifier_hash = $1, kdf_salt = $2, kdf_memory_kib = $3, kdf_iterations = $4, kdf_parallelism = $5, must_change_password = $6
+		WHERE id = $7
+	`, verifierHash, kdfSalt, kdfParams.MemoryKiB, kdfParams.Iterations, kdfParams.Parallelism, mustChangePassword, userID); err != nil {
+		return err
+	}
+
+	if clearSyncItems {
+		if _, err := tx.Exec(ctx, `DELETE FROM sync_items WHERE user_id = $1`, userID); err != nil {
+			return err
+		}
+		cursor = 0
+		if _, err := tx.Exec(ctx, `UPDATE users SET sync_cursor = 0 WHERE id = $1`, userID); err != nil {
+			return err
+		}
+	}
+
+	if len(reencryptedItems) > 0 {
+		for _, item := range reencryptedItems {
+			cursor++
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO sync_items (user_id, id, item_type, ciphertext, nonce, version, deleted, updated_at, server_cursor)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+				ON CONFLICT (user_id, id) DO UPDATE SET
+					item_type = EXCLUDED.item_type,
+					ciphertext = EXCLUDED.ciphertext,
+					nonce = EXCLUDED.nonce,
+					version = EXCLUDED.version,
+					deleted = EXCLUDED.deleted,
+					updated_at = EXCLUDED.updated_at,
+					server_cursor = EXCLUDED.server_cursor
+			`, userID, item.ID, string(item.ItemType), item.Ciphertext, item.Nonce, item.Version, item.Deleted, item.UpdatedAt.UTC(), cursor); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE users SET sync_cursor = $1 WHERE id = $2`, cursor, userID); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (s *PostgresStore) DeleteUser(ctx context.Context, userID string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *PostgresStore) CreateDeviceAndToken(ctx context.Context, device models.Device, token models.RefreshToken) error {
@@ -317,6 +493,22 @@ func (s *PostgresStore) RevokeDevice(ctx context.Context, userID, deviceID strin
 	return tx.Commit(ctx)
 }
 
+func (s *PostgresStore) RevokeAllUserDevices(ctx context.Context, userID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `UPDATE devices SET revoked = TRUE WHERE user_id = $1`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = $1`, userID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *PostgresStore) LogoutDevice(ctx context.Context, userID, deviceID string) error {
 	return s.RevokeDevice(ctx, userID, deviceID)
 }
@@ -330,15 +522,16 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 
 	var tokenID, userID, deviceID string
 	var expiresAt time.Time
-	var tokenRevoked, deviceRevoked bool
+	var tokenRevoked, deviceRevoked, userDisabled bool
 
 	err = tx.QueryRow(ctx, `
-		SELECT rt.id, rt.user_id, rt.device_id, rt.expires_at, rt.revoked, d.revoked
+		SELECT rt.id, rt.user_id, rt.device_id, rt.expires_at, rt.revoked, d.revoked, u.disabled
 		FROM refresh_tokens rt
 		JOIN devices d ON d.id = rt.device_id
+		JOIN users u ON u.id = rt.user_id
 		WHERE rt.token_hash = $1
 		FOR UPDATE OF rt
-	`, oldTokenHash).Scan(&tokenID, &userID, &deviceID, &expiresAt, &tokenRevoked, &deviceRevoked)
+	`, oldTokenHash).Scan(&tokenID, &userID, &deviceID, &expiresAt, &tokenRevoked, &deviceRevoked, &userDisabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", ErrNotFound
 	}
@@ -346,6 +539,9 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 		return "", "", err
 	}
 
+	if userDisabled {
+		return "", "", ErrUserDisabled
+	}
 	if deviceRevoked {
 		return "", "", ErrDeviceRevoked
 	}

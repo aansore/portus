@@ -20,6 +20,11 @@ func TestConfigLoadDefaultsAndValidation(t *testing.T) {
 	t.Setenv("UPDATER_CACHE_TTL", "")
 	t.Setenv("UPDATER_PROXY_DOWNLOAD", "")
 	t.Setenv("UPDATER_GITHUB_API_BASE", "")
+	t.Setenv("ALLOW_PUBLIC_REGISTRATION", "")
+	t.Setenv("ADMIN_EMAIL", "")
+	t.Setenv("ADMIN_PASSWORD", "")
+	t.Setenv("WEB_DIST_DIR", "")
+	t.Setenv("PORTUS_IN_DOCKER", "")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -36,6 +41,9 @@ func TestConfigLoadDefaultsAndValidation(t *testing.T) {
 	}
 	if cfg.UpdaterGitHubAPIBase != "https://api.github.com" || cfg.UpdaterProxyDownload {
 		t.Fatalf("unexpected updater defaults: %+v", cfg)
+	}
+	if cfg.AllowPublicRegistration || cfg.AdminEmail != "admin@portus.local" || cfg.AdminPassword != "" || cfg.WebDistDir != "" || cfg.InDocker {
+		t.Fatalf("unexpected admin/web/docker defaults: %+v", cfg)
 	}
 
 	// Production requires explicit JWT_SECRET
@@ -55,11 +63,29 @@ func TestConfigLoadDefaultsAndValidation(t *testing.T) {
 
 	t.Setenv("DATABASE_URL", "postgres://user:pass@localhost:5432/portus")
 	t.Setenv("UPDATER_PROXY_DOWNLOAD", "true")
+	t.Setenv("ALLOW_PUBLIC_REGISTRATION", "true")
+	t.Setenv("ADMIN_EMAIL", "ops@example.com")
+	t.Setenv("ADMIN_PASSWORD", "super-secret-pass")
+	t.Setenv("WEB_DIST_DIR", "/srv/web")
+	t.Setenv("PORTUS_IN_DOCKER", "true")
 	cfgPg, err := config.Load()
 	if err != nil {
 		t.Fatalf("expected valid postgres config, got: %v", err)
 	}
 	if cfgPg.DBDriver != "postgres" || !cfgPg.UpdaterProxyDownload {
 		t.Fatalf("unexpected postgres config: %+v", cfgPg)
+	}
+	if !cfgPg.AllowPublicRegistration || cfgPg.AdminEmail != "ops@example.com" || cfgPg.AdminPassword != "super-secret-pass" || cfgPg.WebDistDir != "/srv/web" || !cfgPg.InDocker {
+		t.Fatalf("unexpected overridden admin/web/docker config: %+v", cfgPg)
+	}
+
+	t.Setenv("ALLOW_PUBLIC_REGISTRATION", "not-a-bool")
+	if _, err := config.Load(); err == nil {
+		t.Fatalf("expected error for invalid ALLOW_PUBLIC_REGISTRATION")
+	}
+	t.Setenv("ALLOW_PUBLIC_REGISTRATION", "false")
+	t.Setenv("PORTUS_IN_DOCKER", "not-a-bool")
+	if _, err := config.Load(); err == nil {
+		t.Fatalf("expected error for invalid PORTUS_IN_DOCKER")
 	}
 }

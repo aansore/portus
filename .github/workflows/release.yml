@@ -64,7 +64,7 @@ jobs:
           cat > "${RUNNER_TEMP}/release-notes.md" << EOF
           Portus ${TAG} release.
 
-          - Self-hosted Docker server image: \`ghcr.io/${{ github.repository_owner }}/portus-server:${VERSION}\`
+          - Self-hosted Docker server image with bundled Web UI & admin user management: \`ghcr.io/${{ github.repository_owner }}/portus-server:${VERSION}\`
           - Desktop installers (\`.AppImage\`, \`.deb\`, \`.rpm\`, \`.msi\`, \`.exe\`, \`.dmg\`), desktop updater manifest (\`latest.json\`), and Android packages (\`.apk\`, \`.aab\`) attached below.
           EOF
 
@@ -124,7 +124,7 @@ jobs:
       - name: Build and push multi-arch server image
         uses: docker/build-push-action@v6
         with:
-          context: ./server
+          context: .
           file: ./server/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true

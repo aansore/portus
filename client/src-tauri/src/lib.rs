@@ -117,6 +117,8 @@ pub fn run() {
             commands::sync_status,
             commands::sync_list_devices,
             commands::sync_revoke_device,
+            commands::sync_api_request,
+            commands::sync_change_password,
             // Settings / Updater / Platform
             commands::settings_get,
             commands::settings_save,

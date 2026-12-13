@@ -560,6 +560,29 @@ pub async fn sync_revoke_device(state: State<'_, AppState>, device_id: String) -
     state.sync.revoke_device(&device_id).await
 }
 
+#[tauri::command]
+pub async fn sync_api_request(
+    state: State<'_, AppState>,
+    method: String,
+    path: String,
+    body: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    state.sync.api_request(method, path, body).await
+}
+
+#[tauri::command]
+pub async fn sync_change_password(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    current_password: String,
+    new_password: String,
+) -> Result<SyncStatus> {
+    state
+        .sync
+        .change_password(app, current_password, new_password)
+        .await
+}
+
 // ============================================================================
 // Settings / Updater / Platform Commands
 // ============================================================================

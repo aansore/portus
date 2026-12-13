@@ -1,6 +1,8 @@
 package storage_test
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/aansore/portus/server/internal/models"
 	"github.com/aansore/portus/server/internal/storage"
+	_ "modernc.org/sqlite"
 )
 
 func TestSQLitePragmasAndConcurrentSyncPush(t *testing.T) {
@@ -134,3 +137,248 @@ func TestSQLiteStoreUnwritableDirReturnsPermissionError(t *testing.T) {
 	}
 }
 
+func TestSQLiteMigrationV1ToV2UpgradeAndUserAdminCRUD(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v1_upgrade.db")
+
+	// Seed a pure v1 schema database before v2 columns existed.
+	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatalf("open raw v1 sqlite: %v", err)
+	}
+	v1Schema := `
+		CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY,
+			applied_at TEXT NOT NULL
+		);
+		INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00.000000000Z');
+		CREATE TABLE users (
+			id TEXT PRIMARY KEY,
+			email TEXT NOT NULL UNIQUE,
+			verifier_hash TEXT NOT NULL,
+			kdf_salt TEXT NOT NULL,
+			kdf_memory_kib INTEGER NOT NULL,
+			kdf_iterations INTEGER NOT NULL,
+			kdf_parallelism INTEGER NOT NULL,
+			sync_cursor INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL
+		);
+		CREATE TABLE devices (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			platform TEXT NOT NULL,
+			os_version TEXT NOT NULL,
+			app_version TEXT NOT NULL,
+			last_seen_at TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			revoked INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE TABLE refresh_tokens (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+			token_hash TEXT NOT NULL UNIQUE,
+			expires_at TEXT NOT NULL,
+			revoked INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL
+		);
+		CREATE TABLE sync_items (
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			id TEXT NOT NULL,
+			item_type TEXT NOT NULL,
+			ciphertext TEXT NOT NULL,
+			nonce TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			deleted INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL,
+			server_cursor INTEGER NOT NULL,
+			PRIMARY KEY (user_id, id)
+		);
+		INSERT INTO users (id, email, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at)
+		VALUES ('v1-user', 'legacy@example.com', 'v1-hash', 'v1-salt', 65536, 3, 1, 1, '2026-01-01T00:00:00.000000000Z');
+		INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked)
+		VALUES ('v1-dev-1', 'v1-user', 'Laptop', 'linux', '24.04', '0.1.0', '2026-01-01T00:00:00.000000000Z', '2026-01-01T00:00:00.000000000Z', 0);
+		INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked)
+		VALUES ('v1-dev-revoked', 'v1-user', 'Old Phone', 'android', '14', '0.1.0', '2026-01-01T00:00:00.000000000Z', '2026-01-01T00:00:00.000000000Z', 1);
+		INSERT INTO sync_items (user_id, id, item_type, ciphertext, nonce, version, deleted, updated_at, server_cursor)
+		VALUES ('v1-user', 'host-1', 'host', 'old-cipher', 'old-nonce', 3, 0, '2026-06-01T00:00:00.000000000Z', 1);
+	`
+	if _, err := rawDB.Exec(v1Schema); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("seed v1 schema: %v", err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatalf("close raw v1 sqlite: %v", err)
+	}
+
+	// Open via NewSQLiteStore -> runs migration v2 automatically.
+	store, err := storage.NewSQLiteStore(t.Context(), dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore upgrade: %v", err)
+	}
+	defer store.Close()
+
+	// Verify upgraded legacy user defaults.
+	legacy, err := store.GetUserByEmail(t.Context(), "legacy@example.com")
+	if err != nil {
+		t.Fatalf("GetUserByEmail upgraded user: %v", err)
+	}
+	if legacy.Role != models.RoleUser || legacy.Disabled || legacy.DisplayName != "" || legacy.MustChangePassword {
+		t.Fatalf("unexpected upgraded v1 user defaults: %+v", legacy)
+	}
+
+	admins, err := store.CountAdmins(t.Context())
+	if err != nil || admins != 0 {
+		t.Fatalf("expected 0 admins after v1 upgrade, got %d (err=%v)", admins, err)
+	}
+
+	// CreateUser + conflict check
+	now := time.Now().UTC()
+	adminUser := models.User{
+		ID:                 "admin-1",
+		Email:              "admin@example.com",
+		DisplayName:        "Root Admin",
+		Role:               models.RoleAdmin,
+		Disabled:           false,
+		MustChangePassword: true,
+		VerifierHash:       "admin-hash",
+		KdfSalt:            "admin-salt",
+		KdfParams:          models.KdfParams{MemoryKiB: 65536, Iterations: 3, Parallelism: 1},
+		CreatedAt:          now,
+	}
+	if err := store.CreateUser(t.Context(), adminUser); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := store.CreateUser(t.Context(), adminUser); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("expected ErrConflict on duplicate CreateUser, got %v", err)
+	}
+
+	admins, err = store.CountAdmins(t.Context())
+	if err != nil || admins != 1 {
+		t.Fatalf("expected 1 admin, got %d (err=%v)", admins, err)
+	}
+
+	// ListUsers counts only non-revoked devices.
+	users, err := store.ListUsers(t.Context())
+	if err != nil {
+		t.Fatalf("ListUsers: %v", err)
+	}
+	if len(users) != 2 {
+		t.Fatalf("expected 2 users, got %d", len(users))
+	}
+	var foundLegacy, foundAdmin bool
+	for _, u := range users {
+		if u.ID == "v1-user" {
+			foundLegacy = true
+			if u.DeviceCount != 1 {
+				t.Fatalf("expected legacy user device_count=1 (non-revoked only), got %d", u.DeviceCount)
+			}
+		}
+		if u.ID == "admin-1" {
+			foundAdmin = true
+			if !u.MustChangePassword || u.Role != models.RoleAdmin || u.DeviceCount != 0 {
+				t.Fatalf("unexpected admin summary: %+v", u)
+			}
+		}
+	}
+	if !foundLegacy || !foundAdmin {
+		t.Fatalf("missing users in ListUsers: %+v", users)
+	}
+
+	// UpdateUser
+	newName := "Legacy Upgraded"
+	newRole := models.RoleAdmin
+	disabledTrue := true
+	updated, err := store.UpdateUser(t.Context(), "v1-user", &newName, &newRole, &disabledTrue)
+	if err != nil {
+		t.Fatalf("UpdateUser: %v", err)
+	}
+	if updated.DisplayName != newName || updated.Role != models.RoleAdmin || !updated.Disabled {
+		t.Fatalf("unexpected UpdateUser result: %+v", updated)
+	}
+	// Disabled admin does not count toward active admins.
+	admins, err = store.CountAdmins(t.Context())
+	if err != nil || admins != 1 {
+		t.Fatalf("expected 1 active admin, got %d (err=%v)", admins, err)
+	}
+
+	// UpdateUserPassword with reencryptedItems replaces items even with same version & earlier timestamp (no LWW rejection).
+	earlier := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	err = store.UpdateUserPassword(
+		t.Context(),
+		"v1-user",
+		"new-hash",
+		"new-salt",
+		models.KdfParams{MemoryKiB: 65536, Iterations: 3, Parallelism: 1},
+		false,
+		false,
+		[]models.SyncPushItem{
+			{
+				ID:         "host-1",
+				ItemType:   models.ItemTypeHost,
+				Ciphertext: "reencrypted-cipher",
+				Nonce:      "reencrypted-nonce",
+				Version:    3,
+				Deleted:    false,
+				UpdatedAt:  earlier,
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("UpdateUserPassword reencryption: %v", err)
+	}
+
+	pullResp, err := store.PullSyncItems(t.Context(), "v1-user", 0, 50)
+	if err != nil {
+		t.Fatalf("PullSyncItems after key rotation: %v", err)
+	}
+	if len(pullResp.Items) != 1 || pullResp.Items[0].Ciphertext != "reencrypted-cipher" || pullResp.ServerCursor != 2 {
+		t.Fatalf("expected reencrypted item with bumped cursor=2, got %+v", pullResp)
+	}
+
+	// UpdateUserPassword with clearSyncItems=true wipes sync_items and resets sync_cursor=0.
+	err = store.UpdateUserPassword(
+		t.Context(),
+		"v1-user",
+		"reset-hash",
+		"reset-salt",
+		models.KdfParams{MemoryKiB: 65536, Iterations: 3, Parallelism: 1},
+		true,
+		true,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("UpdateUserPassword clearSyncItems: %v", err)
+	}
+	pullCleared, err := store.PullSyncItems(t.Context(), "v1-user", 0, 50)
+	if err != nil {
+		t.Fatalf("PullSyncItems after clear: %v", err)
+	}
+	if len(pullCleared.Items) != 0 || pullCleared.ServerCursor != 0 {
+		t.Fatalf("expected empty vault and cursor 0 after clearSyncItems, got %+v", pullCleared)
+	}
+
+	// RevokeAllUserDevices + DeleteUser
+	if err := store.RevokeAllUserDevices(t.Context(), "v1-user"); err != nil {
+		t.Fatalf("RevokeAllUserDevices: %v", err)
+	}
+	devs, err := store.ListDevicesByUser(t.Context(), "v1-user")
+	if err != nil {
+		t.Fatalf("ListDevicesByUser: %v", err)
+	}
+	for _, d := range devs {
+		if !d.Revoked {
+			t.Fatalf("expected all devices revoked, got %+v", d)
+		}
+	}
+
+	if err := store.DeleteUser(t.Context(), "v1-user"); err != nil {
+		t.Fatalf("DeleteUser: %v", err)
+	}
+	if err := store.DeleteUser(t.Context(), "v1-user"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on second DeleteUser, got %v", err)
+	}
+	if _, err := store.GetUserByID(t.Context(), "v1-user"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after DeleteUser, got %v", err)
+	}
+}

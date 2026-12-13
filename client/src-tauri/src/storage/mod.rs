@@ -65,6 +65,9 @@ pub struct StoredSyncCredentials {
     pub server_cursor: i64,
     pub last_synced_at: Option<String>,
     pub sync_enc_key_b64: Option<String>,
+    pub role: Option<String>,
+    pub display_name: Option<String>,
+    pub must_change_password: bool,
 }
 
 struct VaultInner {
@@ -296,6 +299,49 @@ impl VaultStorage {
             guard.conn = None;
         }
         self.vault_status()
+    }
+
+    pub fn update_vault_master_key(
+        &self,
+        kdf_salt_b64: String,
+        kdf_params: KdfParams,
+        keys: DerivedVaultKeys,
+    ) -> Result<()> {
+        let mut meta = self.read_meta()?.ok_or(PortusError::VaultNotInitialized)?;
+        let (canary_ciphertext_b64, canary_nonce_b64) =
+            encrypt_b64(&keys.sync_enc_key, CANARY_PLAINTEXT, CANARY_AAD)?;
+
+        {
+            let mut guard = self.inner.lock().expect("vault mutex poisoned");
+            let conn = guard.conn.as_ref().ok_or(PortusError::VaultLocked)?;
+            let pragma = keys.db_key_sqlcipher_pragma();
+            conn.execute_batch(&format!("PRAGMA rekey = \"{}\";", *pragma))?;
+
+            meta.kdf_salt_b64 = kdf_salt_b64;
+            meta.kdf_params = kdf_params;
+            meta.canary_nonce_b64 = canary_nonce_b64;
+            meta.canary_ciphertext_b64 = canary_ciphertext_b64;
+
+            if meta.biometric_enabled {
+                let wrap_secret = biometry::generate_wrapping_secret();
+                if let Ok(wrapped) =
+                    biometry::wrap_master_key_for_biometry(&keys.master_key, &wrap_secret)
+                {
+                    if biometry::store_wrapping_secret(&wrap_secret).is_ok() {
+                        meta.biometric_wrapped_key = Some(wrapped);
+                    } else {
+                        biometry::clear_wrapping_secret();
+                        meta.biometric_enabled = false;
+                        meta.biometric_wrapped_key = None;
+                    }
+                }
+            }
+
+            self.write_meta(&meta)?;
+            guard.keys = Some(keys);
+        }
+
+        Ok(())
     }
 
     pub fn sync_encryption_key(&self) -> Result<[u8; 32]> {
@@ -838,6 +884,21 @@ impl VaultStorage {
                     "server_cursor" => creds.server_cursor = v.parse().unwrap_or(0),
                     "last_synced_at" => creds.last_synced_at = Some(v),
                     "sync_enc_key_b64" => creds.sync_enc_key_b64 = Some(v),
+                    "role" => {
+                        let trimmed = v.trim().to_string();
+                        if !trimmed.is_empty() {
+                            creds.role = Some(trimmed);
+                        }
+                    }
+                    "display_name" => {
+                        let trimmed = v.trim().to_string();
+                        if !trimmed.is_empty() {
+                            creds.display_name = Some(trimmed);
+                        }
+                    }
+                    "must_change_password" => {
+                        creds.must_change_password = v.trim().eq_ignore_ascii_case("true");
+                    }
                     _ => {}
                 }
             }
@@ -871,161 +932,11 @@ impl VaultStorage {
     }
 
     pub fn get_dirty_items(&self) -> Result<Vec<LocalSyncRecord>> {
-        self.with_conn(|conn| {
-            let mut records = Vec::new();
+        self.with_conn(|conn| collect_sync_records(conn, true))
+    }
 
-            // Hosts
-            {
-                let mut stmt = conn.prepare(
-                    "SELECT id, name, hostname, port, username, group_id, tags_json, pinned,
-                            protocol, auth_type, password, key_id, certificate, jump_host_id,
-                            proxy_type, proxy_host, proxy_port, proxy_username, proxy_password,
-                            agent_forwarding, keepalive_interval_secs, auto_reconnect, notes,
-                            created_at, updated_at, version, deleted
-                     FROM hosts WHERE dirty = 1",
-                )?;
-                let rows = stmt.query_map([], |r| {
-                    let host = row_to_host(r)?;
-                    let version: i64 = r.get(25)?;
-                    let deleted: bool = r.get::<_, i64>(26)? != 0;
-                    Ok((host, version, deleted))
-                })?;
-                for row in rows {
-                    let (host, version, deleted) = row?;
-                    records.push(LocalSyncRecord {
-                        id: host.id.clone(),
-                        item_type: "host".to_string(),
-                        plaintext_json: serde_json::to_string(&host)?,
-                        version,
-                        deleted,
-                        updated_at: host.updated_at,
-                    });
-                }
-            }
-
-            // Groups
-            {
-                let mut stmt = conn.prepare(
-                    "SELECT id, name, parent_id, icon, color, created_at, updated_at, version, deleted
-                     FROM host_groups WHERE dirty = 1",
-                )?;
-                let rows = stmt.query_map([], |r| {
-                    let grp = row_to_group(r)?;
-                    let version: i64 = r.get(7)?;
-                    let deleted: bool = r.get::<_, i64>(8)? != 0;
-                    Ok((grp, version, deleted))
-                })?;
-                for row in rows {
-                    let (grp, version, deleted) = row?;
-                    records.push(LocalSyncRecord {
-                        id: grp.id.clone(),
-                        item_type: "group".to_string(),
-                        plaintext_json: serde_json::to_string(&grp)?,
-                        version,
-                        deleted,
-                        updated_at: grp.updated_at,
-                    });
-                }
-            }
-
-            // Keys
-            {
-                let mut stmt = conn.prepare(
-                    "SELECT id, name, key_type, public_key, private_key, passphrase, certificate, fingerprint, created_at, updated_at, version, deleted
-                     FROM ssh_keys WHERE dirty = 1",
-                )?;
-                let rows = stmt.query_map([], |r| {
-                    let key = row_to_key(r)?;
-                    let version: i64 = r.get(10)?;
-                    let deleted: bool = r.get::<_, i64>(11)? != 0;
-                    Ok((key, version, deleted))
-                })?;
-                for row in rows {
-                    let (key, version, deleted) = row?;
-                    records.push(LocalSyncRecord {
-                        id: key.id.clone(),
-                        item_type: "key".to_string(),
-                        plaintext_json: serde_json::to_string(&key)?,
-                        version,
-                        deleted,
-                        updated_at: key.updated_at,
-                    });
-                }
-            }
-
-            // Snippets
-            {
-                let mut stmt = conn.prepare(
-                    "SELECT id, name, group_name, command, description, variables_json, created_at, updated_at, version, deleted
-                     FROM snippets WHERE dirty = 1",
-                )?;
-                let rows = stmt.query_map([], |r| {
-                    let snip = row_to_snippet(r)?;
-                    let version: i64 = r.get(8)?;
-                    let deleted: bool = r.get::<_, i64>(9)? != 0;
-                    Ok((snip, version, deleted))
-                })?;
-                for row in rows {
-                    let (snip, version, deleted) = row?;
-                    records.push(LocalSyncRecord {
-                        id: snip.id.clone(),
-                        item_type: "snippet".to_string(),
-                        plaintext_json: serde_json::to_string(&snip)?,
-                        version,
-                        deleted,
-                        updated_at: snip.updated_at,
-                    });
-                }
-            }
-
-            // Port forward rules
-            {
-                let mut stmt = conn.prepare(
-                    "SELECT id, name, host_id, forward_type, bind_address, bind_port, target_host, target_port, auto_start, created_at, updated_at, version, deleted
-                     FROM port_forward_rules WHERE dirty = 1",
-                )?;
-                let rows = stmt.query_map([], |r| {
-                    let rule = row_to_tunnel_rule(r)?;
-                    let version: i64 = r.get(11)?;
-                    let deleted: bool = r.get::<_, i64>(12)? != 0;
-                    Ok((rule, version, deleted))
-                })?;
-                for row in rows {
-                    let (rule, version, deleted) = row?;
-                    records.push(LocalSyncRecord {
-                        id: rule.id.clone(),
-                        item_type: "port_forward".to_string(),
-                        plaintext_json: serde_json::to_string(&rule)?,
-                        version,
-                        deleted,
-                        updated_at: rule.updated_at,
-                    });
-                }
-            }
-
-            // Settings
-            {
-                let row: Option<(String, String, i64)> = conn
-                    .query_row(
-                        "SELECT payload_json, updated_at, version FROM app_settings WHERE id = 'default' AND dirty = 1",
-                        [],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .optional()?;
-                if let Some((payload_json, updated_at, version)) = row {
-                    records.push(LocalSyncRecord {
-                        id: "default".to_string(),
-                        item_type: "setting".to_string(),
-                        plaintext_json: payload_json,
-                        version,
-                        deleted: false,
-                        updated_at,
-                    });
-                }
-            }
-
-            Ok(records)
-        })
+    pub fn get_all_sync_items(&self) -> Result<Vec<LocalSyncRecord>> {
+        self.with_conn(|conn| collect_sync_records(conn, false))
     }
 
     pub fn mark_synced(
@@ -1127,6 +1038,169 @@ impl VaultStorage {
             Ok(true)
         })
     }
+}
+
+fn collect_sync_records(conn: &Connection, only_dirty: bool) -> Result<Vec<LocalSyncRecord>> {
+    let mut records = Vec::new();
+    let dirty_clause = if only_dirty { " WHERE dirty = 1" } else { "" };
+
+    // Hosts
+    {
+        let sql = format!(
+            "SELECT id, name, hostname, port, username, group_id, tags_json, pinned,
+                    protocol, auth_type, password, key_id, certificate, jump_host_id,
+                    proxy_type, proxy_host, proxy_port, proxy_username, proxy_password,
+                    agent_forwarding, keepalive_interval_secs, auto_reconnect, notes,
+                    created_at, updated_at, version, deleted
+             FROM hosts{dirty_clause}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            let host = row_to_host(r)?;
+            let version: i64 = r.get(25)?;
+            let deleted: bool = r.get::<_, i64>(26)? != 0;
+            Ok((host, version, deleted))
+        })?;
+        for row in rows {
+            let (host, version, deleted) = row?;
+            records.push(LocalSyncRecord {
+                id: host.id.clone(),
+                item_type: "host".to_string(),
+                plaintext_json: serde_json::to_string(&host)?,
+                version,
+                deleted,
+                updated_at: host.updated_at,
+            });
+        }
+    }
+
+    // Groups
+    {
+        let sql = format!(
+            "SELECT id, name, parent_id, icon, color, created_at, updated_at, version, deleted
+             FROM host_groups{dirty_clause}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            let grp = row_to_group(r)?;
+            let version: i64 = r.get(7)?;
+            let deleted: bool = r.get::<_, i64>(8)? != 0;
+            Ok((grp, version, deleted))
+        })?;
+        for row in rows {
+            let (grp, version, deleted) = row?;
+            records.push(LocalSyncRecord {
+                id: grp.id.clone(),
+                item_type: "group".to_string(),
+                plaintext_json: serde_json::to_string(&grp)?,
+                version,
+                deleted,
+                updated_at: grp.updated_at,
+            });
+        }
+    }
+
+    // Keys
+    {
+        let sql = format!(
+            "SELECT id, name, key_type, public_key, private_key, passphrase, certificate, fingerprint, created_at, updated_at, version, deleted
+             FROM ssh_keys{dirty_clause}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            let key = row_to_key(r)?;
+            let version: i64 = r.get(10)?;
+            let deleted: bool = r.get::<_, i64>(11)? != 0;
+            Ok((key, version, deleted))
+        })?;
+        for row in rows {
+            let (key, version, deleted) = row?;
+            records.push(LocalSyncRecord {
+                id: key.id.clone(),
+                item_type: "key".to_string(),
+                plaintext_json: serde_json::to_string(&key)?,
+                version,
+                deleted,
+                updated_at: key.updated_at,
+            });
+        }
+    }
+
+    // Snippets
+    {
+        let sql = format!(
+            "SELECT id, name, group_name, command, description, variables_json, created_at, updated_at, version, deleted
+             FROM snippets{dirty_clause}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            let snip = row_to_snippet(r)?;
+            let version: i64 = r.get(8)?;
+            let deleted: bool = r.get::<_, i64>(9)? != 0;
+            Ok((snip, version, deleted))
+        })?;
+        for row in rows {
+            let (snip, version, deleted) = row?;
+            records.push(LocalSyncRecord {
+                id: snip.id.clone(),
+                item_type: "snippet".to_string(),
+                plaintext_json: serde_json::to_string(&snip)?,
+                version,
+                deleted,
+                updated_at: snip.updated_at,
+            });
+        }
+    }
+
+    // Port forward rules
+    {
+        let sql = format!(
+            "SELECT id, name, host_id, forward_type, bind_address, bind_port, target_host, target_port, auto_start, created_at, updated_at, version, deleted
+             FROM port_forward_rules{dirty_clause}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            let rule = row_to_tunnel_rule(r)?;
+            let version: i64 = r.get(11)?;
+            let deleted: bool = r.get::<_, i64>(12)? != 0;
+            Ok((rule, version, deleted))
+        })?;
+        for row in rows {
+            let (rule, version, deleted) = row?;
+            records.push(LocalSyncRecord {
+                id: rule.id.clone(),
+                item_type: "port_forward".to_string(),
+                plaintext_json: serde_json::to_string(&rule)?,
+                version,
+                deleted,
+                updated_at: rule.updated_at,
+            });
+        }
+    }
+
+    // Settings
+    {
+        let settings_sql = if only_dirty {
+            "SELECT payload_json, updated_at, version FROM app_settings WHERE id = 'default' AND dirty = 1"
+        } else {
+            "SELECT payload_json, updated_at, version FROM app_settings WHERE id = 'default'"
+        };
+        let row: Option<(String, String, i64)> = conn
+            .query_row(settings_sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional()?;
+        if let Some((payload_json, updated_at, version)) = row {
+            records.push(LocalSyncRecord {
+                id: "default".to_string(),
+                item_type: "setting".to_string(),
+                plaintext_json: payload_json,
+                version,
+                deleted: false,
+                updated_at,
+            });
+        }
+    }
+
+    Ok(records)
 }
 
 fn remote_wins(
@@ -1859,6 +1933,96 @@ mod tests {
         let hist = storage.history_list(10).unwrap();
         assert_eq!(hist.len(), 1);
         assert_eq!(hist[0].duration_secs, Some(12));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_credentials_metadata_and_master_key_update() {
+        let dir = temp_vault_dir("rekey");
+        let storage = VaultStorage::new(dir.clone()).unwrap();
+        storage.setup_vault("initial-password").unwrap();
+
+        storage
+            .save_sync_kv("server_url", Some("https://sync.example.com"))
+            .unwrap();
+        storage
+            .save_sync_kv("email", Some("admin@portus.local"))
+            .unwrap();
+        storage.save_sync_kv("role", Some("admin")).unwrap();
+        storage
+            .save_sync_kv("display_name", Some("Alice Admin"))
+            .unwrap();
+        storage
+            .save_sync_kv("must_change_password", Some("true"))
+            .unwrap();
+
+        let creds = storage.load_sync_credentials().unwrap();
+        assert_eq!(creds.role.as_deref(), Some("admin"));
+        assert_eq!(creds.display_name.as_deref(), Some("Alice Admin"));
+        assert!(creds.must_change_password);
+
+        storage.save_sync_kv("display_name", None).unwrap();
+        storage
+            .save_sync_kv("must_change_password", Some("false"))
+            .unwrap();
+        let creds2 = storage.load_sync_credentials().unwrap();
+        assert_eq!(creds2.display_name, None);
+        assert!(!creds2.must_change_password);
+
+        let host = storage
+            .host_save(Host {
+                id: String::new(),
+                name: "rekey-host".to_string(),
+                hostname: "10.1.2.3".to_string(),
+                port: 22,
+                username: "root".to_string(),
+                group_id: None,
+                tags: vec![],
+                pinned: false,
+                protocol: "ssh".to_string(),
+                auth_type: "password".to_string(),
+                password: Some("secret".to_string()),
+                key_id: None,
+                certificate: None,
+                jump_host_id: None,
+                proxy_type: "none".to_string(),
+                proxy_host: None,
+                proxy_port: None,
+                proxy_username: None,
+                proxy_password: None,
+                agent_forwarding: false,
+                keepalive_interval_secs: 30,
+                auto_reconnect: true,
+                notes: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        storage
+            .mark_synced(
+                &[(host.id.clone(), "host".to_string(), 1)],
+                std::slice::from_ref(&host.id),
+            )
+            .unwrap();
+        assert!(storage.get_dirty_items().unwrap().is_empty());
+        assert_eq!(storage.get_all_sync_items().unwrap().len(), 1);
+
+        let new_salt = generate_random_bytes::<16>();
+        let new_params = KdfParams {
+            memory_kib: 8192,
+            iterations: 1,
+            parallelism: 1,
+        };
+        let new_keys = derive_vault_keys("rotated-password", &new_salt, &new_params).unwrap();
+        storage
+            .update_vault_master_key(B64.encode(new_salt), new_params, new_keys)
+            .unwrap();
+
+        storage.lock_vault().unwrap();
+        assert!(storage.unlock_vault("initial-password").is_err());
+        storage.unlock_vault("rotated-password").unwrap();
+        assert_eq!(storage.host_get(&host.id).unwrap().hostname, "10.1.2.3");
 
         let _ = fs::remove_dir_all(&dir);
     }

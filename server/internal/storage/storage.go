@@ -14,6 +14,7 @@ var (
 	ErrTokenRevoked  = errors.New("refresh token revoked")
 	ErrTokenExpired  = errors.New("refresh token expired")
 	ErrDeviceRevoked = errors.New("device revoked")
+	ErrUserDisabled  = errors.New("account is disabled")
 )
 
 // Store defines the persistence contract implemented by SQLite and PostgreSQL backends.
@@ -23,9 +24,15 @@ type Store interface {
 	Close() error
 
 	// Account & Authentication
+	CreateUser(ctx context.Context, user models.User) error
 	CreateUserWithDeviceAndToken(ctx context.Context, user models.User, device models.Device, token models.RefreshToken) error
 	GetUserByEmail(ctx context.Context, email string) (*models.User, error)
 	GetUserByID(ctx context.Context, userID string) (*models.User, error)
+	CountAdmins(ctx context.Context) (int, error)
+	ListUsers(ctx context.Context) ([]models.AdminUserSummary, error)
+	UpdateUser(ctx context.Context, userID string, displayName *string, role *string, disabled *bool) (*models.User, error)
+	UpdateUserPassword(ctx context.Context, userID, verifierHash, kdfSalt string, kdfParams models.KdfParams, mustChangePassword bool, clearSyncItems bool, reencryptedItems []models.SyncPushItem) error
+	DeleteUser(ctx context.Context, userID string) error
 
 	// Devices & Sessions
 	CreateDeviceAndToken(ctx context.Context, device models.Device, token models.RefreshToken) error
@@ -33,6 +40,7 @@ type Store interface {
 	ListDevicesByUser(ctx context.Context, userID string) ([]models.Device, error)
 	TouchDevice(ctx context.Context, deviceID string, seenAt time.Time) error
 	RevokeDevice(ctx context.Context, userID, deviceID string) error
+	RevokeAllUserDevices(ctx context.Context, userID string) error
 	LogoutDevice(ctx context.Context, userID, deviceID string) error
 
 	// Refresh Token Rotation

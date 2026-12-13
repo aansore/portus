@@ -7,6 +7,7 @@ import {
   Info,
   X,
 } from "lucide-react";
+import { AdminUsersView } from "./components/AdminUsersView";
 import { CommandPalette } from "./components/CommandPalette";
 import { HostsView } from "./components/HostsView";
 import { KeychainView } from "./components/KeychainView";
@@ -26,6 +27,7 @@ import { usePortusStore } from "./store/usePortusStore";
 export const App: React.FC = () => {
   const bootstrapped = usePortusStore((s) => s.bootstrapped);
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
+  const syncStatus = usePortusStore((s) => s.syncStatus);
   const activeSection = usePortusStore((s) => s.activeSection);
   const bootstrap = usePortusStore((s) => s.bootstrap);
   const toasts = usePortusStore((s) => s.toasts);
@@ -97,6 +99,9 @@ export const App: React.FC = () => {
             {activeSection === "keychain" && <KeychainView />}
             {activeSection === "tunnels" && <PortForwardView />}
             {activeSection === "snippets" && <SnippetsView />}
+            {activeSection === "admin" && syncStatus.role === "admin" && (
+              <AdminUsersView />
+            )}
             {activeSection === "settings" && (
               <SettingsView updater={updater} />
             )}

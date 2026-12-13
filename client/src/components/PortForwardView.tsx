@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   Activity,
   Edit3,
+  Info,
   Network,
   Play,
   Plus,
@@ -9,6 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ForwardType, PortForwardRule } from "../types";
 
@@ -33,6 +35,8 @@ export const PortForwardView: React.FC = () => {
   const startTunnel = usePortusStore((s) => s.startTunnel);
   const stopTunnel = usePortusStore((s) => s.stopTunnel);
   const pushToast = usePortusStore((s) => s.pushToast);
+
+  const isTauri = isTauriRuntime();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<PortForwardRule | null>(null);
@@ -139,6 +143,21 @@ export const PortForwardView: React.FC = () => {
         </button>
       </div>
 
+      {!isTauri && (
+        <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3.5 text-xs text-sky-200">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+          <div>
+            <span className="font-semibold">
+              Tunnel rules sync end-to-end across all your devices.
+            </span>{" "}
+            Running active <span className="font-mono">-L</span> /{" "}
+            <span className="font-mono">-R</span> /{" "}
+            <span className="font-mono">-D</span> local TCP/SOCKS5 port
+            listeners requires the Portus Desktop or Mobile native client.
+          </div>
+        </div>
+      )}
+
       <div className="mt-6 space-y-3">
         {tunnels.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-800 bg-[#111622]/50 py-12 text-center">
@@ -208,13 +227,18 @@ export const PortForwardView: React.FC = () => {
                 <div className="flex shrink-0 items-center gap-2">
                   <button
                     type="button"
-                    disabled={togglingId === rule.id}
+                    disabled={togglingId === rule.id || (!isTauri && !active)}
                     onClick={() => void handleToggle(rule, active)}
+                    title={
+                      !isTauri && !active
+                        ? "Active port listeners require the Desktop or Mobile native client"
+                        : undefined
+                    }
                     className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
                       active
                         ? "bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
                         : "bg-emerald-600 text-white hover:bg-emerald-500"
-                    } disabled:opacity-50`}
+                    } disabled:cursor-not-allowed disabled:opacity-45`}
                   >
                     {active ? (
                       <>

@@ -6,6 +6,11 @@ services:
     environment:
       PORTUS_ENV: ${PORTUS_ENV:-production}
       PORT: "8080"
+      PORTUS_IN_DOCKER: "true"
+      WEB_DIST_DIR: "/srv/web"
+      ALLOW_PUBLIC_REGISTRATION: ${ALLOW_PUBLIC_REGISTRATION:-false}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@portus.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       DB_DRIVER: ${DB_DRIVER:-sqlite}
       SQLITE_PATH: ${SQLITE_PATH:-/data/portus.db}
       DATABASE_URL: ${DATABASE_URL:-}

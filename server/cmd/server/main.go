@@ -6,10 +6,12 @@ import (
 	"log"
 	"net/http"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/aansore/portus/server/internal/api"
+	"github.com/aansore/portus/server/internal/auth"
 	"github.com/aansore/portus/server/internal/config"
 	"github.com/aansore/portus/server/internal/storage"
 )
@@ -41,13 +43,41 @@ func main() {
 		}
 	}()
 
+	created, generatedPassword, err := auth.EnsureAdminUser(initCtx, store, cfg.AdminEmail, cfg.AdminPassword)
+	if err != nil {
+		log.Fatalf("failed to ensure default admin user: %v", err)
+	}
+	if created {
+		if generatedPassword != "" {
+			log.Printf("========================================================================")
+			log.Printf("Portus initialized default administrator account:")
+			log.Printf("  Email:    %s", cfg.AdminEmail)
+			log.Printf("  Password: %s", generatedPassword)
+			log.Printf("  Note:     Sign in via the Web UI and change this password immediately.")
+			log.Printf("========================================================================")
+		} else {
+			log.Printf("Portus initialized default administrator account: %s (from ADMIN_PASSWORD)", cfg.AdminEmail)
+		}
+	}
+
 	srv := api.NewServer(cfg, store)
 
-	addr := ":" + cfg.Port
+	ports := resolveListenPorts(cfg.Port, cfg.InDocker)
+	ml, boundAddrs, err := buildMultiListener(context.Background(), ports)
+	if err != nil {
+		log.Fatalf("failed to bind listener: %v", err)
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("Portus server listening on %s (db=%s)", addr, store.Driver())
-		if err := srv.App.Listen(addr); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Printf(
+			"Portus server listening on [%s] (db=%s, public_registration=%t, web_ui=%q)",
+			strings.Join(boundAddrs, ", "),
+			store.Driver(),
+			cfg.AllowPublicRegistration,
+			cfg.WebDistDir,
+		)
+		if err := srv.App.Listener(ml); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)
@@ -67,6 +97,9 @@ func main() {
 	}
 
 	srv.Hub.CloseAll()
+	if srv.WebSSH != nil {
+		srv.WebSSH.CloseAll()
+	}
 
 	if err := srv.App.ShutdownWithTimeout(10 * time.Second); err != nil {
 		log.Printf("error during graceful HTTP shutdown: %v", err)

@@ -2,7 +2,7 @@
 
 **Portus** is a self-hosted, zero-knowledge end-to-end encrypted (E2EE) cross-platform SSH, Mosh, SFTP, and port-forwarding client designed as an open-source alternative to Termius.
 
-Built with **Tauri v2**, **Rust**, **React 18 + xterm.js**, and a lightweight **Go 1.24** self-hosted sync and update server, Portus keeps your credentials encrypted locally with **SQLCipher** and **AES-256-GCM** while synchronizing hosts, keys, snippets, and tunnel rules across Linux, Windows, macOS, Android, and iOS.
+Built with **Tauri v2**, **Rust**, **React 18 + xterm.js**, and a lightweight **Go 1.24** self-hosted sync, Web UI & updater server, Portus keeps your credentials encrypted locally with **SQLCipher** and **AES-256-GCM** while synchronizing hosts, keys, snippets, and tunnel rules across **Web, Linux, Windows, macOS, Android, and iOS**.
 
 ---
 
@@ -10,7 +10,7 @@ Built with **Tauri v2**, **Rust**, **React 18 + xterm.js**, and a lightweight **
 
 ```mermaid
 flowchart TB
-    subgraph Client["Portus Client (Desktop & Mobile - Tauri v2)"]
+    subgraph NativeClient["Portus Native Client (Desktop & Mobile - Tauri v2)"]
         UI["React 18 + TypeScript + TailwindCSS + Zustand"]
         XTerm["xterm.js Workspace (WebGL / Canvas, Split Panes, Broadcast, Virtual Keys)"]
         IPC["Tauri v2 IPC (invoke commands & streaming events)"]
@@ -24,9 +24,13 @@ flowchart TB
         end
     end
 
+    subgraph WebClient["Portus Web Client (Served from Docker Image at /)"]
+        WebUI["React SPA + @noble Argon2id / HKDF / AES-256-GCM (In-Memory Keys)"]
+    end
+
     subgraph Server["Self-Hosted Portus Server (Docker / Go 1.24)"]
-        Proxy["External Reverse Proxy (e.g., Caddy / Nginx with TLS)"]
-        API["Fiber v2 API (Auth, Device Revocation, Sync, WebSocket Hub, Updater)"]
+        Proxy["External Reverse Proxy (e.g., Caddy 2 / Nginx with TLS)"]
+        API["Fiber v2 API (Auth, Admin CRUD, Sync, WebSSH/SFTP Gateway, Updater, Static SPA)"]
         DB["SQLite (WAL, pure-Go) or PostgreSQL 16 (pgx/v5)"]
         GH["GitHub Releases (latest.json & signed installers)"]
     end
@@ -39,18 +43,20 @@ flowchart TB
     Vault --> SyncClient
     SyncClient -- "HTTPS REST & WSS (Ciphertext Only)" --> Proxy
     SyncClient -- "Update Check / Download" --> Proxy
+    WebUI -- "HTTPS REST, Admin API, Sync WS & WebSSH/SFTP WS" --> Proxy
     Proxy --> API
     API --> DB
     API -. "Cached Metadata / Proxy Stream" .-> GH
 ```
 
-### Zero-Knowledge Security Model
-1. **Master Key Derivation**: On unlock, the client derives a master key from your master password and per-account salt using **Argon2id**.
+### Zero-Knowledge & Private Access Security Model
+1. **Master Key Derivation**: On unlock or Web sign-in, the client derives a master key from your master password and per-account salt using **Argon2id** (native Rust or pure-JS `@noble/hashes` in the browser so it works over both HTTPS and plain LAN HTTP).
 2. **Key Separation (`HKDF-SHA256`)**: The master key is split into independent keys:
-   - `db_key` — unlocks the local **SQLCipher** database.
-   - `sync_enc_key` — encrypts/decrypts synced vault payloads client-side with **AES-256-GCM** + AAD before upload.
-   - `auth_verifier` — sent to the server during registration/login (the server hashes it again with Argon2id; it never sees your master password or encryption keys).
-3. **Device Management & Revocation**: Every authenticated request verifies device status (`revoked = false`) so revoking a lost device immediately invalidates its JWT and refresh token.
+   - `db_key` — unlocks the local **SQLCipher** database (native clients).
+   - `sync_enc_key` — encrypts/decrypts synced vault payloads client-side with **AES-256-GCM** + AAD before upload (held only in memory on Web).
+   - `auth_verifier` — sent to the server during login/creation (the server hashes it again with Argon2id; it never stores your master password or vault decryption keys).
+3. **Closed Public Registration & Admin Control**: Public self-registration is **disabled by default** (`ALLOW_PUBLIC_REGISTRATION=false`) to keep private deployments invite-only. Administrators create/manage accounts, assign roles (`admin` / `user`), reset passwords, and disable users or revoke devices in real time.
+4. **Device Management & Revocation**: Every authenticated request verifies both active user status (`disabled = false`) and device status (`revoked = false`), immediately terminating revoked WebSocket sync and WebSSH/SFTP sessions.
 
 ---
 
@@ -59,19 +65,21 @@ flowchart TB
 | Capability | Portus | Termius |
 | :--- | :--- | :--- |
 | **Licensing & Hosting** | Open-source, self-hosted Go server (SQLite or PostgreSQL) | Proprietary SaaS cloud sync (paid tiers) |
+| **Bundled Web App** | Included in Docker image at `/` (WebSocket SSH terminal, SFTP, Snippets, Keys, Admin) | Paid / Cloud web client |
+| **Access Control** | Private-first: closed public registration + Admin User/Device Management UI | Team plans |
 | **Vault Encryption** | Local SQLCipher + client-side AES-256-GCM E2EE sync | Cloud E2EE sync (proprietary) |
-| **Remote Device Revocation** | Built-in per-device JWT/refresh invalidation | Paid plans |
+| **Remote Device Revocation** | Built-in per-device JWT/refresh & live WS/SSH invalidation | Paid plans |
 | **Terminal Engine** | `xterm.js` (WebGL + Canvas fallback), 6 classic themes, bundled fonts (`JetBrains Mono`, `Source Code Pro`, `Hack`, `Fira Code`, `IBM Plex Mono`), search, clickable links | Custom terminal renderer |
 | **Split Panes & Broadcast** | Unlimited recursive horizontal/vertical splits + multi-session broadcast bar | Paid plans |
 | **Local Terminal** | Built-in desktop local shell (`portable-pty`) | Paid plans |
 | **SSH Authentication** | Password, Ed25519/RSA/ECDSA keys, certificates, SSH agent forwarding | Yes |
 | **Jump Hosts & Proxies** | Recursive `ProxyJump` + HTTP CONNECT & SOCKS5 proxy support | Yes |
 | **Mosh Support** | Mosh session bootstrap (`mosh-server`) & roaming descriptor | Yes |
-| **SFTP Client** | Dual-pane local/remote browser, resume queue, `chmod`, inline text editor | Paid plans |
+| **SFTP Client** | Dual-pane local/remote browser (native), remote SFTP browser + upload/download (Web), `chmod`, inline text editor | Paid plans |
 | **Port Forwarding** | Local (`-L`), Remote (`-R`), Dynamic SOCKS5 (`-D`) with live TX/RX stats | Paid plans |
 | **Snippets & Batch Exec** | Parameterized `{{var}}` snippets + parallel multi-host execution drawer | Paid plans |
 | **SSH Config Compatibility** | Import & export standard `~/.ssh/config` | Yes |
-| **Platforms** | Linux, Windows, macOS (Apple Silicon & Intel), Android, iOS | Desktop & Mobile |
+| **Platforms** | Web Browser, Linux, Windows, macOS (Apple Silicon & Intel), Android, iOS | Desktop, Mobile & Web |
 | **Auto-Updater** | Self-hosted GitHub Releases proxy (`UPDATER_PROXY_DOWNLOAD` optional) | Vendor-managed |
 | **Mobile Ergonomics** | Bottom nav, touch scrollback, pinch-to-zoom, IME-docked `Esc`/`Tab`/`Ctrl`/`Alt` bar | Yes |
 
@@ -81,10 +89,11 @@ flowchart TB
 
 ```text
 portus/
+├── .dockerignore                        # Root Docker build context exclusions
 ├── .github/
 │   └── workflows/
 │       ├── ci.yml                       # Parallel Go, frontend TypeScript/Vite, and Tauri/Rust CI checks
-│       └── release.yml                  # Multi-arch GHCR Docker image, signed Desktop, Android, and iOS builds
+│       └── release.yml                  # Multi-arch GHCR Docker image (Web UI + Server), Desktop, Android, and iOS builds
 ├── .gitignore
 ├── README.md
 ├── docs/
@@ -106,6 +115,7 @@ portus/
 │   │   ├── index.css
 │   │   ├── main.tsx
 │   │   ├── components/
+│   │   │   ├── AdminUsersView.tsx       # Admin user CRUD, role toggle, password reset, device revocation
 │   │   │   ├── BroadcastBar.tsx         # Multi-session terminal input broadcast bar
 │   │   │   ├── CommandPalette.tsx       # Cmd/Ctrl+K global search across hosts, groups, snippets, tunnels
 │   │   │   ├── HostModal.tsx            # Host, ProxyJump, HTTP/SOCKS5, auth, and protocol editor
@@ -114,8 +124,8 @@ portus/
 │   │   │   ├── MobileNav.tsx            # Touch-first mobile navigation bar
 │   │   │   ├── PortForwardView.tsx      # -L / -R / -D tunnel CRUD and live TX/RX byte telemetry
 │   │   │   ├── RemoteEditorModal.tsx    # Built-in SFTP remote text editor
-│   │   │   ├── SettingsView.tsx         # Themes, built-in fonts, E2EE sync, devices, biometry, updater settings
-│   │   │   ├── SftpView.tsx             # Dual-pane / tabbed SFTP browser with chmod & drag-and-drop
+│   │   │   ├── SettingsView.tsx         # Themes, built-in fonts, E2EE sync, password rotation, devices, biometry, updater
+│   │   │   ├── SftpView.tsx             # Dual-pane native / Web SFTP browser with chmod, upload/download & drag-and-drop
 │   │   │   ├── Sidebar.tsx              # Desktop navigation sidebar
 │   │   │   ├── SnippetsView.tsx         # Grouped snippets with {{var}} prompts & multi-host execution
 │   │   │   ├── SplitPaneTree.tsx        # Recursive horizontal/vertical split-pane layout tree
@@ -123,15 +133,17 @@ portus/
 │   │   │   ├── TerminalWorkspace.tsx    # Multi-tab terminal workspace manager
 │   │   │   ├── TransferQueue.tsx        # Chunked SFTP upload/download queue with resume & progress
 │   │   │   ├── UpdateModal.tsx          # In-app desktop update prompt and download progress
-│   │   │   ├── VaultGate.tsx            # Master password, biometric unlock, and initial sync login
+│   │   │   ├── VaultGate.tsx            # Master password, biometric unlock, and Sign In & Pull
 │   │   │   ├── VirtualKeyboardBar.tsx   # Customizable mobile terminal virtual key toolbar (IME-docked)
 │   │   │   └── XtermPane.tsx            # xterm.js terminal instance (WebGL/Canvas, search, web-links)
 │   │   ├── hooks/
 │   │   │   ├── useMobileKeyboard.ts     # Mobile IME & visualViewport tracking
 │   │   │   └── useUpdater.ts
 │   │   ├── lib/
-│   │   │   ├── tauri.ts                 # Typed Contract B IPC commands & event listeners
-│   │   │   └── terminalStreamHub.ts     # Base64 terminal data stream dispatcher
+│   │   │   ├── tauri.ts                 # Dual-runtime (Tauri IPC + Web browser) typed client API
+│   │   │   ├── terminalStreamHub.ts     # Base64 terminal data stream dispatcher
+│   │   │   ├── webBackend.ts            # Pure-browser E2EE vault sync, WebSSH WS, Web SFTP, Exec & Keygen
+│   │   │   └── webCrypto.ts             # Pure-JS @noble Argon2id, HKDF-SHA256 & AES-256-GCM (HTTP-safe)
 │   │   ├── store/
 │   │   │   └── usePortusStore.ts        # Global Zustand state
 │   │   ├── themes/
@@ -170,29 +182,36 @@ portus/
 │           ├── tunnel/mod.rs
 │           └── updater/mod.rs
 └── server/
-    ├── Dockerfile                       # Multi-stage static Go build -> non-root Alpine 3.21 image
+    ├── Dockerfile                       # Multi-stage Vite Web UI + static Go build -> Alpine 3.21 image
     ├── docker-compose.yml               # Direct GHCR deployment (ghcr.io/aansore/portus-server) + optional postgres profile
+    ├── docker-entrypoint.sh             # UID/GID 10001 permission fix & su-exec runner
     ├── .env.example
     ├── go.mod
     ├── go.sum
-    ├── cmd/server/main.go
+    ├── cmd/server/
+    │   ├── main.go
+    │   ├── listener.go                  # Hardened IPv4 + best-effort IPv6 & Docker dual-port listener
+    │   ├── listener_unix.go
+    │   ├── listener_nonunix.go
+    │   └── listener_test.go
     └── internal/
         ├── api/{router.go,api_test.go}
-        ├── auth/{auth.go,auth_test.go}
+        ├── auth/{auth.go,admin.go,kdf.go,auth_test.go}
         ├── config/{config.go,config_test.go}
         ├── models/models.go
         ├── storage/{storage.go,sqlite.go,sqlite_test.go,postgres.go}
         ├── sync/{sync.go,ws.go}
-        └── updater/{updater.go,updater_test.go}
+        ├── updater/{updater.go,updater_test.go}
+        └── webssh/{dial.go,terminal.go,sftp.go,exec.go,webssh_test.go}
 ```
 
 ---
 
-## Quick Start & Connection Guide (服务端部署与客户端连接完整流程)
+## Quick Start & Connection Guide (服务端部署、网页版与客户端连接完整流程)
 
-### 1. 自托管服务端部署 (Self-Hosted Server via GHCR)
+### 1. 自托管服务端与网页版部署 (Self-Hosted Server + Bundled Web UI via GHCR)
 
-`server/docker-compose.yml` 直接拉取 GHCR 预构建的多架构镜像 `ghcr.io/aansore/portus-server`（支持 `linux/amd64` 与 `linux/arm64`），无需在服务器上安装 Go 编译环境，也不绑定 Caddy 容器（反向代理与 HTTPS 可由宿主机 Caddy / Nginx 独立接管）。
+`server/docker-compose.yml` 直接拉取 GHCR 预构建的多架构镜像 `ghcr.io/aansore/portus-server`（支持 `linux/amd64` 与 `linux/arm64`），**镜像内已自带完整 Portus 网页版前端（静态 SPA + WebSSH/SFTP 网关）**，无需额外部署 Nginx/Node 容器；宿主机反代（Caddy / Nginx）按需单独配置即可。
 
 #### 步骤 1：准备配置文件
 
@@ -205,12 +224,15 @@ cp .env.example .env
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.1.1`） |
+| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.0`） |
 | `PORTUS_ENV` | `production` | 运行环境；`production` 下强制校验 `JWT_SECRET` |
-| `PORTUS_BIND` | `0.0.0.0` | 宿主机监听地址；**直接通过 IP/局域网访问填 `0.0.0.0`**，本机前置 Caddy/Nginx 反代建议填 `127.0.0.1` |
-| `PORT` | `8080` | **宿主机对外映射端口**（容器内部始终监听 `8080`，可安全改写为如 `18080` 而不会导致端口错位） |
-| `JWT_SECRET` | **必填** | JWT 签名密钥；请先执行 `openssl rand -hex 32` 生成 64 位随机十六进制字符串填入 |
-| `DB_DRIVER` | `sqlite` | 数据库后端；默认嵌入式 `sqlite`（数据持久化于 `portus_data` 卷的 `/data/portus.db`），团队版可改为 `postgres` |
+| `PORTUS_BIND` | `0.0.0.0` | 宿主机监听地址；**直接 IP/局域网访问填 `0.0.0.0`**，本机前置 Caddy/Nginx 反代建议填 `127.0.0.1` |
+| `PORT` | `8080` | **宿主机对外映射端口**（默认 `8080`，可按需修改如 `18080`；容器内始终监听 `8080` 并兼听 `$PORT`） |
+| `JWT_SECRET` | **必填** | JWT 签名密钥；执行 `openssl rand -hex 32` 生成 64 位随机十六进制字符串填入 |
+| `ALLOW_PUBLIC_REGISTRATION` | `false` | 是否允许公开自助注册；**私有部署默认关闭 (`false`)**，由管理员后台添加账号 |
+| `ADMIN_EMAIL` | `admin@portus.local` | 默认管理员邮箱；若库中尚无管理员，启动时自动创建该管理员（或将匹配该邮箱的既有用户提升为管理员） |
+| `ADMIN_PASSWORD` | 空（自动生成） | 可选初始管理员密码；若留空且首次创建管理员，将在启动日志中**一次性打印随机 18 位强密码** |
+| `DB_DRIVER` | `sqlite` | 数据库后端；默认嵌入式 `sqlite`（持久化于 `/data/portus.db`），团队版可改为 `postgres` |
 | `UPDATER_GITHUB_REPO` | `aansore/portus` | 客户端检查更新的 GitHub 仓库 |
 | `UPDATER_PROXY_DOWNLOAD` | `false` | 设为 `true` 时可通过自托管服务端代理转发更新安装包下载流量（需同步设置 `UPDATER_PUBLIC_BASE_URL`） |
 
@@ -220,7 +242,13 @@ cp .env.example .env
 sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" .env
 ```
 
-#### 步骤 2：启动服务端并验证健康检查
+> [!NOTE]
+> **从 `v0.1.1` 升级注意事项**：
+> 数据库会在启动时自动迁移至 v2 Schema（保留原有账号、设备与全部加密 Vault 数据）。
+> - 如果你想把**自己在 v0.1.1 已注册的账号**直接升为管理员，请在启动前将 `.env` 中的 `ADMIN_EMAIL` 设为该账号的邮箱。
+> - 若保持 `ADMIN_EMAIL=admin@portus.local`，服务端会在首次启动时自动新建一个默认管理员账号，并通过日志输出一次性随机密码（或使用你设置的 `ADMIN_PASSWORD`）。
+
+#### 步骤 2：启动服务端并获取初始管理员凭证
 
 ```bash
 # 拉取最新镜像并后台启动（默认 SQLite）
@@ -235,17 +263,20 @@ docker compose --profile postgres pull
 docker compose --profile postgres up -d
 ```
 
-验证容器运行状态、日志及 `/health` 接口：
+查看启动日志、管理员初始密码，并验证 `/health` 与网页版：
 
 ```bash
 # 1. 确认容器状态为 Up (healthy)
 docker compose ps
 
-# 2. 查看启动日志（应看到 "Portus server listening on :8080 (db=sqlite)"）
-docker compose logs -f portus-server
+# 2. 查看日志（若 ADMIN_PASSWORD 留空，首次启动会在此打印默认管理员 Email 与 Password）
+docker compose logs portus-server
 
-# 3. 本机健康检查（加 --noproxy '*' 可避免宿主机代理环境变量干扰）
+# 3. 本机健康检查（加 --noproxy '*' 避免宿主机代理环境变量干扰）
 curl --noproxy '*' -i http://127.0.0.1:${PORT:-8080}/health
+
+# 4. 验证网页版首页已内置返回 HTML
+curl --noproxy '*' -I http://127.0.0.1:${PORT:-8080}/
 ```
 
 健康检查成功返回示例：
@@ -259,7 +290,7 @@ Content-Type: application/json
 
 #### 步骤 3（生产环境推荐）：配置反向代理与自动 HTTPS
 
-同步端到端加密流量和实时 WebSocket（`/api/v1/sync/ws`）建议在公网环境下通过 **Caddy 2** 或 **Nginx** 终结 HTTPS：
+同步流量、Web UI（`/`）、WebSocket（`/api/v1/sync/ws` 与 `/api/v1/web/ssh/ws`）及 Web SFTP 上传建议在公网环境下通过 **Caddy 2** 或 **Nginx** 终结 HTTPS（默认反代本机 `8080` 端口）：
 
 **Caddy 2 参考配置 (`/etc/caddy/Caddyfile`)：**
 
@@ -280,6 +311,8 @@ sync.example.com {
 }
 ```
 
+> 修改后务必执行校验并重载：`sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`。
+
 **Nginx 参考配置：**
 
 ```nginx
@@ -288,7 +321,7 @@ server {
     server_name sync.example.com;
 
     # ssl_certificate / ssl_certificate_key ...
-    client_max_body_size 20m;
+    client_max_body_size 256m;
 
     location / {
         proxy_pass http://127.0.0.1:8080;
@@ -298,7 +331,7 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
 
-        # WebSocket (/api/v1/sync/ws) & Updater 下载流透传必需
+        # WebSocket (/api/v1/sync/ws & /api/v1/web/ssh/ws) 与下载流透传必需
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_buffering off;
@@ -308,64 +341,86 @@ server {
 ```
 
 > [!TIP]
-> - Caddy 中设置 `flush_interval -1`、Nginx 中设置 `proxy_buffering off` 与 `Upgrade`/`Connection` 头，可确保 `/api/v1/sync/ws` 实时推送与 `UPDATER_PROXY_DOWNLOAD=true` 安装包流式下载正常工作。
-> - 若反向代理与 Portus 运行在同一台机器上，建议在 `server/.env` 中设置 `PORTUS_BIND=127.0.0.1`，并在防火墙/安全组仅开放 `80`/`443`；若客户端不经过域名反代而直接连接 IP:端口，则需设置 `PORTUS_BIND=0.0.0.0` 并放行宿主机 `${PORT}`（默认 `8080`）端口。
+> - 反代目标端口需与 `.env` 中 `PORT=` 保持一致（默认为 `8080`）。
+> - 若反代运行在宿主机，建议 `.env` 中设 `PORTUS_BIND=127.0.0.1`，防火墙只放行 `80`/`443`；若需局域网/公网 IP 直连，设 `PORTUS_BIND=0.0.0.0` 并放行 `${PORT}`。
+
+---
+
+### 2. 网页版使用与管理员用户管理 (Web App & Admin Management)
+
+1. **打开网页版**：浏览器访问 `https://sync.example.com`（或局域网 `http://<服务器IP>:${PORT}`）。
+2. **管理员首次登录**：由于公开注册已关闭，登录页仅提供登录表单。使用 `ADMIN_EMAIL`（默认 `admin@portus.local`）与初始密码登录。
+3. **立即修改主密码**：若使用系统自动生成的随机密码，登录后会引导前往 **Settings -> Change Master Password**。输入当前密码与新主密码后，客户端会在本地重新派生密钥并原子重加密上传 Vault。
+4. **添加与管理成员账号（仅管理员可见）**：点击左侧导航栏（或移动端底部菜单）的 **Users**：
+   - **创建账号**：点击 **Add User**，输入邮箱、显示名、角色（`user` / `admin`）与初始密码（支持一键生成高强度密码并复制，勾选「首次登录要求修改密码」）。
+   - **成员生命周期管控**：支持一键切换角色、**禁用/启用账号**（禁用后服务端会立刻踢下线该账号的所有 Sync 与 WebSSH WebSocket 会话）、重置密码（支持可选清空其旧 Vault 以便重新初始化）、查看/远程吊销成员的任意已登录设备及删除账号。
+5. **网页版操作能力**：
+   - 支持主机/分组管理、Tag 与置顶、`Cmd/Ctrl + K` 全局搜索、SSH Config 导入导出。
+   - 支持浏览器内直接打开 WebSocket SSH 终端（`xterm.js`、真彩色、多标签、自由分屏、广播输入、移动端虚拟键盘条）。
+   - 支持 Web SFTP 远程文件浏览、创建目录、重命名、权限 `chmod`、在线文本编辑、拖拽/批量上传（最大 256 MiB）及文件流式下载。
+   - 支持代码片段（占位符变量）与多主机并发批量执行（最大并发 8）。
+   - 支持密钥链管理（服务端生成 Ed25519 密钥对、`ssh-copy-id` 一键部署公钥）及同步设备管理。
+   - *原生端专属功能说明*：本地 Shell 终端（PTY）、本机端口绑定转发（`-L/-R/-D` 实际流量监听，规则可正常同步）及桌面自动更新仅限原生客户端。
+
+---
+
+### 3. 桌面端与移动端客户端接入流程 (Native Client Setup)
+
+由于服务端默认关闭公开注册（`ALLOW_PUBLIC_REGISTRATION=false`），客户端界面中不再展示公开注册入口，**账号需由管理员在网页版 `Users` 中预先创建**。
+
+1. 打开桌面端或移动端 Portus，在 **Portus Vault** 页面切换至 **Sync Server** 标签页（若已在本地建库，则进入 **Settings -> E2EE Self-Hosted Sync Server**）。
+2. **Self-Hosted Sync Server URL**：填写服务端**纯基础地址**（例如 `https://sync.example.com` 或内网直连 `http://192.168.1.10:8080`），**不要**自行在末尾拼接 `/health` 或 `/api/v1`。
+3. 点击右侧 **Test Connection**，确认返回绿色 `Connected (... • status: ok, db: sqlite)`。
+4. 输入管理员为你创建的 **Email** 与 **Master Password**（以及设备名称），点击 **Sign In & Pull Encrypted Vault**。
+5. 客户端向服务端拉取账号 `kdf_salt` 与参数后，在本地通过 `Argon2id + HKDF-SHA256` 派生 `db_key` 与 `sync_enc_key`，初始化本地加密库并拉取解密你的 Hosts、Groups、SSH Keys、Snippets 与 Tunnel 规则，同时建立 WebSocket 实时增量同步。
+6. 若管理员勾选了首次登录改密，请在登录后前往 **Settings -> Change Master Password** 设置你的专属主密码。
+7. **桌面端自托管在线更新（可选）**：进入 **Settings -> Updates & About Portus -> Custom Self-Hosted Updater Server URL** 填入服务端基础地址即可。
 
 #### 无 Docker 环境直接源码运行
 
 ```bash
-cd server
-JWT_SECRET=$(openssl rand -hex 32) SQLITE_PATH=./portus.db go run ./cmd/server
+# 1. 先构建网页版静态资源（可选，若需要内置网页版）
+cd client && npm install && npm run build
+
+# 2. 启动 Go 服务端
+cd ../server
+JWT_SECRET=$(openssl rand -hex 32) \
+  WEB_DIST_DIR=../client/dist \
+  SQLITE_PATH=./portus.db \
+  go run ./cmd/server
 ```
 
 ---
 
-### 2. 客户端配置与连接流程 (Client Setup & Multi-Device Sync)
+### 4. 常见问题排查 (Troubleshooting)
 
-#### 场景 A：首次使用（第一台设备注册云端账号）
+1. **`Sync error: Server health check received an empty HTTP 200 OK response from https://.../health`**
+   - **原因**：Portus 自身的 `/health` 接口**永远会返回 JSON**（`{"status":"ok","db":"sqlite"}`），绝不会返回空响应体 200 OK。当看到该报错时，说明外部反向代理（如 Caddy / Nginx / CDN / 负载均衡）自己直接返回了空 HTTP 200 OK，**请求并没有真正转发到 Portus 后端**（常见于 Caddyfile 中对应域名块缺失或写错了 `reverse_proxy`、存在空的站点块、或者路由 matcher 未命中）。
+   - **排查步骤**：
+     1. 先绕过反代验证本机后端正常：
+        ```bash
+        curl --noproxy '*' -i http://127.0.0.1:8080/health
+        ```
+        此处必须看到 `{"status":"ok","db":"sqlite"}`。
+     2. 再检查通过域名的实际响应头与响应体：
+        ```bash
+        curl -i https://sync.example.com/health
+        ```
+        观察是否缺少 `{"status":"ok",...}` 且存在多余或异常的 `Server` 响应头。
+     3. 核对 `/etc/caddy/Caddyfile` 包含完整 `reverse_proxy 127.0.0.1:8080`（若 `.env` 修改过 `PORT`，需保持端口一致，参考上文第 3 步），运行 `sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`。
 
-你可以采用以下任一方式完成首台设备接入：
+2. **`curl: (56) Recv failure: Connection reset by peer`（例如 `curl --noproxy '*' -i http://127.0.0.1:8080/health`）**
+   - **端口错位（最常见于旧版 `docker-compose.yml`）**：旧配置中若把宿主自定义端口（如 `PORT=18080`）直接传入容器环境变量且只映射 `18080:8080`，会导致容器内监听 `18080` 而宿主机把流量转往容器 `8080`，外部访问立即被 RST 重置。`v0.2.0` 已在服务端做了双保险加固：容器内默认强制绑定 IPv4 `0.0.0.0` + best-effort IPv6 `[::]`，且在 `PORTUS_IN_DOCKER=true` 且 `PORT!=8080` 时同时兼听 `8080` 与 `$PORT`。仍建议同步更新至最新版 `server/docker-compose.yml` 后执行 `docker compose pull && docker compose up -d`。
+   - **缺少 `JWT_SECRET` 导致重启循环**：`PORTUS_ENV=production` 下未设置 `JWT_SECRET` 会让进程退出重启；请用 `docker compose logs portus-server` 查看日志，并确认 `.env` 已写入 `openssl rand -hex 32` 生成的 64 位密钥。
+   - **协议混用**：请勿用 `http://` 请求仅开放 HTTPS 的反代端口。
 
-- **方式 1：启动向导直接注册同步（推荐）**
-  1. 打开 Portus 客户端，在 **Portus Vault** 页面顶部切换至 **Sync Server** 标签页，模式选择 **Register**。
-  2. **Self-Hosted Sync Server URL**：填写服务端**纯基础地址**（例如 `https://sync.example.com` 或无反代内网直连 `http://192.168.1.10:8080`）。**不要**自行在末尾拼接 `/health` 或 `/api/v1`。
-  3. 点击输入框右侧的 **Test Connection** 按钮，确认提示绿色 `Connected (... • status: ok, db: sqlite)`。
-  4. 填写 **Email**、**Master Password** 与 **Device Name**（例如 `MacBook Pro`）。
-     > [!IMPORTANT]
-     > **Master Password（主密码）** 仅在本地通过 `Argon2id + HKDF-SHA256` 派生 SQLCipher 与 AES-256-GCM 密钥，**永不会上传到服务端**。请务必牢记该主密码，多端同步时必须输入完全相同的主密码。
-  5. 点击 **Create Account & Initialize**，客户端会自动完成账号注册、初始化本地加密库并建立 WebSocket 实时同步。
+3. **客户端提示 `expected JSON ... but received HTML` 或 403/405**
+   - 确认填写的 Sync Server URL 是**纯根域名**，而非子路径或另一套服务。
+   - 若反代把 `http://` 301/302 重定向到 `https://`，`POST` 登录请求会被转成 `GET` 而失败；客户端 URL 请直接填写 `https://...`。
+   - `v0.2.0` 起若服务端 `ALLOW_PUBLIC_REGISTRATION=false`，调用旧客户端尝试注册将收到明确的 `403 public registration is disabled by server administrator` 提示，请使用管理员创建的账号通过 **Sign In & Pull** 登录。
 
-- **方式 2：先建本地 Vault，稍后再开启同步**
-  1. 在 **Create Vault** 标签页设置主密码并初始化本地加密库。
-  2. 进入主界面左侧/底部 **Settings -> E2EE Self-Hosted Sync Server**，切换为 **Register New Account**。
-  3. 输入服务端基础 URL 并点击 **Test Connection** 验证连通，再输入 Email、**与本地 Vault 一致的 Master Password** 与设备名，点击 **Register & Sync**。
-
-#### 场景 B：新增设备接入（多端同步）
-
-1. 在第二台电脑或手机打开 Portus，于 **Portus Vault** 切换到 **Sync Server -> Sign In & Pull**（若本地已建库，则进入 **Settings -> E2EE Self-Hosted Sync Server -> Login Existing Account**）。
-2. 输入**同一服务端基础 URL**，先点 **Test Connection** 确认可达。
-3. 输入注册时的 **Email** 与**完全一致的 Master Password**，点击 **Sign In & Pull Encrypted Vault**。
-4. 客户端向服务端请求账号 `kdf_salt` 与参数后在本地重新派生 `sync_enc_key`，拉取加密数据并在本地解密还原 Hosts、Groups、SSH Keys、Snippets 与 Port Forwarding 规则。
-
-#### 场景 C：已授权设备管理 & 自托管在线更新（桌面端）
-
-- **查看与远程吊销设备**：登录同步后，在 **Settings -> E2EE Self-Hosted Sync Server -> Authorized Devices** 查看所有已登录设备的在线状态与最后活跃时间；点击目标设备右侧 **Revoke** 可立即作废其 JWT/Refresh Token 并踢下线。
-- **配置自托管更新源（可选）**：桌面端进入 **Settings -> Updates & About Portus -> Custom Self-Hosted Updater Server URL**，填写服务端基础地址（例如 `https://sync.example.com`），客户端会自动请求 `/api/v1/updates/{{target}}/{{arch}}/{{current_version}}` 并使用内置 Ed25519 公钥校验签名。
-
----
-
-### 3. 常见问题排查 (Troubleshooting)
-
-1. **`curl: (56) Recv failure: Connection reset by peer`**
-   - **端口映射错位（常见于旧版 `docker-compose.yml`）**：旧版中 `.env` 修改了 `PORT`（如 `PORT=18080`）会导致容器内部改监听 `18080`，而端口映射仍写死 `...:8080`，容器外部访问就会立刻被 RST 重置。请更新 `docker-compose.yml`（容器内部 `PORT` 固定 `"8080"`，仅宿主机侧使用 `${PORT:-8080}:8080`）后重启 `docker compose up -d`。
-   - **缺少 `JWT_SECRET` 导致重启循环**：`PORTUS_ENV=production` 时未设置 `JWT_SECRET` 会让服务退出重启；请检查 `docker compose logs portus-server` 并确认 `.env` 中已写入 `openssl rand -hex 32` 生成的密钥。
-   - **协议/代理干扰**：确认没有用 `http://` 访问只开 HTTPS 的端口，或终端存在代理时使用 `curl --noproxy '*' -i http://127.0.0.1:${PORT:-8080}/health` 测试。
-2. **客户端报错 `HTTP request error: error decoding response body` 或 `expected JSON ... but received HTML`**
-   - 请先使用输入框旁的 **Test Connection** 检查 `/health`：如果服务端地址填成了其他网站/反代默认欢迎页/Cloudflare 拦截页、或路径写错，服务端返回了 HTML 或空响应体，即会触发解码错误。最新客户端会明确提示实际 HTTP 状态码、`Content-Type` 及响应体预览片段。
-   - **HTTP 跳转 HTTPS**：若反代将 `http://` `301/302` 重定向至 `https://`，`POST` 登录/注册请求可能被重定向为 `GET` 并返回 `405` 或 HTML 页面；请在客户端直接填写 `https://...`。
-   - **响应压缩**：Portus 客户端已内置纯 Rust `gzip` / `deflate` / `brotli` 自动解压（如 Caddy 开启了 `zstd` 且反代强制压缩，建议在反代配置中仅启用 `encode gzip`）。
-3. **Docker 运行报 `sqlite: unable to open database file: out of memory (14)`**
-   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 WAL 文件；请执行 `docker compose pull && docker compose up -d` 升级至包含 `docker-entrypoint.sh` 自动修正权限的最新 `0.1.1` / `latest` 镜像。
+4. **Docker 运行报 `sqlite: unable to open database file: out of memory (14)`**
+   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.0` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
 
 ---
 

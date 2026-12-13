@@ -13,21 +13,26 @@ import (
 
 // Config holds all runtime configuration loaded from environment variables.
 type Config struct {
-	Env                  string
-	Port                 string
-	DBDriver             string
-	DatabaseURL          string
-	SQLitePath           string
-	JWTSecret            string
-	AccessTokenTTL       time.Duration
-	RefreshTokenTTL      time.Duration
-	UpdaterGitHubRepo    string
-	UpdaterGitHubToken   string
-	UpdaterCacheTTL      time.Duration
-	UpdaterProxyDownload bool
-	UpdaterPublicBaseURL string
-	UpdaterGitHubAPIBase string
-	CORSAllowedOrigins   string
+	Env                     string
+	Port                    string
+	DBDriver                string
+	DatabaseURL             string
+	SQLitePath              string
+	JWTSecret               string
+	AccessTokenTTL          time.Duration
+	RefreshTokenTTL         time.Duration
+	UpdaterGitHubRepo       string
+	UpdaterGitHubToken      string
+	UpdaterCacheTTL         time.Duration
+	UpdaterProxyDownload    bool
+	UpdaterPublicBaseURL    string
+	UpdaterGitHubAPIBase    string
+	CORSAllowedOrigins      string
+	AllowPublicRegistration bool
+	AdminEmail              string
+	AdminPassword           string
+	WebDistDir              string
+	InDocker                bool
 }
 
 // Load parses configuration from environment variables with safe defaults.
@@ -74,31 +79,40 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	proxyDownload := false
-	if raw := strings.TrimSpace(os.Getenv("UPDATER_PROXY_DOWNLOAD")); raw != "" {
-		parsed, err := strconv.ParseBool(raw)
-		if err != nil {
-			return nil, fmt.Errorf("invalid UPDATER_PROXY_DOWNLOAD %q: %w", raw, err)
-		}
-		proxyDownload = parsed
+	proxyDownload, err := parseBoolEnv("UPDATER_PROXY_DOWNLOAD", false)
+	if err != nil {
+		return nil, err
+	}
+	allowPublicRegistration, err := parseBoolEnv("ALLOW_PUBLIC_REGISTRATION", false)
+	if err != nil {
+		return nil, err
+	}
+	inDocker, err := parseBoolEnv("PORTUS_IN_DOCKER", false)
+	if err != nil {
+		return nil, err
 	}
 
 	return &Config{
-		Env:                  env,
-		Port:                 port,
-		DBDriver:             dbDriver,
-		DatabaseURL:          databaseURL,
-		SQLitePath:           sqlitePath,
-		JWTSecret:            jwtSecret,
-		AccessTokenTTL:       accessTTL,
-		RefreshTokenTTL:      refreshTTL,
-		UpdaterGitHubRepo:    strings.TrimSpace(os.Getenv("UPDATER_GITHUB_REPO")),
-		UpdaterGitHubToken:   strings.TrimSpace(os.Getenv("UPDATER_GITHUB_TOKEN")),
-		UpdaterCacheTTL:      updaterCacheTTL,
-		UpdaterProxyDownload: proxyDownload,
-		UpdaterPublicBaseURL: strings.TrimRight(strings.TrimSpace(os.Getenv("UPDATER_PUBLIC_BASE_URL")), "/"),
-		UpdaterGitHubAPIBase: strings.TrimRight(getEnvDefault("UPDATER_GITHUB_API_BASE", "https://api.github.com"), "/"),
-		CORSAllowedOrigins:   getEnvDefault("CORS_ALLOWED_ORIGINS", "*"),
+		Env:                     env,
+		Port:                    port,
+		DBDriver:                dbDriver,
+		DatabaseURL:             databaseURL,
+		SQLitePath:              sqlitePath,
+		JWTSecret:               jwtSecret,
+		AccessTokenTTL:          accessTTL,
+		RefreshTokenTTL:         refreshTTL,
+		UpdaterGitHubRepo:       strings.TrimSpace(os.Getenv("UPDATER_GITHUB_REPO")),
+		UpdaterGitHubToken:      strings.TrimSpace(os.Getenv("UPDATER_GITHUB_TOKEN")),
+		UpdaterCacheTTL:         updaterCacheTTL,
+		UpdaterProxyDownload:    proxyDownload,
+		UpdaterPublicBaseURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("UPDATER_PUBLIC_BASE_URL")), "/"),
+		UpdaterGitHubAPIBase:    strings.TrimRight(getEnvDefault("UPDATER_GITHUB_API_BASE", "https://api.github.com"), "/"),
+		CORSAllowedOrigins:      getEnvDefault("CORS_ALLOWED_ORIGINS", "*"),
+		AllowPublicRegistration: allowPublicRegistration,
+		AdminEmail:              getEnvDefault("ADMIN_EMAIL", "admin@portus.local"),
+		AdminPassword:           os.Getenv("ADMIN_PASSWORD"),
+		WebDistDir:              strings.TrimSpace(os.Getenv("WEB_DIST_DIR")),
+		InDocker:                inDocker,
 	}, nil
 }
 
@@ -131,6 +145,18 @@ func parseDurationEnv(key string, def time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("invalid %s %q: duration must be positive", key, raw)
 	}
 	return d, nil
+}
+
+func parseBoolEnv(key string, def bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def, nil
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("invalid %s %q: %w", key, raw, err)
+	}
+	return parsed, nil
 }
 
 func generateRandomHex(numBytes int) (string, error) {

@@ -3,6 +3,8 @@ package api
 import (
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/aansore/portus/server/internal/auth"
@@ -11,6 +13,7 @@ import (
 	"github.com/aansore/portus/server/internal/storage"
 	syncpkg "github.com/aansore/portus/server/internal/sync"
 	"github.com/aansore/portus/server/internal/updater"
+	"github.com/aansore/portus/server/internal/webssh"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/logger"
@@ -21,6 +24,7 @@ import (
 type Server struct {
 	App     *fiber.App
 	Hub     *syncpkg.Hub
+	WebSSH  *webssh.Manager
 	Auth    *auth.Service
 	Sync    *syncpkg.Service
 	Updater *updater.Service
@@ -33,7 +37,7 @@ type Options struct {
 	UpdaterOpts []updater.Option
 }
 
-// NewServer creates and wires the Fiber HTTP/WebSocket router with all Contract A routes.
+// NewServer creates and wires the Fiber HTTP/WebSocket router with all Contract A, admin, web, and SPA routes.
 func NewServer(cfg *config.Config, store storage.Store, opts ...Options) *Server {
 	var opt Options
 	if len(opts) > 0 {
@@ -41,7 +45,25 @@ func NewServer(cfg *config.Config, store storage.Store, opts ...Options) *Server
 	}
 
 	hub := syncpkg.NewHub()
-	authSvc := auth.NewService(store, cfg.JWTSecret, cfg.AccessTokenTTL, cfg.RefreshTokenTTL, hub.CloseDevice)
+	webSSHMgr := webssh.NewManager()
+	onDeviceRevoked := func(userID, deviceID string) {
+		hub.CloseDevice(userID, deviceID)
+		webSSHMgr.CloseDevice(userID, deviceID)
+	}
+	onUserRevoked := func(userID string) {
+		hub.CloseUser(userID)
+		webSSHMgr.CloseUser(userID)
+	}
+
+	authSvc := auth.NewService(
+		store,
+		cfg.JWTSecret,
+		cfg.AccessTokenTTL,
+		cfg.RefreshTokenTTL,
+		onDeviceRevoked,
+		auth.WithAllowPublicRegistration(cfg.AllowPublicRegistration),
+		auth.WithUserRevokeHook(onUserRevoked),
+	)
 	syncSvc := syncpkg.NewService(store, hub)
 	updaterSvc := updater.NewService(cfg, opt.UpdaterOpts...)
 
@@ -49,7 +71,7 @@ func NewServer(cfg *config.Config, store storage.Store, opts ...Options) *Server
 		AppName:               "Portus Sync & Update Server",
 		Network:               fiber.NetworkTCP,
 		DisableStartupMessage: true,
-		BodyLimit:             16 * 1024 * 1024,
+		BodyLimit:             256 * 1024 * 1024,
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			code := fiber.StatusInternalServerError
 			var fe *fiber.Error
@@ -80,7 +102,7 @@ func NewServer(cfg *config.Config, store storage.Store, opts ...Options) *Server
 	}
 	app.Use(cors.New(cors.Config{
 		AllowOrigins:     allowOrigins,
-		AllowMethods:     "GET,POST,PUT,DELETE,OPTIONS",
+		AllowMethods:     "GET,POST,PUT,PATCH,DELETE,OPTIONS",
 		AllowHeaders:     "Origin,Content-Type,Accept,Authorization",
 		AllowCredentials: false,
 	}))
@@ -107,6 +129,18 @@ func NewServer(cfg *config.Config, store storage.Store, opts ...Options) *Server
 	authGroup.Post("/login", authSvc.Login)
 	authGroup.Post("/refresh", authSvc.Refresh)
 	authGroup.Post("/logout", authSvc.RequireAuth(false), authSvc.Logout)
+	authGroup.Get("/me", authSvc.RequireAuth(false), authSvc.GetMe)
+	authGroup.Post("/change-password", authSvc.RequireAuth(false), authSvc.ChangePassword)
+
+	// Admin user management routes
+	adminGroup := v1.Group("/admin", authSvc.RequireAuth(false), authSvc.RequireAdmin())
+	adminGroup.Get("/users", authSvc.AdminListUsers)
+	adminGroup.Post("/users", authSvc.AdminCreateUser)
+	adminGroup.Patch("/users/:id", authSvc.AdminUpdateUser)
+	adminGroup.Post("/users/:id/reset-password", authSvc.AdminResetUserPassword)
+	adminGroup.Delete("/users/:id", authSvc.AdminDeleteUser)
+	adminGroup.Get("/users/:id/devices", authSvc.AdminListUserDevices)
+	adminGroup.Delete("/users/:id/devices/:deviceId", authSvc.AdminRevokeUserDevice)
 
 	// Device management routes
 	devicesGroup := v1.Group("/devices", authSvc.RequireAuth(false))
@@ -119,14 +153,64 @@ func NewServer(cfg *config.Config, store storage.Store, opts ...Options) *Server
 	syncGroup.Get("/pull", authSvc.RequireAuth(false), syncSvc.Pull)
 	syncGroup.Get("/ws", authSvc.RequireAuth(true), syncpkg.UpgradeRequired(), hub.HandleWS())
 
+	// Web SSH / SFTP / Keygen routes
+	webGroup := v1.Group("/web")
+	webGroup.Get("/ssh/ws", authSvc.RequireAuth(true), webssh.UpgradeRequired(), webSSHMgr.HandleTerminalWS())
+	webGroup.Post("/ssh/exec", authSvc.RequireAuth(false), webSSHMgr.HandleExec)
+	webGroup.Post("/ssh/deploy-key", authSvc.RequireAuth(false), webSSHMgr.HandleDeployKey)
+	webGroup.Post("/keys/generate", authSvc.RequireAuth(false), webSSHMgr.HandleGenerateEd25519)
+	webGroup.Post("/sftp/open", authSvc.RequireAuth(false), webSSHMgr.HandleOpen)
+	webGroup.Post("/sftp/close", authSvc.RequireAuth(false), webSSHMgr.HandleClose)
+	webGroup.Post("/sftp/list", authSvc.RequireAuth(false), webSSHMgr.HandleList)
+	webGroup.Post("/sftp/read-text", authSvc.RequireAuth(false), webSSHMgr.HandleReadText)
+	webGroup.Post("/sftp/write-text", authSvc.RequireAuth(false), webSSHMgr.HandleWriteText)
+	webGroup.Post("/sftp/mkdir", authSvc.RequireAuth(false), webSSHMgr.HandleMkdir)
+	webGroup.Post("/sftp/rename", authSvc.RequireAuth(false), webSSHMgr.HandleRename)
+	webGroup.Post("/sftp/delete", authSvc.RequireAuth(false), webSSHMgr.HandleDelete)
+	webGroup.Post("/sftp/chmod", authSvc.RequireAuth(false), webSSHMgr.HandleChmod)
+	webGroup.Post("/sftp/upload", authSvc.RequireAuth(false), webSSHMgr.HandleUpload)
+	webGroup.Get("/sftp/download", authSvc.RequireAuth(true), webSSHMgr.HandleDownload)
+
 	// Tauri v2 Updater routes (unauthenticated)
 	updatesGroup := v1.Group("/updates")
 	updatesGroup.Get("/download", updaterSvc.HandleDownload)
 	updatesGroup.Get("/:target/:arch/:current_version", updaterSvc.HandleCheck)
 
+	notFoundAPI := func(c *fiber.Ctx) error {
+		return c.Status(fiber.StatusNotFound).JSON(models.ErrorResponse{Error: "not found"})
+	}
+	app.All("/api", notFoundAPI)
+	app.All("/api/*", notFoundAPI)
+
+	if webDir := strings.TrimSpace(cfg.WebDistDir); webDir != "" {
+		indexHTML := filepath.Join(webDir, "index.html")
+		if info, err := os.Stat(indexHTML); err == nil && !info.IsDir() {
+			app.Static("/", webDir, fiber.Static{
+				Index:  "index.html",
+				Browse: false,
+				Next: func(c *fiber.Ctx) bool {
+					p := c.Path()
+					return p == "/health" || p == "/api" || strings.HasPrefix(p, "/api/")
+				},
+			})
+			app.Get("/*", func(c *fiber.Ctx) error {
+				p := c.Path()
+				if p == "/health" || p == "/api" || strings.HasPrefix(p, "/api/") {
+					return c.Status(fiber.StatusNotFound).JSON(models.ErrorResponse{Error: "not found"})
+				}
+				if strings.HasPrefix(p, "/assets/") {
+					return c.Status(fiber.StatusNotFound).SendString("not found")
+				}
+				c.Set("Cache-Control", "no-cache")
+				return c.SendFile(indexHTML)
+			})
+		}
+	}
+
 	return &Server{
 		App:     app,
 		Hub:     hub,
+		WebSSH:  webSSHMgr,
 		Auth:    authSvc,
 		Sync:    syncSvc,
 		Updater: updaterSvc,

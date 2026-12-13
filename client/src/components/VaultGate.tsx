@@ -6,16 +6,12 @@ import {
   Fingerprint,
   KeyRound,
   Lock,
+  Mail,
   RefreshCw,
   Server,
   ShieldCheck,
 } from "lucide-react";
-import {
-  isTauriRuntime,
-  syncCheckHealth,
-  syncLogin,
-  syncRegister,
-} from "../lib/tauri";
+import { isTauriRuntime, syncCheckHealth, syncLogin } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 
 export const VaultGate: React.FC = () => {
@@ -24,10 +20,11 @@ export const VaultGate: React.FC = () => {
   const unlockVault = usePortusStore((s) => s.unlockVault);
   const unlockVaultBiometric = usePortusStore((s) => s.unlockVaultBiometric);
   const refreshVaultStatus = usePortusStore((s) => s.refreshVaultStatus);
+  const setActiveSection = usePortusStore((s) => s.setActiveSection);
   const pushToast = usePortusStore((s) => s.pushToast);
 
-  const [mode, setMode] = useState<"local" | "sync">("local");
-  const [syncAction, setSyncAction] = useState<"login" | "register">("login");
+  const isTauri = isTauriRuntime();
+  const [mode, setMode] = useState<"local" | "sync">(isTauri ? "local" : "sync");
   const [masterPassword, setMasterPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -139,35 +136,41 @@ export const VaultGate: React.FC = () => {
   const handleSyncSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!serverUrl.trim() || !email.trim() || !masterPassword) {
-      setError("Server URL, email, and master password are required.");
+    if ((isTauri && !serverUrl.trim()) || !email.trim() || !masterPassword) {
+      setError(
+        isTauri
+          ? "Server URL, email, and master password are required."
+          : "Email and master password are required."
+      );
       return;
     }
     setBusy(true);
     try {
-      if (syncAction === "register") {
-        await syncRegister(
-          serverUrl.trim(),
-          email.trim(),
-          masterPassword,
-          deviceName.trim() || "Portus Device"
-        );
-      } else {
-        await syncLogin(
-          serverUrl.trim(),
-          email.trim(),
-          masterPassword,
-          deviceName.trim() || "Portus Device"
-        );
-      }
+      await syncLogin(
+        isTauri ? serverUrl.trim() : "",
+        email.trim(),
+        masterPassword,
+        deviceName.trim() || (isTauri ? "Portus Device" : "Portus Web")
+      );
+      setMasterPassword("");
       await refreshVaultStatus();
-      pushToast({
-        kind: "success",
-        title:
-          syncAction === "register"
-            ? "Account created & synced"
-            : "Vault restored from Sync Server",
-      });
+      const latestSync = usePortusStore.getState().syncStatus;
+      if (latestSync.mustChangePassword) {
+        setActiveSection("settings");
+        pushToast({
+          kind: "warning",
+          title: "Password change recommended",
+          message:
+            "You signed in with a temporary password. Please update your Master Password in Settings.",
+        });
+      } else {
+        pushToast({
+          kind: "success",
+          title: isTauri
+            ? "Vault restored from Sync Server"
+            : "Signed in & E2EE vault unlocked",
+        });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -187,53 +190,51 @@ export const VaultGate: React.FC = () => {
             Portus Vault
           </h1>
           <p className="mt-1 text-xs leading-relaxed text-slate-400">
-            Zero-knowledge SQLCipher + Argon2id local vault for SSH keys,
-            hosts, and tunnels.
+            {isTauri
+              ? "Zero-knowledge SQLCipher + Argon2id local vault for SSH keys, hosts, and tunnels."
+              : "Zero-knowledge end-to-end encrypted SSH & SFTP workspace. Keys are derived locally in your browser."}
           </p>
-          {!isTauriRuntime() && (
-            <div className="mt-2.5 rounded-full border border-amber-500/25 bg-amber-500/10 px-3 py-0.5 text-[11px] font-medium text-amber-300">
-              Browser Preview Mode — enter any password to explore
-            </div>
-          )}
         </div>
 
-        {/* Mode Switcher */}
-        <div className="mt-6 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-[#0b0e14] p-1">
-          <button
-            type="button"
-            onClick={() => {
-              setMode("local");
-              setError(null);
-              setConnStatus(null);
-            }}
-            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
-              mode === "local"
-                ? "bg-[#1a2234] text-slate-100 shadow-sm"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Lock className="h-3.5 w-3.5" />
-            {isSetup ? "Create Vault" : "Unlock Vault"}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode("sync");
-              setError(null);
-              setConnStatus(null);
-            }}
-            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
-              mode === "sync"
-                ? "bg-[#1a2234] text-slate-100 shadow-sm"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <CloudDownload className="h-3.5 w-3.5" />
-            Sync Server
-          </button>
-        </div>
+        {/* Mode Switcher (Native Tauri builds only) */}
+        {isTauri && (
+          <div className="mt-6 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-[#0b0e14] p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMode("local");
+                setError(null);
+                setConnStatus(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+                mode === "local"
+                  ? "bg-[#1a2234] text-slate-100 shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Lock className="h-3.5 w-3.5" />
+              {isSetup ? "Create Vault" : "Unlock Vault"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode("sync");
+                setError(null);
+                setConnStatus(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+                mode === "sync"
+                  ? "bg-[#1a2234] text-slate-100 shadow-sm"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <CloudDownload className="h-3.5 w-3.5" />
+              Sync Server
+            </button>
+          </div>
+        )}
 
-        {mode === "local" ? (
+        {isTauri && mode === "local" ? (
           <form onSubmit={handleLocalSubmit} className="mt-5 space-y-4">
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-300">
@@ -332,101 +333,95 @@ export const VaultGate: React.FC = () => {
           </form>
         ) : (
           <form onSubmit={handleSyncSubmit} className="mt-5 space-y-3.5">
-            <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2 text-xs text-slate-400">
-              <span>Account mode</span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSyncAction("login")}
-                  className={`rounded px-2 py-0.5 font-medium ${
-                    syncAction === "login"
-                      ? "bg-sky-500/20 text-sky-300"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  Sign In &amp; Pull
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSyncAction("register")}
-                  className={`rounded px-2 py-0.5 font-medium ${
-                    syncAction === "register"
-                      ? "bg-sky-500/20 text-sky-300"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  Register
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">
-                Self-Hosted Sync Server URL
-              </label>
-              <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <Server className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-                  <input
-                    type="url"
-                    value={serverUrl}
-                    onChange={(e) => {
-                      setServerUrl(e.target.value);
-                      setConnStatus(null);
-                    }}
-                    placeholder="https://sync.example.com or http://192.168.1.10:8080"
-                    className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] py-2 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
-                  />
+            {isTauri && (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Self-Hosted Sync Server URL
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Server className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                    <input
+                      type="url"
+                      value={serverUrl}
+                      onChange={(e) => {
+                        setServerUrl(e.target.value);
+                        setConnStatus(null);
+                      }}
+                      placeholder="https://sync.example.com or http://192.168.1.10:8080"
+                      className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] py-2 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={testingConn || busy}
+                    onClick={() => void handleTestConnection()}
+                    className="shrink-0 rounded-lg border border-slate-700 bg-[#161c2c] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-[#1e263b] disabled:opacity-50"
+                  >
+                    {testingConn ? "Testing..." : "Test Connection"}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={testingConn || busy}
-                  onClick={() => void handleTestConnection()}
-                  className="shrink-0 rounded-lg border border-slate-700 bg-[#161c2c] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-[#1e263b] disabled:opacity-50"
-                >
-                  {testingConn ? "Testing..." : "Test Connection"}
-                </button>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Enter the base server URL only (do not append /health or
+                  /api/v1).
+                </p>
+                {connStatus && (
+                  <div
+                    className={`mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] break-words ${
+                      connStatus.ok
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                        : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                    }`}
+                  >
+                    {connStatus.text}
+                  </div>
+                )}
               </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                Enter the base server URL only (do not append /health or /api/v1).
-              </p>
-              {connStatus && (
-                <div
-                  className={`mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] break-words ${
-                    connStatus.ok
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                      : "border-rose-500/30 bg-rose-500/10 text-rose-300"
-                  }`}
-                >
-                  {connStatus.text}
-                </div>
-              )}
-            </div>
+            )}
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
                 Email
               </label>
-              <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="operator@example.com"
-                className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
-              />
+              <div className="relative">
+                <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                <input
+                  type="email"
+                  autoFocus={!isTauri}
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="operator@example.com"
+                  className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] py-2.5 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
+                />
+              </div>
             </div>
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
-                Master Password (never leaves device)
+                Master Password (never leaves {isTauri ? "device" : "browser"})
               </label>
-              <input
-                type={showPassword ? "text" : "password"}
-                value={masterPassword}
-                onChange={(e) => setMasterPassword(e.target.value)}
-                placeholder="Used to derive E2EE key locally"
-                className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
-              />
+              <div className="relative">
+                <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                <input
+                  type={showPassword ? "text" : "password"}
+                  value={masterPassword}
+                  onChange={(e) => setMasterPassword(e.target.value)}
+                  placeholder="Used to derive E2EE key locally"
+                  className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] py-2.5 pl-9 pr-10 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-200"
+                  aria-label="Toggle password visibility"
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
             </div>
 
             <div>
@@ -437,7 +432,7 @@ export const VaultGate: React.FC = () => {
                 type="text"
                 value={deviceName}
                 onChange={(e) => setDeviceName(e.target.value)}
-                placeholder="MacBook Pro"
+                placeholder="Workstation Browser"
                 className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
               />
             </div>
@@ -458,10 +453,14 @@ export const VaultGate: React.FC = () => {
               ) : (
                 <CloudDownload className="h-4 w-4" />
               )}
-              {syncAction === "register"
-                ? "Create Account & Initialize"
-                : "Sign In & Pull Encrypted Vault"}
+              {isTauri
+                ? "Sign In & Pull Encrypted Vault"
+                : "Sign In & Unlock Vault"}
             </button>
+
+            <p className="pt-1 text-center text-[11px] text-slate-500">
+              Accounts are created by your administrator.
+            </p>
           </form>
         )}
       </div>

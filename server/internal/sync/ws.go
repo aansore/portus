@@ -111,6 +111,32 @@ func (h *Hub) CloseDevice(userID, deviceID string) {
 	closeConnSafely(conn, wmu)
 }
 
+// CloseUser immediately closes all active WebSocket connections for userID.
+func (h *Hub) CloseUser(userID string) {
+	type entry struct {
+		conn *websocket.Conn
+		wmu  *sync.Mutex
+	}
+
+	h.mu.Lock()
+	userConns, ok := h.conns[userID]
+	if !ok {
+		h.mu.Unlock()
+		return
+	}
+	entries := make([]entry, 0, len(userConns))
+	for _, conn := range userConns {
+		entries = append(entries, entry{conn: conn, wmu: h.writeMu[conn]})
+		delete(h.writeMu, conn)
+	}
+	delete(h.conns, userID)
+	h.mu.Unlock()
+
+	for _, e := range entries {
+		closeConnSafely(e.conn, e.wmu)
+	}
+}
+
 // BroadcastSyncAvailable notifies all other online devices of userID that new sync data is available.
 func (h *Hub) BroadcastSyncAvailable(userID, fromDeviceID string, serverCursor int64) {
 	type target struct {

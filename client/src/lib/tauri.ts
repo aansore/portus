@@ -1,7 +1,75 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
 import { relaunch as tauriRelaunch } from "@tauri-apps/plugin-process";
+import { deriveNewUserKdfCredentials } from "./webCrypto";
+import {
+  ensureFreshAccessToken,
+  listenWebEvent,
+  webApiRequest,
+  webAuthChangePassword,
+  webGroupDelete,
+  webGroupList,
+  webGroupSave,
+  webHistoryList,
+  webHostDelete,
+  webHostList,
+  webHostSave,
+  webKeyDelete,
+  webKeyDeployPublicKey,
+  webKeyGenerateEd25519,
+  webKeyList,
+  webKeySave,
+  webLocalPtyOpen,
+  webMoshConnect,
+  webPlatformInfo,
+  webSettingsGet,
+  webSettingsSave,
+  webSftpChmod,
+  webSftpClose,
+  webSftpDelete,
+  webSftpDownloadUrl,
+  webSftpListDir,
+  webSftpListLocalDir,
+  webSftpMkdir,
+  webSftpOpen,
+  webSftpReadText,
+  webSftpRename,
+  webSftpUploadFile,
+  webSftpUploadFiles,
+  webSftpWriteText,
+  webSnippetDelete,
+  webSnippetExecOnHosts,
+  webSnippetList,
+  webSnippetSave,
+  webSshConfigExport,
+  webSshConfigImport,
+  webSshConnect,
+  webSyncCheckHealth,
+  webSyncListDevices,
+  webSyncLogin,
+  webSyncLogout,
+  webSyncNow,
+  webSyncRevokeDevice,
+  webSyncStatus,
+  webTerminalBroadcastWrite,
+  webTerminalClose,
+  webTerminalResize,
+  webTerminalWrite,
+  webTunnelRuleDelete,
+  webTunnelRuleList,
+  webTunnelRuleSave,
+  webTunnelStart,
+  webTunnelStatusList,
+  webTunnelStop,
+  webUpdaterCheck,
+  webVaultLock,
+  webVaultStatus,
+} from "./webBackend";
 import type {
+  AdminCreateUserInput,
+  AdminResetPasswordInput,
+  AdminUpdateUserInput,
+  AdminUserSummary,
   AppSettings,
   ConnectionHistory,
   Host,
@@ -60,282 +128,18 @@ export function utf8ToBase64(text: string): string {
 }
 
 // ============================================================================
-// Browser Preview Fallback Store (used ONLY when running outside Tauri)
-// ============================================================================
-
-const DEFAULT_VIRTUAL_KEYS = [
-  "Esc",
-  "Tab",
-  "Ctrl",
-  "Alt",
-  "Up",
-  "Down",
-  "Left",
-  "Right",
-  "|",
-  "/",
-  "~",
-  "-",
-  "_",
-  "Home",
-  "End",
-];
-
-const DEFAULT_SETTINGS: AppSettings = {
-  theme: "tokyo-night",
-  fontFamily: '"JetBrains Mono", monospace',
-  fontSize: 14,
-  copyOnSelect: false,
-  scrollback: 5000,
-  customServerUrl: "",
-  customUpdaterUrl: "",
-  autoCheckUpdates: true,
-  virtualKeyboardKeys: DEFAULT_VIRTUAL_KEYS,
-};
-
-interface BrowserPreviewState {
-  vaultStatus: VaultStatus;
-  hosts: Host[];
-  groups: HostGroup[];
-  keys: SshKey[];
-  snippets: Snippet[];
-  tunnels: PortForwardRule[];
-  tunnelStats: Record<string, TunnelStats>;
-  history: ConnectionHistory[];
-  settings: AppSettings;
-  syncStatus: SyncStatus;
-  devices: SyncDevice[];
-  remoteFiles: Record<string, Record<string, string>>;
-}
-
-const nowIso = () => new Date().toISOString();
-
-const previewState: BrowserPreviewState = {
-  vaultStatus: {
-    initialized: true,
-    unlocked: false,
-    biometricEnabled: false,
-    biometricAvailable: false,
-  },
-  groups: [
-    {
-      id: "grp-prod",
-      name: "Production",
-      parentId: null,
-      icon: "server",
-      color: "#10b981",
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-    {
-      id: "grp-prod-eu",
-      name: "EU-Central",
-      parentId: "grp-prod",
-      icon: "globe",
-      color: "#38bdf8",
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-    {
-      id: "grp-staging",
-      name: "Staging",
-      parentId: null,
-      icon: "layers",
-      color: "#f59e0b",
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-  ],
-  hosts: [
-    {
-      id: "host-bastion",
-      name: "eu-bastion-01",
-      hostname: "198.51.100.14",
-      port: 22,
-      username: "ops",
-      groupId: "grp-prod-eu",
-      tags: ["bastion", "edge"],
-      pinned: true,
-      protocol: "ssh",
-      authType: "key",
-      keyId: "key-demo-ed25519",
-      proxyType: "none",
-      agentForwarding: true,
-      keepaliveIntervalSecs: 30,
-      autoReconnect: true,
-      notes: "Primary EU edge jump host (Preview sample)",
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-    {
-      id: "host-app",
-      name: "prod-api-02",
-      hostname: "10.24.0.18",
-      port: 22,
-      username: "deploy",
-      groupId: "grp-prod-eu",
-      tags: ["api", "docker"],
-      pinned: true,
-      protocol: "ssh",
-      authType: "key",
-      keyId: "key-demo-ed25519",
-      jumpHostId: "host-bastion",
-      proxyType: "none",
-      agentForwarding: false,
-      keepaliveIntervalSecs: 30,
-      autoReconnect: true,
-      notes: "Reached via eu-bastion-01",
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-    {
-      id: "host-mosh",
-      name: "mobile-devbox",
-      hostname: "dev.portus.local",
-      port: 22,
-      username: "dev",
-      groupId: "grp-staging",
-      tags: ["mosh", "dev"],
-      pinned: false,
-      protocol: "mosh",
-      authType: "agent",
-      proxyType: "none",
-      agentForwarding: true,
-      keepaliveIntervalSecs: 15,
-      autoReconnect: true,
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-  ],
-  keys: [
-    {
-      id: "key-demo-ed25519",
-      name: "Workstation Ed25519",
-      keyType: "ed25519",
-      publicKey:
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPortusPreviewDemoKeyMaterial000000000000 ops@portus",
-      privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\n(preview-key-redacted)\n-----END OPENSSH PRIVATE KEY-----",
-      fingerprint: "SHA256:p0rTu5Ed25519Pr3v13wF1ng3rPr1ntDemo",
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-  ],
-  snippets: [
-    {
-      id: "snip-docker",
-      name: "Docker Container Health",
-      groupName: "Operations",
-      command: "docker ps --filter 'name={{service}}' --format 'table {{.Names}}\\t{{.Status}}\\t{{.Ports}}'",
-      description: "Inspect running containers for a service",
-      variables: ["service"],
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-    {
-      id: "snip-journal",
-      name: "Tail Systemd Unit",
-      groupName: "Diagnostics",
-      command: "journalctl -u {{unit}} -n {{lines}} --no-pager",
-      description: "Inspect recent logs for a systemd service",
-      variables: ["unit", "lines"],
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-  ],
-  tunnels: [
-    {
-      id: "tun-pg",
-      name: "Prod Postgres Tunnel",
-      hostId: "host-app",
-      forwardType: "local",
-      bindAddress: "127.0.0.1",
-      bindPort: 15432,
-      targetHost: "127.0.0.1",
-      targetPort: 5432,
-      autoStart: false,
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    },
-  ],
-  tunnelStats: {},
-  history: [
-    {
-      id: "hist-1",
-      hostId: "host-bastion",
-      hostName: "eu-bastion-01",
-      hostname: "198.51.100.14",
-      port: 22,
-      username: "ops",
-      protocol: "ssh",
-      connectedAt: nowIso(),
-      durationSecs: 420,
-      status: "disconnected",
-    },
-  ],
-  settings: { ...DEFAULT_SETTINGS },
-  syncStatus: {
-    configured: false,
-    loggedIn: false,
-    serverCursor: 0,
-    syncing: false,
-    wsConnected: false,
-  },
-  devices: [
-    {
-      id: "dev-browser-preview",
-      name: "Browser Preview Session",
-      platform: "web",
-      osVersion: navigator.platform || "browser",
-      appVersion: "0.1.1",
-      lastSeenAt: nowIso(),
-      createdAt: nowIso(),
-      revoked: false,
-      isCurrent: true,
-    },
-  ],
-  remoteFiles: {
-    "/home/ops": {
-      ".bashrc": "# ~/.bashrc: executed by bash(1) for non-login shells.\nexport EDITOR=nvim\n",
-      "deploy.yml": "service: portus-api\nreplicas: 3\nregion: eu-central-1\n",
-    },
-  },
-};
-
-type ListenerCallback<T> = (payload: T) => void;
-const previewListeners = new Map<string, Set<ListenerCallback<unknown>>>();
-
-function emitPreviewEvent<T>(eventName: string, payload: T): void {
-  const callbacks = previewListeners.get(eventName);
-  if (!callbacks) return;
-  for (const cb of callbacks) {
-    try {
-      cb(payload);
-    } catch {
-      // ignore listener errors in preview
-    }
-  }
-}
-
-function makeId(prefix: string): string {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
-    return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
-  }
-  return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-// ============================================================================
 // Typed IPC Invoke & Event Wrapper Helpers
 // ============================================================================
 
 async function invokeCmd<T>(
   command: string,
   args: Record<string, unknown> | undefined,
-  fallback: () => T | Promise<T>
+  webHandler: () => T | Promise<T>
 ): Promise<T> {
   if (isTauriRuntime()) {
     return tauriInvoke<T>(command, args);
   }
-  return await fallback();
+  return await webHandler();
 }
 
 export async function listenEvent<T>(
@@ -345,16 +149,7 @@ export async function listenEvent<T>(
   if (isTauriRuntime()) {
     return tauriListen<T>(eventName, (event) => handler(event.payload));
   }
-  let set = previewListeners.get(eventName);
-  if (!set) {
-    set = new Set();
-    previewListeners.set(eventName, set);
-  }
-  const wrapped = handler as ListenerCallback<unknown>;
-  set.add(wrapped);
-  return () => {
-    set?.delete(wrapped);
-  };
+  return listenWebEvent<T>(eventName, handler);
 }
 
 // ============================================================================
@@ -362,66 +157,35 @@ export async function listenEvent<T>(
 // ============================================================================
 
 export function vaultStatus(): Promise<VaultStatus> {
-  return invokeCmd("vault_status", undefined, () => ({
-    ...previewState.vaultStatus,
-  }));
+  return invokeCmd("vault_status", undefined, () => webVaultStatus());
 }
 
 export function vaultSetup(masterPassword: string): Promise<VaultStatus> {
   return invokeCmd("vault_setup", { masterPassword }, () => {
-    if (masterPassword.length < 4) {
-      throw new Error("Master password must be at least 4 characters.");
-    }
-    previewState.vaultStatus = {
-      ...previewState.vaultStatus,
-      initialized: true,
-      unlocked: true,
-    };
-    return { ...previewState.vaultStatus };
+    throw new Error("Local vault setup is only available in native desktop/mobile builds.");
   });
 }
 
 export function vaultUnlock(masterPassword: string): Promise<VaultStatus> {
   return invokeCmd("vault_unlock", { masterPassword }, () => {
-    if (!masterPassword) {
-      throw new Error("Master password is required.");
-    }
-    previewState.vaultStatus = {
-      ...previewState.vaultStatus,
-      unlocked: true,
-    };
-    return { ...previewState.vaultStatus };
+    throw new Error("Use Sign In to unlock your Portus Web session.");
   });
 }
 
 export function vaultUnlockBiometric(): Promise<VaultStatus> {
   return invokeCmd("vault_unlock_biometric", undefined, () => {
-    previewState.vaultStatus = {
-      ...previewState.vaultStatus,
-      unlocked: true,
-    };
-    return { ...previewState.vaultStatus };
+    throw new Error("Biometric unlock is only available in native desktop/mobile builds.");
   });
 }
 
 export function vaultSetBiometric(enabled: boolean): Promise<VaultStatus> {
   return invokeCmd("vault_set_biometric", { enabled }, () => {
-    previewState.vaultStatus = {
-      ...previewState.vaultStatus,
-      biometricEnabled: enabled,
-    };
-    return { ...previewState.vaultStatus };
+    throw new Error("Biometric unlock is only available in native desktop/mobile builds.");
   });
 }
 
 export function vaultLock(): Promise<VaultStatus> {
-  return invokeCmd("vault_lock", undefined, () => {
-    previewState.vaultStatus = {
-      ...previewState.vaultStatus,
-      unlocked: false,
-    };
-    return { ...previewState.vaultStatus };
-  });
+  return invokeCmd("vault_lock", undefined, () => webVaultLock());
 }
 
 // ============================================================================
@@ -429,123 +193,41 @@ export function vaultLock(): Promise<VaultStatus> {
 // ============================================================================
 
 export function hostList(): Promise<Host[]> {
-  return invokeCmd("host_list", undefined, () => [...previewState.hosts]);
+  return invokeCmd("host_list", undefined, () => webHostList());
 }
 
 export function hostSave(host: Host): Promise<Host> {
-  return invokeCmd("host_save", { host }, () => {
-    const saved: Host = {
-      ...host,
-      id: host.id || makeId("host"),
-      createdAt: host.createdAt || nowIso(),
-      updatedAt: nowIso(),
-    };
-    const idx = previewState.hosts.findIndex((h) => h.id === saved.id);
-    if (idx >= 0) {
-      previewState.hosts[idx] = saved;
-    } else {
-      previewState.hosts.unshift(saved);
-    }
-    return saved;
-  });
+  return invokeCmd("host_save", { host }, () => webHostSave(host));
 }
 
 export function hostDelete(id: string): Promise<void> {
-  return invokeCmd("host_delete", { id }, () => {
-    previewState.hosts = previewState.hosts.filter((h) => h.id !== id);
-  });
+  return invokeCmd("host_delete", { id }, () => webHostDelete(id));
 }
 
 export function groupList(): Promise<HostGroup[]> {
-  return invokeCmd("group_list", undefined, () => [...previewState.groups]);
+  return invokeCmd("group_list", undefined, () => webGroupList());
 }
 
 export function groupSave(group: HostGroup): Promise<HostGroup> {
-  return invokeCmd("group_save", { group }, () => {
-    const saved: HostGroup = {
-      ...group,
-      id: group.id || makeId("grp"),
-      createdAt: group.createdAt || nowIso(),
-      updatedAt: nowIso(),
-    };
-    const idx = previewState.groups.findIndex((g) => g.id === saved.id);
-    if (idx >= 0) {
-      previewState.groups[idx] = saved;
-    } else {
-      previewState.groups.push(saved);
-    }
-    return saved;
-  });
+  return invokeCmd("group_save", { group }, () => webGroupSave(group));
 }
 
 export function groupDelete(id: string): Promise<void> {
-  return invokeCmd("group_delete", { id }, () => {
-    previewState.groups = previewState.groups.filter((g) => g.id !== id);
-    previewState.hosts = previewState.hosts.map((h) =>
-      h.groupId === id ? { ...h, groupId: null } : h
-    );
-  });
+  return invokeCmd("group_delete", { id }, () => webGroupDelete(id));
 }
 
 export function historyList(limit = 50): Promise<ConnectionHistory[]> {
-  return invokeCmd("history_list", { limit }, () =>
-    previewState.history.slice(0, limit)
-  );
+  return invokeCmd("history_list", { limit }, () => webHistoryList(limit));
 }
 
 export function sshConfigImport(content: string): Promise<SshConfigImportResult> {
-  return invokeCmd("ssh_config_import", { content }, () => {
-    const blocks = content.split(/\n(?=Host\s+)/i);
-    const imported: Host[] = [];
-    for (const block of blocks) {
-      const aliasMatch = block.match(/^Host\s+([^\s#*?]+)/im);
-      if (!aliasMatch) continue;
-      const hostNameMatch = block.match(/^\s*HostName\s+(\S+)/im);
-      const userMatch = block.match(/^\s*User\s+(\S+)/im);
-      const portMatch = block.match(/^\s*Port\s+(\d+)/im);
-      const newHost: Host = {
-        id: makeId("host"),
-        name: aliasMatch[1],
-        hostname: hostNameMatch?.[1] ?? aliasMatch[1],
-        port: portMatch ? Number(portMatch[1]) : 22,
-        username: userMatch?.[1] ?? "root",
-        groupId: null,
-        tags: ["imported"],
-        pinned: false,
-        protocol: "ssh",
-        authType: "agent",
-        proxyType: "none",
-        agentForwarding: /ForwardAgent\s+yes/i.test(block),
-        keepaliveIntervalSecs: 30,
-        autoReconnect: true,
-        createdAt: nowIso(),
-        updatedAt: nowIso(),
-      };
-      previewState.hosts.push(newHost);
-      imported.push(newHost);
-    }
-    return {
-      importedCount: imported.length,
-      hosts: imported,
-      warnings:
-        imported.length === 0
-          ? ["No concrete Host entries found in SSH config."]
-          : [],
-    };
-  });
+  return invokeCmd("ssh_config_import", { content }, () =>
+    webSshConfigImport(content)
+  );
 }
 
 export function sshConfigExport(): Promise<string> {
-  return invokeCmd("ssh_config_export", undefined, () =>
-    previewState.hosts
-      .map(
-        (h) =>
-          `Host ${h.name}\n  HostName ${h.hostname}\n  User ${h.username}\n  Port ${h.port}${
-            h.agentForwarding ? "\n  ForwardAgent yes" : ""
-          }`
-      )
-      .join("\n\n")
-  );
+  return invokeCmd("ssh_config_export", undefined, () => webSshConfigExport());
 }
 
 // ============================================================================
@@ -553,34 +235,15 @@ export function sshConfigExport(): Promise<string> {
 // ============================================================================
 
 export function keyList(): Promise<SshKey[]> {
-  return invokeCmd("key_list", undefined, () => [...previewState.keys]);
+  return invokeCmd("key_list", undefined, () => webKeyList());
 }
 
 export function keySave(key: SshKey): Promise<SshKey> {
-  return invokeCmd("key_save", { key }, () => {
-    const saved: SshKey = {
-      ...key,
-      id: key.id || makeId("key"),
-      fingerprint:
-        key.fingerprint ||
-        `SHA256:${Math.random().toString(36).slice(2, 18)}`,
-      createdAt: key.createdAt || nowIso(),
-      updatedAt: nowIso(),
-    };
-    const idx = previewState.keys.findIndex((k) => k.id === saved.id);
-    if (idx >= 0) {
-      previewState.keys[idx] = saved;
-    } else {
-      previewState.keys.unshift(saved);
-    }
-    return saved;
-  });
+  return invokeCmd("key_save", { key }, () => webKeySave(key));
 }
 
 export function keyDelete(id: string): Promise<void> {
-  return invokeCmd("key_delete", { id }, () => {
-    previewState.keys = previewState.keys.filter((k) => k.id !== id);
-  });
+  return invokeCmd("key_delete", { id }, () => webKeyDelete(id));
 }
 
 export function keyGenerateEd25519(
@@ -588,28 +251,8 @@ export function keyGenerateEd25519(
   passphrase: string | null,
   comment: string | null
 ): Promise<SshKey> {
-  return invokeCmd(
-    "key_generate_ed25519",
-    { name, passphrase, comment },
-    () => {
-      const suffix = comment || "portus";
-      const created: SshKey = {
-        id: makeId("key"),
-        name,
-        keyType: "ed25519",
-        publicKey: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI${Math.random()
-          .toString(36)
-          .slice(2, 18)
-          .padEnd(20, "A")} ${suffix}`,
-        privateKey: `-----BEGIN OPENSSH PRIVATE KEY-----\n(preview generated ed25519 key for ${name})\n-----END OPENSSH PRIVATE KEY-----`,
-        passphrase,
-        fingerprint: `SHA256:${Math.random().toString(36).slice(2, 18)}`,
-        createdAt: nowIso(),
-        updatedAt: nowIso(),
-      };
-      previewState.keys.unshift(created);
-      return created;
-    }
+  return invokeCmd("key_generate_ed25519", { name, passphrase, comment }, () =>
+    webKeyGenerateEd25519(name, passphrase, comment)
   );
 }
 
@@ -617,16 +260,9 @@ export function keyDeployPublicKey(
   hostId: string,
   keyId: string
 ): Promise<KeyDeployResult> {
-  return invokeCmd("key_deploy_public_key", { hostId, keyId }, () => {
-    const host = previewState.hosts.find((h) => h.id === hostId);
-    const key = previewState.keys.find((k) => k.id === keyId);
-    return {
-      success: true,
-      message: `Preview: deployed "${key?.name ?? keyId}" to ${
-        host ? `${host.username}@${host.hostname}` : hostId
-      } (~/.ssh/authorized_keys).`,
-    };
-  });
+  return invokeCmd("key_deploy_public_key", { hostId, keyId }, () =>
+    webKeyDeployPublicKey(hostId, keyId)
+  );
 }
 
 // ============================================================================
@@ -634,31 +270,15 @@ export function keyDeployPublicKey(
 // ============================================================================
 
 export function snippetList(): Promise<Snippet[]> {
-  return invokeCmd("snippet_list", undefined, () => [...previewState.snippets]);
+  return invokeCmd("snippet_list", undefined, () => webSnippetList());
 }
 
 export function snippetSave(snippet: Snippet): Promise<Snippet> {
-  return invokeCmd("snippet_save", { snippet }, () => {
-    const saved: Snippet = {
-      ...snippet,
-      id: snippet.id || makeId("snip"),
-      createdAt: snippet.createdAt || nowIso(),
-      updatedAt: nowIso(),
-    };
-    const idx = previewState.snippets.findIndex((s) => s.id === saved.id);
-    if (idx >= 0) {
-      previewState.snippets[idx] = saved;
-    } else {
-      previewState.snippets.unshift(saved);
-    }
-    return saved;
-  });
+  return invokeCmd("snippet_save", { snippet }, () => webSnippetSave(snippet));
 }
 
 export function snippetDelete(id: string): Promise<void> {
-  return invokeCmd("snippet_delete", { id }, () => {
-    previewState.snippets = previewState.snippets.filter((s) => s.id !== id);
-  });
+  return invokeCmd("snippet_delete", { id }, () => webSnippetDelete(id));
 }
 
 export function snippetExecOnHosts(
@@ -669,26 +289,7 @@ export function snippetExecOnHosts(
   return invokeCmd(
     "snippet_exec_on_hosts",
     { snippetId, hostIds, variables },
-    () => {
-      const snip = previewState.snippets.find((s) => s.id === snippetId);
-      let rendered = snip?.command ?? "";
-      for (const [k, v] of Object.entries(variables)) {
-        rendered = rendered.split(`{{${k}}}`).join(v);
-      }
-      return hostIds.map((hid) => {
-        const host = previewState.hosts.find((h) => h.id === hid);
-        return {
-          hostId: hid,
-          hostName: host?.name ?? hid,
-          exitCode: 0,
-          stdout: `[preview ${host?.username ?? "ops"}@${
-            host?.hostname ?? hid
-          }] $ ${rendered}\nOK (simulated browser preview execution)\n`,
-          stderr: "",
-          error: null,
-        };
-      });
-    }
+    () => webSnippetExecOnHosts(snippetId, hostIds, variables)
   );
 }
 
@@ -696,59 +297,14 @@ export function snippetExecOnHosts(
 // Terminal Commands (SSH, Local PTY, Mosh)
 // ============================================================================
 
-function spawnPreviewTerminalEvents(
-  sessionId: string,
-  banner: string
-): void {
-  setTimeout(() => {
-    emitPreviewEvent<TerminalStatusEvent>("terminal:status", {
-      sessionId,
-      status: "connected",
-      message: "Browser preview shell connected",
-    });
-    emitPreviewEvent<TerminalDataEvent>("terminal:data", {
-      sessionId,
-      dataBase64: utf8ToBase64(banner),
-    });
-  }, 60);
-}
-
 export function sshConnect(
   hostId: string,
   cols: number,
   rows: number
 ): Promise<TerminalSessionInfo> {
-  return invokeCmd("ssh_connect", { hostId, cols, rows }, () => {
-    const host = previewState.hosts.find((h) => h.id === hostId);
-    const sessionId = makeId("sess");
-    const hostName = host?.name ?? hostId;
-    if (host) {
-      previewState.history.unshift({
-        id: makeId("hist"),
-        hostId: host.id,
-        hostName: host.name,
-        hostname: host.hostname,
-        port: host.port,
-        username: host.username,
-        protocol: "ssh",
-        connectedAt: nowIso(),
-        status: "connected",
-      });
-    }
-    spawnPreviewTerminalEvents(
-      sessionId,
-      `\r\n\x1b[1;36mPortus SSH Preview\x1b[0m -> ${
-        host ? `${host.username}@${host.hostname}:${host.port}` : hostId
-      } (${cols}x${rows})\r\n\x1b[90mRunning in browser preview mode. Launch via Tauri for live SSH.\x1b[0m\r\n\r\n\x1b[32m${
-        host?.username ?? "ops"
-      }@${hostName}\x1b[0m:\x1b[34m~\x1b[0m$ `
-    );
-    return {
-      sessionId,
-      protocol: "ssh",
-      hostName,
-    };
-  });
+  return invokeCmd("ssh_connect", { hostId, cols, rows }, () =>
+    webSshConnect(hostId, cols, rows)
+  );
 }
 
 export function localPtyOpen(
@@ -756,20 +312,9 @@ export function localPtyOpen(
   cols: number,
   rows: number
 ): Promise<TerminalSessionInfo> {
-  return invokeCmd("local_pty_open", { shell, cols, rows }, () => {
-    const sessionId = makeId("local");
-    spawnPreviewTerminalEvents(
-      sessionId,
-      `\r\n\x1b[1;32mPortus Local Terminal Preview\x1b[0m (${
-        shell || "default shell"
-      }, ${cols}x${rows})\r\n\x1b[90mBrowser preview echo shell ready.\x1b[0m\r\n\r\n\x1b[36mlocal\x1b[0m:\x1b[34m~\x1b[0m$ `
-    );
-    return {
-      sessionId,
-      protocol: "local",
-      hostName: "Local Shell",
-    };
-  });
+  return invokeCmd("local_pty_open", { shell, cols, rows }, () =>
+    webLocalPtyOpen()
+  );
 }
 
 export function moshConnect(
@@ -777,52 +322,24 @@ export function moshConnect(
   cols: number,
   rows: number
 ): Promise<TerminalSessionInfo> {
-  return invokeCmd("mosh_connect", { hostId, cols, rows }, () => {
-    const host = previewState.hosts.find((h) => h.id === hostId);
-    const sessionId = makeId("mosh");
-    const hostName = host?.name ?? hostId;
-    spawnPreviewTerminalEvents(
-      sessionId,
-      `\r\n\x1b[1;35mPortus Mosh Roaming Preview\x1b[0m -> ${
-        host ? `${host.username}@${host.hostname}` : hostId
-      } (${cols}x${rows})\r\n\x1b[90mUDP port 60001 | Roaming session descriptor active.\x1b[0m\r\n\r\n\x1b[35m[mosh]\x1b[0m ${
-        host?.username ?? "ops"
-      }@${hostName}:~$ `
-    );
-    return {
-      sessionId,
-      protocol: "mosh",
-      hostName,
-      moshPort: 60001,
-      moshKey: "PreviewMoshKey22Bytes==",
-    };
-  });
+  return invokeCmd("mosh_connect", { hostId, cols, rows }, () =>
+    webMoshConnect()
+  );
 }
 
 export function terminalWrite(sessionId: string, data: string): Promise<void> {
-  return invokeCmd("terminal_write", { sessionId, data }, () => {
-    // Simple interactive echo for browser preview
-    const out = data === "\r" ? "\r\n$ " : data === "\x7f" ? "\b \b" : data;
-    emitPreviewEvent<TerminalDataEvent>("terminal:data", {
-      sessionId,
-      dataBase64: utf8ToBase64(out),
-    });
-  });
+  return invokeCmd("terminal_write", { sessionId, data }, () =>
+    webTerminalWrite(sessionId, data)
+  );
 }
 
 export function terminalBroadcastWrite(
   sessionIds: string[],
   data: string
 ): Promise<void> {
-  return invokeCmd("terminal_broadcast_write", { sessionIds, data }, () => {
-    const out = data === "\r" ? "\r\n$ " : data === "\x7f" ? "\b \b" : data;
-    for (const sessionId of sessionIds) {
-      emitPreviewEvent<TerminalDataEvent>("terminal:data", {
-        sessionId,
-        dataBase64: utf8ToBase64(out),
-      });
-    }
-  });
+  return invokeCmd("terminal_broadcast_write", { sessionIds, data }, () =>
+    webTerminalBroadcastWrite(sessionIds, data)
+  );
 }
 
 export function terminalResize(
@@ -830,17 +347,15 @@ export function terminalResize(
   cols: number,
   rows: number
 ): Promise<void> {
-  return invokeCmd("terminal_resize", { sessionId, cols, rows }, () => {});
+  return invokeCmd("terminal_resize", { sessionId, cols, rows }, () =>
+    webTerminalResize(sessionId, cols, rows)
+  );
 }
 
 export function terminalClose(sessionId: string): Promise<void> {
-  return invokeCmd("terminal_close", { sessionId }, () => {
-    emitPreviewEvent<TerminalStatusEvent>("terminal:status", {
-      sessionId,
-      status: "disconnected",
-      message: "Closed",
-    });
-  });
+  return invokeCmd("terminal_close", { sessionId }, () =>
+    webTerminalClose(sessionId)
+  );
 }
 
 // ============================================================================
@@ -848,108 +363,37 @@ export function terminalClose(sessionId: string): Promise<void> {
 // ============================================================================
 
 export function sftpOpen(hostId: string): Promise<SftpOpenResult> {
-  return invokeCmd("sftp_open", { hostId }, () => ({
-    sftpId: makeId("sftp"),
-    homeDir: "/home/ops",
-  }));
+  return invokeCmd("sftp_open", { hostId }, () => webSftpOpen(hostId));
 }
 
 export function sftpClose(sftpId: string): Promise<void> {
-  return invokeCmd("sftp_close", { sftpId }, () => {});
+  return invokeCmd("sftp_close", { sftpId }, () => webSftpClose(sftpId));
 }
 
 export function sftpListDir(
   sftpId: string,
   path: string
 ): Promise<SftpListResult> {
-  return invokeCmd("sftp_list_dir", { sftpId, path }, () => {
-    const target = path || "/home/ops";
-    const files = previewState.remoteFiles[target] ?? {};
-    const dynamicEntries = Object.entries(files).map(([name, content]) => ({
-      name,
-      path: `${target.replace(/\/$/, "")}/${name}`,
-      isDir: false,
-      isSymlink: false,
-      size: content.length,
-      permissions: "-rw-r--r--",
-      mode: 0o644,
-      modifiedAt: nowIso(),
-    }));
-    return {
-      path: target,
-      entries: [
-        {
-          name: "releases",
-          path: `${target.replace(/\/$/, "")}/releases`,
-          isDir: true,
-          isSymlink: false,
-          size: 4096,
-          permissions: "drwxr-xr-x",
-          mode: 0o755,
-          modifiedAt: nowIso(),
-        },
-        ...dynamicEntries,
-      ],
-    };
-  });
+  return invokeCmd("sftp_list_dir", { sftpId, path }, () =>
+    webSftpListDir(sftpId, path)
+  );
 }
 
 export function sftpListLocalDir(
   path?: string | null
 ): Promise<SftpListResult> {
-  return invokeCmd("sftp_list_local_dir", { path: path ?? null }, () => {
-    const resolved = path || "/Users/operator";
-    return {
-      path: resolved,
-      entries: [
-        {
-          name: "Documents",
-          path: `${resolved.replace(/\/$/, "")}/Documents`,
-          isDir: true,
-          isSymlink: false,
-          size: 4096,
-          permissions: "drwxr-xr-x",
-          mode: 0o755,
-          modifiedAt: nowIso(),
-        },
-        {
-          name: "portus-backup.tar.gz",
-          path: `${resolved.replace(/\/$/, "")}/portus-backup.tar.gz`,
-          isDir: false,
-          isSymlink: false,
-          size: 2_481_920,
-          permissions: "-rw-r--r--",
-          mode: 0o644,
-          modifiedAt: nowIso(),
-        },
-        {
-          name: "nginx.conf",
-          path: `${resolved.replace(/\/$/, "")}/nginx.conf`,
-          isDir: false,
-          isSymlink: false,
-          size: 1420,
-          permissions: "-rw-r--r--",
-          mode: 0o644,
-          modifiedAt: nowIso(),
-        },
-      ],
-    };
-  });
+  return invokeCmd("sftp_list_local_dir", { path: path ?? null }, () =>
+    webSftpListLocalDir()
+  );
 }
 
 export function sftpReadText(
   sftpId: string,
   remotePath: string
 ): Promise<string> {
-  return invokeCmd("sftp_read_text", { sftpId, remotePath }, () => {
-    const slash = remotePath.lastIndexOf("/");
-    const dir = remotePath.slice(0, slash) || "/";
-    const name = remotePath.slice(slash + 1);
-    return (
-      previewState.remoteFiles[dir]?.[name] ??
-      `# Preview content of ${remotePath}\n`
-    );
-  });
+  return invokeCmd("sftp_read_text", { sftpId, remotePath }, () =>
+    webSftpReadText(sftpId, remotePath)
+  );
 }
 
 export function sftpWriteText(
@@ -957,24 +401,15 @@ export function sftpWriteText(
   remotePath: string,
   content: string
 ): Promise<void> {
-  return invokeCmd(
-    "sftp_write_text",
-    { sftpId, remotePath, content },
-    () => {
-      const slash = remotePath.lastIndexOf("/");
-      const dir = remotePath.slice(0, slash) || "/";
-      const name = remotePath.slice(slash + 1);
-      previewState.remoteFiles[dir] = previewState.remoteFiles[dir] ?? {};
-      previewState.remoteFiles[dir][name] = content;
-    }
+  return invokeCmd("sftp_write_text", { sftpId, remotePath, content }, () =>
+    webSftpWriteText(sftpId, remotePath, content)
   );
 }
 
 export function sftpMkdir(sftpId: string, remotePath: string): Promise<void> {
-  return invokeCmd("sftp_mkdir", { sftpId, remotePath }, () => {
-    previewState.remoteFiles[remotePath] =
-      previewState.remoteFiles[remotePath] ?? {};
-  });
+  return invokeCmd("sftp_mkdir", { sftpId, remotePath }, () =>
+    webSftpMkdir(sftpId, remotePath)
+  );
 }
 
 export function sftpRename(
@@ -982,7 +417,9 @@ export function sftpRename(
   oldPath: string,
   newPath: string
 ): Promise<void> {
-  return invokeCmd("sftp_rename", { sftpId, oldPath, newPath }, () => {});
+  return invokeCmd("sftp_rename", { sftpId, oldPath, newPath }, () =>
+    webSftpRename(sftpId, oldPath, newPath)
+  );
 }
 
 export function sftpDelete(
@@ -990,14 +427,9 @@ export function sftpDelete(
   remotePath: string,
   isDir: boolean
 ): Promise<void> {
-  return invokeCmd("sftp_delete", { sftpId, remotePath, isDir }, () => {
-    const slash = remotePath.lastIndexOf("/");
-    const dir = remotePath.slice(0, slash) || "/";
-    const name = remotePath.slice(slash + 1);
-    if (previewState.remoteFiles[dir]) {
-      delete previewState.remoteFiles[dir][name];
-    }
-  });
+  return invokeCmd("sftp_delete", { sftpId, remotePath, isDir }, () =>
+    webSftpDelete(sftpId, remotePath, isDir)
+  );
 }
 
 export function sftpChmod(
@@ -1005,7 +437,9 @@ export function sftpChmod(
   remotePath: string,
   mode: number
 ): Promise<void> {
-  return invokeCmd("sftp_chmod", { sftpId, remotePath, mode }, () => {});
+  return invokeCmd("sftp_chmod", { sftpId, remotePath, mode }, () =>
+    webSftpChmod(sftpId, remotePath, mode)
+  );
 }
 
 export function sftpUpload(
@@ -1019,29 +453,7 @@ export function sftpUpload(
     "sftp_upload",
     { sftpId, transferId, localPath, remotePath, resume },
     () => {
-      const total = 102400;
-      setTimeout(() => {
-        emitPreviewEvent<SftpProgressEvent>("sftp:progress", {
-          transferId,
-          direction: "upload",
-          localPath,
-          remotePath,
-          bytesTransferred: total / 2,
-          totalBytes: total,
-          status: "running",
-        });
-      }, 150);
-      setTimeout(() => {
-        emitPreviewEvent<SftpProgressEvent>("sftp:progress", {
-          transferId,
-          direction: "upload",
-          localPath,
-          remotePath,
-          bytesTransferred: total,
-          totalBytes: total,
-          status: "completed",
-        });
-      }, 400);
+      throw new Error("Use sftpWebUploadFiles in browser web mode.");
     }
   );
 }
@@ -1057,20 +469,40 @@ export function sftpDownload(
     "sftp_download",
     { sftpId, transferId, remotePath, localPath, resume },
     () => {
-      const total = 81920;
-      setTimeout(() => {
-        emitPreviewEvent<SftpProgressEvent>("sftp:progress", {
-          transferId,
-          direction: "download",
-          localPath,
-          remotePath,
-          bytesTransferred: total,
-          totalBytes: total,
-          status: "completed",
-        });
-      }, 300);
+      throw new Error("Use sftpWebDownloadUrl in browser web mode.");
     }
   );
+}
+
+export function sftpWebUploadFiles(
+  sftpId: string,
+  remoteDir: string,
+  files: FileList | File[]
+): Promise<number> {
+  if (isTauriRuntime()) {
+    throw new Error("sftpWebUploadFiles is only used in Web browser mode.");
+  }
+  return webSftpUploadFiles(sftpId, remoteDir, files);
+}
+
+export function sftpWebUploadFile(
+  sftpId: string,
+  transferId: string,
+  remoteDir: string,
+  file: File
+): Promise<number> {
+  if (isTauriRuntime()) {
+    throw new Error("sftpWebUploadFile is only used in Web browser mode.");
+  }
+  return webSftpUploadFile(sftpId, transferId, remoteDir, file);
+}
+
+export function sftpWebDownloadUrl(sftpId: string, remotePath: string): string {
+  return webSftpDownloadUrl(sftpId, remotePath);
+}
+
+export function sftpWebEnsureAuth(): Promise<string> {
+  return ensureFreshAccessToken();
 }
 
 // ============================================================================
@@ -1078,77 +510,29 @@ export function sftpDownload(
 // ============================================================================
 
 export function tunnelRuleList(): Promise<PortForwardRule[]> {
-  return invokeCmd("tunnel_rule_list", undefined, () => [
-    ...previewState.tunnels,
-  ]);
+  return invokeCmd("tunnel_rule_list", undefined, () => webTunnelRuleList());
 }
 
 export function tunnelRuleSave(
   rule: PortForwardRule
 ): Promise<PortForwardRule> {
-  return invokeCmd("tunnel_rule_save", { rule }, () => {
-    const saved: PortForwardRule = {
-      ...rule,
-      id: rule.id || makeId("tun"),
-      createdAt: rule.createdAt || nowIso(),
-      updatedAt: nowIso(),
-    };
-    const idx = previewState.tunnels.findIndex((t) => t.id === saved.id);
-    if (idx >= 0) {
-      previewState.tunnels[idx] = saved;
-    } else {
-      previewState.tunnels.unshift(saved);
-    }
-    return saved;
-  });
+  return invokeCmd("tunnel_rule_save", { rule }, () => webTunnelRuleSave(rule));
 }
 
 export function tunnelRuleDelete(id: string): Promise<void> {
-  return invokeCmd("tunnel_rule_delete", { id }, () => {
-    previewState.tunnels = previewState.tunnels.filter((t) => t.id !== id);
-    delete previewState.tunnelStats[id];
-  });
+  return invokeCmd("tunnel_rule_delete", { id }, () => webTunnelRuleDelete(id));
 }
 
 export function tunnelStart(ruleId: string): Promise<TunnelStats> {
-  return invokeCmd("tunnel_start", { ruleId }, () => {
-    const stat: TunnelStats = {
-      ruleId,
-      active: true,
-      activeConnections: 1,
-      bytesTx: 1420,
-      bytesRx: 8960,
-      startedAt: nowIso(),
-      error: null,
-    };
-    previewState.tunnelStats[ruleId] = stat;
-    emitPreviewEvent<TunnelStatsEvent>("tunnel:stats", stat);
-    return stat;
-  });
+  return invokeCmd("tunnel_start", { ruleId }, () => webTunnelStart(ruleId));
 }
 
 export function tunnelStop(ruleId: string): Promise<TunnelStats> {
-  return invokeCmd("tunnel_stop", { ruleId }, () => {
-    const prev = previewState.tunnelStats[ruleId];
-    const stat: TunnelStats = {
-      ruleId,
-      active: false,
-      activeConnections: 0,
-      bytesTx: prev?.bytesTx ?? 0,
-      bytesRx: prev?.bytesRx ?? 0,
-      startedAt: null,
-      error: null,
-    };
-    previewState.tunnelStats[ruleId] = stat;
-    emitPreviewEvent<TunnelStatsEvent>("tunnel:stats", stat);
-    return stat;
-  });
+  return invokeCmd("tunnel_stop", { ruleId }, () => webTunnelStop(ruleId));
 }
 
 export function tunnelStatusList(): Promise<TunnelStats[]> {
-  return invokeCmd("tunnel_status_list", undefined, () =>
-    Object.values(previewState.tunnelStats)
-  );
+  return invokeCmd("tunnel_status_list", undefined, () => webTunnelStatusList());
 }
 
 // ============================================================================
@@ -1156,19 +540,9 @@ export function tunnelStatusList(): Promise<TunnelStats[]> {
 // ============================================================================
 
 export function syncCheckHealth(serverUrl: string): Promise<ServerHealth> {
-  return invokeCmd("sync_check_health", { serverUrl }, () => {
-    const trimmed = serverUrl.trim().replace(/\/+$/, "");
-    if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
-      throw new Error(
-        "Sync server URL must start with http:// or https:// (for example: http://192.168.1.10:8080 or https://sync.example.com)"
-      );
-    }
-    return {
-      status: "ok",
-      db: "sqlite",
-      serverUrl: trimmed,
-    };
-  });
+  return invokeCmd("sync_check_health", { serverUrl }, () =>
+    webSyncCheckHealth(serverUrl)
+  );
 }
 
 export function syncRegister(
@@ -1181,20 +555,9 @@ export function syncRegister(
     "sync_register",
     { serverUrl, email, masterPassword, deviceName },
     () => {
-      previewState.syncStatus = {
-        configured: true,
-        loggedIn: true,
-        serverUrl,
-        email,
-        deviceId: "dev-browser-preview",
-        deviceName,
-        lastSyncedAt: nowIso(),
-        serverCursor: 1,
-        syncing: false,
-        wsConnected: true,
-        lastError: null,
-      };
-      return { ...previewState.syncStatus };
+      throw new Error(
+        "Public registration is disabled. Accounts are created by your administrator."
+      );
     }
   );
 }
@@ -1208,77 +571,208 @@ export function syncLogin(
   return invokeCmd(
     "sync_login",
     { serverUrl, email, masterPassword, deviceName },
-    () => {
-      previewState.vaultStatus.initialized = true;
-      previewState.vaultStatus.unlocked = true;
-      previewState.syncStatus = {
-        configured: true,
-        loggedIn: true,
-        serverUrl,
-        email,
-        deviceId: "dev-browser-preview",
-        deviceName,
-        lastSyncedAt: nowIso(),
-        serverCursor: 12,
-        syncing: false,
-        wsConnected: true,
-        lastError: null,
-      };
-      return { ...previewState.syncStatus };
-    }
+    () => webSyncLogin(email, masterPassword, deviceName)
   );
 }
 
 export function syncLogout(): Promise<SyncStatus> {
-  return invokeCmd("sync_logout", undefined, () => {
-    previewState.syncStatus = {
-      configured: false,
-      loggedIn: false,
-      serverCursor: 0,
-      syncing: false,
-      wsConnected: false,
-    };
-    return { ...previewState.syncStatus };
-  });
+  return invokeCmd("sync_logout", undefined, () => webSyncLogout());
 }
 
 export function syncNow(): Promise<SyncResult> {
-  return invokeCmd("sync_now", undefined, () => {
-    const res: SyncResult = {
-      pushed: 0,
-      pulled: 0,
-      conflictsResolved: 0,
-      serverCursor: previewState.syncStatus.serverCursor + 1,
-      syncedAt: nowIso(),
-    };
-    previewState.syncStatus = {
-      ...previewState.syncStatus,
-      lastSyncedAt: res.syncedAt,
-      serverCursor: res.serverCursor,
-    };
-    emitPreviewEvent<SyncUpdatedEvent>("sync:updated", res);
-    return res;
-  });
+  return invokeCmd("sync_now", undefined, () => webSyncNow());
 }
 
 export function syncStatus(): Promise<SyncStatus> {
-  return invokeCmd("sync_status", undefined, () => ({
-    ...previewState.syncStatus,
-  }));
+  return invokeCmd("sync_status", undefined, () => webSyncStatus());
 }
 
 export function syncListDevices(): Promise<SyncDevice[]> {
-  return invokeCmd("sync_list_devices", undefined, () => [
-    ...previewState.devices,
-  ]);
+  return invokeCmd("sync_list_devices", undefined, () => webSyncListDevices());
 }
 
 export function syncRevokeDevice(deviceId: string): Promise<void> {
-  return invokeCmd("sync_revoke_device", { deviceId }, () => {
-    previewState.devices = previewState.devices.map((d) =>
-      d.id === deviceId ? { ...d, revoked: true } : d
-    );
+  return invokeCmd("sync_revoke_device", { deviceId }, () =>
+    webSyncRevokeDevice(deviceId)
+  );
+}
+
+// ============================================================================
+// Sync API Bridge, Auth Password Rotation & Admin Commands (Web + Tauri)
+// ============================================================================
+
+export async function syncApiRequest<T = unknown>(
+  method: string,
+  path: string,
+  body?: unknown
+): Promise<T> {
+  if (isTauriRuntime()) {
+    return tauriInvoke<T>("sync_api_request", {
+      method,
+      path,
+      body: body ?? null,
+    });
+  }
+  return webApiRequest<T>(method, path, body);
+}
+
+interface AdminUserWire {
+  id: string;
+  email: string;
+  display_name: string;
+  role: string;
+  disabled: boolean;
+  must_change_password: boolean;
+  device_count: number;
+  sync_cursor: number;
+  created_at: string;
+}
+
+interface ServerDeviceWire {
+  id: string;
+  name: string;
+  platform: string;
+  os_version: string;
+  app_version: string;
+  last_seen_at: string;
+  created_at: string;
+  revoked: boolean;
+  is_current: boolean;
+}
+
+function mapAdminUser(raw: AdminUserWire): AdminUserSummary {
+  return {
+    id: raw.id,
+    email: raw.email,
+    displayName: raw.display_name ?? "",
+    role: raw.role || "user",
+    disabled: Boolean(raw.disabled),
+    mustChangePassword: Boolean(raw.must_change_password),
+    deviceCount: raw.device_count ?? 0,
+    syncCursor: raw.sync_cursor ?? 0,
+    createdAt: raw.created_at,
+  };
+}
+
+export async function authChangePassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    return webAuthChangePassword(currentPassword, newPassword);
+  }
+  await tauriInvoke<SyncStatus>("sync_change_password", {
+    currentPassword,
+    newPassword,
   });
+}
+
+export async function adminListUsers(): Promise<AdminUserSummary[]> {
+  const resp = await syncApiRequest<{ users: AdminUserWire[] }>(
+    "GET",
+    "/api/v1/admin/users"
+  );
+  return (resp?.users ?? []).map(mapAdminUser);
+}
+
+export async function adminCreateUser(
+  input: AdminCreateUserInput
+): Promise<AdminUserSummary> {
+  const creds = await deriveNewUserKdfCredentials(input.password);
+  const created = await syncApiRequest<AdminUserWire>(
+    "POST",
+    "/api/v1/admin/users",
+    {
+      email: input.email.trim().toLowerCase(),
+      display_name: (input.displayName ?? "").trim(),
+      role: input.role,
+      auth_verifier: creds.auth_verifier,
+      kdf_salt: creds.kdf_salt,
+      kdf_params: creds.kdf_params,
+      must_change_password: input.mustChangePassword ?? true,
+    }
+  );
+  return mapAdminUser(created);
+}
+
+export async function adminUpdateUser(
+  userId: string,
+  input: AdminUpdateUserInput
+): Promise<AdminUserSummary> {
+  const body: Record<string, unknown> = {};
+  if (input.displayName !== undefined) {
+    body.display_name = input.displayName.trim();
+  }
+  if (input.role !== undefined) {
+    body.role = input.role;
+  }
+  if (input.disabled !== undefined) {
+    body.disabled = input.disabled;
+  }
+  const updated = await syncApiRequest<AdminUserWire>(
+    "PATCH",
+    `/api/v1/admin/users/${encodeURIComponent(userId)}`,
+    body
+  );
+  return mapAdminUser(updated);
+}
+
+export async function adminResetUserPassword(
+  userId: string,
+  input: AdminResetPasswordInput
+): Promise<AdminUserSummary> {
+  const creds = await deriveNewUserKdfCredentials(input.password);
+  const updated = await syncApiRequest<AdminUserWire>(
+    "POST",
+    `/api/v1/admin/users/${encodeURIComponent(userId)}/reset-password`,
+    {
+      auth_verifier: creds.auth_verifier,
+      kdf_salt: creds.kdf_salt,
+      kdf_params: creds.kdf_params,
+      clear_vault: input.clearVault,
+      must_change_password: input.mustChangePassword ?? true,
+    }
+  );
+  return mapAdminUser(updated);
+}
+
+export async function adminDeleteUser(userId: string): Promise<void> {
+  await syncApiRequest(
+    "DELETE",
+    `/api/v1/admin/users/${encodeURIComponent(userId)}`
+  );
+}
+
+export async function adminListUserDevices(
+  userId: string
+): Promise<SyncDevice[]> {
+  const resp = await syncApiRequest<{ devices: ServerDeviceWire[] }>(
+    "GET",
+    `/api/v1/admin/users/${encodeURIComponent(userId)}/devices`
+  );
+  return (resp?.devices ?? []).map((d) => ({
+    id: d.id,
+    name: d.name,
+    platform: d.platform,
+    osVersion: d.os_version,
+    appVersion: d.app_version,
+    lastSeenAt: d.last_seen_at,
+    createdAt: d.created_at,
+    revoked: d.revoked,
+    isCurrent: d.is_current,
+  }));
+}
+
+export async function adminRevokeUserDevice(
+  userId: string,
+  deviceId: string
+): Promise<void> {
+  await syncApiRequest(
+    "DELETE",
+    `/api/v1/admin/users/${encodeURIComponent(userId)}/devices/${encodeURIComponent(
+      deviceId
+    )}`
+  );
 }
 
 // ============================================================================
@@ -1286,26 +780,21 @@ export function syncRevokeDevice(deviceId: string): Promise<void> {
 // ============================================================================
 
 export function settingsGet(): Promise<AppSettings> {
-  return invokeCmd("settings_get", undefined, () => ({
-    ...previewState.settings,
-  }));
+  return invokeCmd("settings_get", undefined, () => webSettingsGet());
 }
 
 export function settingsSave(settings: AppSettings): Promise<AppSettings> {
-  return invokeCmd("settings_save", { settings }, () => {
-    previewState.settings = { ...settings };
-    return { ...previewState.settings };
-  });
+  return invokeCmd("settings_save", { settings }, () =>
+    webSettingsSave(settings)
+  );
 }
 
 export function updaterCheck(
   serverUrl?: string | null
 ): Promise<UpdateInfo> {
-  return invokeCmd("updater_check", { serverUrl: serverUrl ?? null }, () => ({
-    supported: false,
-    available: false,
-    currentVersion: "0.1.1",
-  }));
+  return invokeCmd("updater_check", { serverUrl: serverUrl ?? null }, () =>
+    webUpdaterCheck()
+  );
 }
 
 export function updaterDownloadAndInstall(
@@ -1321,17 +810,7 @@ export function updaterDownloadAndInstall(
 }
 
 export function appPlatformInfo(): Promise<PlatformInfo> {
-  return invokeCmd("app_platform_info", undefined, () => {
-    const isNarrow =
-      typeof window !== "undefined" && window.innerWidth < 768;
-    return {
-      os: "web",
-      arch: "wasm",
-      isMobile: isNarrow,
-      isDesktop: !isNarrow,
-      appVersion: "0.1.1",
-    };
-  });
+  return invokeCmd("app_platform_info", undefined, () => webPlatformInfo());
 }
 
 export async function appRelaunch(): Promise<void> {

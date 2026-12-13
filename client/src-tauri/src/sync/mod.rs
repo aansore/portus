@@ -69,6 +69,9 @@ impl SyncManager {
                 syncing: false,
                 ws_connected: false,
                 last_error: rt.last_error.clone(),
+                role: None,
+                display_name: None,
+                must_change_password: false,
             });
         }
 
@@ -88,6 +91,9 @@ impl SyncManager {
             syncing: rt.syncing,
             ws_connected: rt.ws_connected,
             last_error: rt.last_error.clone(),
+            role: creds.role,
+            display_name: creds.display_name,
+            must_change_password: creds.must_change_password,
         })
     }
 
@@ -503,6 +509,239 @@ impl SyncManager {
         .await
     }
 
+    pub async fn api_request(
+        &self,
+        method: String,
+        path: String,
+        body: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        let trimmed_path = path.trim();
+        if !trimmed_path.starts_with("/api/v1/") {
+            return Err(PortusError::InvalidInput(
+                "API request path must start with '/api/v1/'".to_string(),
+            ));
+        }
+        if trimmed_path.contains("://") || trimmed_path.chars().any(char::is_control) {
+            return Err(PortusError::InvalidInput(
+                "API request path contains invalid characters".to_string(),
+            ));
+        }
+
+        let method_upper = method.trim().to_ascii_uppercase();
+        let http_method = Method::from_bytes(method_upper.as_bytes()).map_err(|e| {
+            PortusError::InvalidInput(format!("Invalid HTTP method '{method}': {e}"))
+        })?;
+
+        let creds = self.storage.load_sync_credentials()?;
+        let base_url = creds
+            .server_url
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| PortusError::Sync("Sync server is not configured".into()))?;
+        let mut token = creds
+            .access_token
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| PortusError::Sync("Not logged into sync server".into()))?;
+
+        let url = format!("{base_url}{trimmed_path}");
+        let context = format!("API request ({method_upper} {trimmed_path})");
+
+        for attempt in 0..2 {
+            let mut req = self
+                .http
+                .request(http_method.clone(), &url)
+                .bearer_auth(&token);
+            if let Some(ref b) = body {
+                if !b.is_null() {
+                    req = req.json(b);
+                }
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| format_reqwest_error(&context, &url, e))?;
+            if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
+                token = self.refresh_tokens(&base_url).await?;
+                continue;
+            }
+            let val = decode_optional_json_response(resp, &context).await?;
+            self.sync_metadata_after_api_request(&http_method, trimmed_path, &val);
+            return Ok(val);
+        }
+
+        Err(PortusError::Sync(
+            "Authentication failed after token refresh".into(),
+        ))
+    }
+
+    pub async fn change_password(
+        self: &Arc<Self>,
+        app: AppHandle,
+        current_password: String,
+        new_password: String,
+    ) -> Result<SyncStatus> {
+        if !self.storage.is_unlocked() {
+            return Err(PortusError::VaultLocked);
+        }
+        if current_password.is_empty() {
+            return Err(PortusError::InvalidInput(
+                "Current master password is required.".to_string(),
+            ));
+        }
+        if new_password.chars().count() < 4 {
+            return Err(PortusError::InvalidInput(
+                "New master password must be at least 4 characters.".to_string(),
+            ));
+        }
+
+        let creds = self.storage.load_sync_credentials()?;
+        let base_url = creds
+            .server_url
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| PortusError::Sync("Sync server is not configured".into()))?;
+        let email = creds
+            .email
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| PortusError::Sync("Not logged into sync server".into()))?;
+
+        self.sync_now(app).await?;
+
+        let kdf_url = format!("{base_url}/api/v1/auth/kdf-params");
+        let kdf_resp = self
+            .http
+            .post(&kdf_url)
+            .json(&KdfParamsRequest {
+                email: email.clone(),
+            })
+            .send()
+            .await
+            .map_err(|e| format_reqwest_error("Fetch KDF parameters", &kdf_url, e))?;
+        let current_kdf: KdfParamsResponse =
+            decode_json_response(kdf_resp, "Fetch KDF parameters").await?;
+        let current_salt = B64
+            .decode(&current_kdf.kdf_salt)
+            .map_err(|e| PortusError::Sync(format!("Invalid server kdf_salt: {e}")))?;
+
+        let current_keys =
+            derive_vault_keys(&current_password, &current_salt, &current_kdf.kdf_params)?;
+
+        let new_salt_bytes = generate_random_bytes::<16>();
+        let new_kdf_salt = B64.encode(new_salt_bytes);
+        let new_kdf_params = KdfParams::default();
+        let new_keys = derive_vault_keys(&new_password, &new_salt_bytes, &new_kdf_params)?;
+
+        let now_rfc3339 = Utc::now().to_rfc3339();
+        let all_items = self.storage.get_all_sync_items()?;
+        let mut push_items = Vec::with_capacity(all_items.len());
+        for rec in all_items {
+            let aad = format!("{}:{}", rec.item_type, rec.id);
+            let (ciphertext, nonce) = if rec.deleted && rec.plaintext_json.is_empty() {
+                (String::new(), String::new())
+            } else {
+                encrypt_b64(
+                    &new_keys.sync_enc_key,
+                    rec.plaintext_json.as_bytes(),
+                    aad.as_bytes(),
+                )?
+            };
+            let updated_at = if rec.updated_at.trim().is_empty() {
+                now_rfc3339.clone()
+            } else {
+                rec.updated_at
+            };
+            push_items.push(SyncPushItem {
+                id: rec.id,
+                item_type: rec.item_type,
+                ciphertext,
+                nonce,
+                version: rec.version,
+                deleted: rec.deleted,
+                updated_at,
+            });
+        }
+
+        let payload = serde_json::json!({
+            "current_auth_verifier": current_keys.auth_verifier_b64().as_str(),
+            "new_auth_verifier": new_keys.auth_verifier_b64().as_str(),
+            "new_kdf_salt": new_kdf_salt,
+            "new_kdf_params": new_kdf_params,
+            "items": push_items,
+        });
+
+        let resp = self
+            .api_request(
+                "POST".to_string(),
+                "/api/v1/auth/change-password".to_string(),
+                Some(payload),
+            )
+            .await?;
+
+        let new_sync_enc_key_b64 = Zeroizing::new(B64.encode(new_keys.sync_enc_key));
+        self.storage
+            .save_sync_kv("sync_enc_key_b64", Some(&new_sync_enc_key_b64))?;
+        self.storage
+            .save_sync_kv("must_change_password", Some("false"))?;
+        if let Some(cursor) = resp.get("sync_cursor").and_then(|v| v.as_i64()) {
+            self.storage
+                .save_sync_kv("server_cursor", Some(&cursor.to_string()))?;
+        }
+
+        if self
+            .storage
+            .verify_master_password_and_get_kdf(&current_password)
+            .is_ok()
+        {
+            self.storage
+                .update_vault_master_key(new_kdf_salt, new_kdf_params, new_keys)?;
+        }
+
+        self.set_last_error(None).await;
+        self.status().await
+    }
+
+    fn sync_metadata_after_api_request(
+        &self,
+        method: &Method,
+        path: &str,
+        val: &serde_json::Value,
+    ) {
+        if *method == Method::POST && path == "/api/v1/auth/change-password" {
+            let _ = self
+                .storage
+                .save_sync_kv("must_change_password", Some("false"));
+        } else if *method == Method::GET && path == "/api/v1/auth/me" {
+            if let Some(obj) = val.as_object() {
+                if let Some(role) = obj.get("role").and_then(|v| v.as_str()) {
+                    let trimmed = role.trim();
+                    let _ = self.storage.save_sync_kv(
+                        "role",
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed)
+                        },
+                    );
+                }
+                if let Some(dn) = obj.get("display_name").and_then(|v| v.as_str()) {
+                    let trimmed = dn.trim();
+                    let _ = self.storage.save_sync_kv(
+                        "display_name",
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed)
+                        },
+                    );
+                }
+                if let Some(mcp) = obj.get("must_change_password").and_then(|v| v.as_bool()) {
+                    let _ = self.storage.save_sync_kv(
+                        "must_change_password",
+                        Some(if mcp { "true" } else { "false" }),
+                    );
+                }
+            }
+        }
+    }
+
     pub async fn ensure_ws_listener(self: &Arc<Self>, app: AppHandle) {
         self.stop_ws_listener().await;
         let Ok(creds) = self.storage.load_sync_credentials() else {
@@ -627,6 +866,28 @@ impl SyncManager {
             .save_sync_kv("access_token", Some(&auth.access_token))?;
         self.storage
             .save_sync_kv("refresh_token", Some(&auth.refresh_token))?;
+        self.storage.save_sync_kv(
+            "role",
+            auth.role
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        )?;
+        self.storage.save_sync_kv(
+            "display_name",
+            auth.display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        )?;
+        self.storage.save_sync_kv(
+            "must_change_password",
+            Some(if auth.must_change_password {
+                "true"
+            } else {
+                "false"
+            }),
+        )?;
         if let Some(k) = sync_enc_key_b64 {
             self.storage.save_sync_kv("sync_enc_key_b64", Some(k))?;
         }
@@ -851,6 +1112,30 @@ async fn decode_json_response<T: DeserializeOwned>(
         .bytes()
         .await
         .map_err(|e| format_reqwest_error(context, &url, e))?;
+    parse_json_body(status, &url, &content_type, &body, context)
+}
+
+async fn decode_optional_json_response(
+    resp: reqwest::Response,
+    context: &str,
+) -> Result<serde_json::Value> {
+    let status = resp.status();
+    let url = resp.url().to_string();
+    let content_type = resp
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| format_reqwest_error(context, &url, e))?;
+    if status == StatusCode::NO_CONTENT
+        || (status.is_success() && collapse_preview(&body, 240).is_empty())
+    {
+        return Ok(serde_json::Value::Null);
+    }
     parse_json_body(status, &url, &content_type, &body, context)
 }
 
@@ -1094,5 +1379,221 @@ mod tests {
         .to_string();
         assert!(http_err.contains("502 Bad Gateway"), "{http_err}");
         assert!(http_err.contains("upstream refused"), "{http_err}");
+    }
+
+    #[test]
+    fn auth_response_and_sync_status_role_metadata_contract() {
+        let auth: AuthResponse = parse_json_body(
+            StatusCode::OK,
+            "http://127.0.0.1:8080/api/v1/auth/login",
+            "application/json",
+            br#"{"user_id":"u1","device_id":"d1","email":"admin@portus.local","display_name":"Admin","role":"admin","must_change_password":true,"kdf_salt":"c2FsdA==","kdf_params":{"memory_kib":65536,"iterations":3,"parallelism":1},"access_token":"jwt","refresh_token":"ref","expires_in":900}"#,
+            "Login",
+        )
+        .unwrap();
+        assert_eq!(auth.role.as_deref(), Some("admin"));
+        assert_eq!(auth.display_name.as_deref(), Some("Admin"));
+        assert!(auth.must_change_password);
+
+        let status = SyncStatus {
+            configured: true,
+            logged_in: true,
+            server_url: Some("https://sync.example.com".to_string()),
+            email: Some("admin@portus.local".to_string()),
+            device_id: Some("d1".to_string()),
+            device_name: Some("Laptop".to_string()),
+            last_synced_at: None,
+            server_cursor: 5,
+            syncing: false,
+            ws_connected: true,
+            last_error: None,
+            role: Some("admin".to_string()),
+            display_name: Some("Admin".to_string()),
+            must_change_password: true,
+        };
+        let serialized = serde_json::to_value(&status).unwrap();
+        assert_eq!(serialized["role"], "admin");
+        assert_eq!(serialized["displayName"], "Admin");
+        assert_eq!(serialized["mustChangePassword"], true);
+    }
+
+    #[tokio::test]
+    async fn api_request_handles_validation_200_204_empty_401_refresh_and_errors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!("portus_sync_test_{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(VaultStorage::new(dir.clone()).unwrap());
+        storage.setup_vault("test-master-password").unwrap();
+        let manager = SyncManager::new(storage.clone());
+
+        // Invalid path / method checks before touching network
+        let bad_path = manager
+            .api_request("GET".into(), "/health".into(), None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(bad_path.contains("/api/v1/"), "{bad_path}");
+
+        let bad_method = manager
+            .api_request("BAD METHOD".into(), "/api/v1/admin/users".into(), None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(bad_method.contains("Invalid HTTP method"), "{bad_method}");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let req_count = Arc::new(AtomicUsize::new(0));
+        let req_count_srv = req_count.clone();
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let counter = req_count_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req_text = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req_text.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let lower = req_text.to_ascii_lowercase();
+                    let _ = counter.fetch_add(1, Ordering::SeqCst);
+
+                    let response = match (method, path) {
+                        ("GET", "/api/v1/auth/me") => {
+                            if lower.contains("authorization: bearer token-1") {
+                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"error\":\"expired token\"}"
+                                    .to_string()
+                            } else if lower.contains("authorization: bearer token-2") {
+                                let body = r#"{"id":"u1","email":"admin@portus.local","display_name":"Root Admin","role":"admin","must_change_password":false}"#;
+                                format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                    body.len()
+                                )
+                            } else {
+                                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                            }
+                        }
+                        ("POST", "/api/v1/auth/refresh") => {
+                            let body = r#"{"access_token":"token-2","refresh_token":"refresh-2","expires_in":900}"#;
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                        }
+                        ("DELETE", "/api/v1/admin/users/u2") => {
+                            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+                        }
+                        ("POST", "/api/v1/admin/empty-ok") => {
+                            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                        }
+                        ("POST", "/api/v1/auth/change-password") => {
+                            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+                        }
+                        ("GET", "/api/v1/admin/forbidden") => {
+                            let body = r#"{"error":"admin privileges required"}"#;
+                            format!(
+                                "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                        }
+                        _ => {
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found".to_string()
+                        }
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        storage.save_sync_kv("server_url", Some(&base_url)).unwrap();
+        storage
+            .save_sync_kv("email", Some("admin@portus.local"))
+            .unwrap();
+        storage
+            .save_sync_kv("access_token", Some("token-1"))
+            .unwrap();
+        storage
+            .save_sync_kv("refresh_token", Some("refresh-1"))
+            .unwrap();
+        storage
+            .save_sync_kv("must_change_password", Some("true"))
+            .unwrap();
+
+        // 401 -> refresh -> retry succeeds and updates tokens + metadata
+        let me = manager
+            .api_request("get".into(), "/api/v1/auth/me".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(me["role"], "admin");
+        assert_eq!(me["display_name"], "Root Admin");
+        let creds = storage.load_sync_credentials().unwrap();
+        assert_eq!(creds.access_token.as_deref(), Some("token-2"));
+        assert_eq!(creds.refresh_token.as_deref(), Some("refresh-2"));
+        assert_eq!(creds.role.as_deref(), Some("admin"));
+        assert_eq!(creds.display_name.as_deref(), Some("Root Admin"));
+        assert!(!creds.must_change_password);
+
+        // 204 No Content -> Null
+        let del = manager
+            .api_request("DELETE".into(), "/api/v1/admin/users/u2".into(), None)
+            .await
+            .unwrap();
+        assert_eq!(del, serde_json::Value::Null);
+
+        // 200 empty body -> Null
+        let empty_ok = manager
+            .api_request(
+                "POST".into(),
+                "/api/v1/admin/empty-ok".into(),
+                Some(serde_json::json!({})),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_ok, serde_json::Value::Null);
+
+        // change-password clears must_change_password
+        storage
+            .save_sync_kv("must_change_password", Some("true"))
+            .unwrap();
+        let cp = manager
+            .api_request(
+                "POST".into(),
+                "/api/v1/auth/change-password".into(),
+                Some(serde_json::json!({})),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cp, serde_json::Value::Null);
+        assert!(
+            !storage
+                .load_sync_credentials()
+                .unwrap()
+                .must_change_password
+        );
+
+        // 403 error surfaces message cleanly
+        let err = manager
+            .api_request("GET".into(), "/api/v1/admin/forbidden".into(), None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("403 Forbidden"), "{err}");
+        assert!(err.contains("admin privileges required"), "{err}");
+
+        assert!(req_count.load(Ordering::SeqCst) >= 6);
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

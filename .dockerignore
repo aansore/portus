@@ -1,0 +1,11 @@
+.git
+.github
+docs
+client/node_modules
+client/dist
+client/src-tauri
+server/.env
+server/*.db
+server/*.db-wal
+server/*.db-shm
+**/.DS_Store

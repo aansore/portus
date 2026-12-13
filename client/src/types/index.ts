@@ -185,11 +185,52 @@ export interface SyncStatus {
   email?: string | null;
   deviceId?: string | null;
   deviceName?: string | null;
+  role?: "admin" | "user" | string | null;
+  displayName?: string | null;
+  mustChangePassword?: boolean;
   lastSyncedAt?: string | null;
   serverCursor: number;
   syncing: boolean;
   wsConnected: boolean;
   lastError?: string | null;
+}
+
+export interface KdfParams {
+  memory_kib: number;
+  iterations: number;
+  parallelism: number;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  email: string;
+  displayName: string;
+  role: "admin" | "user" | string;
+  disabled: boolean;
+  mustChangePassword: boolean;
+  deviceCount: number;
+  syncCursor: number;
+  createdAt: string;
+}
+
+export interface AdminCreateUserInput {
+  email: string;
+  displayName?: string;
+  role: "admin" | "user";
+  password: string;
+  mustChangePassword?: boolean;
+}
+
+export interface AdminUpdateUserInput {
+  displayName?: string;
+  role?: "admin" | "user";
+  disabled?: boolean;
+}
+
+export interface AdminResetPasswordInput {
+  password: string;
+  clearVault: boolean;
+  mustChangePassword?: boolean;
 }
 
 export interface ServerHealth {
@@ -278,6 +319,7 @@ export type ActiveSection =
   | "keychain"
   | "tunnels"
   | "snippets"
+  | "admin"
   | "settings";
 
 export interface TerminalSessionMeta {

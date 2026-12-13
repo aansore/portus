@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   Anchor,
   ChevronLeft,
@@ -16,7 +16,9 @@ import {
   Settings,
   Terminal,
   TerminalSquare,
+  Users,
 } from "lucide-react";
+import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ActiveSection } from "../types";
 
@@ -26,7 +28,7 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
 }
 
-const NAV_ITEMS: NavItem[] = [
+const BASE_NAV_ITEMS: NavItem[] = [
   { id: "hosts", label: "Hosts", icon: Server },
   { id: "terminal", label: "Terminal", icon: TerminalSquare },
   { id: "sftp", label: "SFTP", icon: FolderSync },
@@ -51,6 +53,22 @@ export const Sidebar: React.FC = () => {
   const syncStatus = usePortusStore((s) => s.syncStatus);
   const platform = usePortusStore((s) => s.platform);
 
+  const isTauri = isTauriRuntime();
+
+  const navItems = useMemo(() => {
+    if (syncStatus.role === "admin") {
+      const settingsIdx = BASE_NAV_ITEMS.findIndex((i) => i.id === "settings");
+      const items = [...BASE_NAV_ITEMS];
+      items.splice(settingsIdx, 0, {
+        id: "admin",
+        label: "Users",
+        icon: Users,
+      });
+      return items;
+    }
+    return BASE_NAV_ITEMS;
+  }, [syncStatus.role]);
+
   const activeTunnelsCount = tunnels.filter(
     (t) => tunnelStats[t.id]?.active
   ).length;
@@ -73,7 +91,7 @@ export const Sidebar: React.FC = () => {
                 Portus
               </div>
               <div className="truncate font-mono text-[10px] text-slate-500">
-                v{platform?.appVersion ?? "0.1.0"}
+                v{platform?.appVersion ?? "0.2.0"}
               </div>
             </div>
           )}
@@ -113,22 +131,24 @@ export const Sidebar: React.FC = () => {
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={() => void openLocalTerminal()}
-          title="Open Local Shell"
-          className={`flex w-full items-center gap-2 rounded-lg bg-sky-600/15 px-2.5 py-2 text-xs font-medium text-sky-300 transition hover:bg-sky-600/25 ${
-            collapsed ? "justify-center px-0" : ""
-          }`}
-        >
-          <Terminal className="h-3.5 w-3.5 shrink-0" />
-          {!collapsed && <span>Local Terminal</span>}
-        </button>
+        {isTauri && (
+          <button
+            type="button"
+            onClick={() => void openLocalTerminal()}
+            title="Open Local Shell"
+            className={`flex w-full items-center gap-2 rounded-lg bg-sky-600/15 px-2.5 py-2 text-xs font-medium text-sky-300 transition hover:bg-sky-600/25 ${
+              collapsed ? "justify-center px-0" : ""
+            }`}
+          >
+            <Terminal className="h-3.5 w-3.5 shrink-0" />
+            {!collapsed && <span>Local Terminal</span>}
+          </button>
+        )}
       </div>
 
       {/* Navigation Links */}
       <nav className="flex-1 space-y-1 overflow-y-auto px-2.5 py-1">
-        {NAV_ITEMS.map((item) => {
+        {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeSection === item.id;
           const badge =

@@ -158,6 +158,15 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 				`CREATE INDEX IF NOT EXISTS idx_sync_items_user_cursor ON sync_items(user_id, server_cursor);`,
 			},
 		},
+		{
+			version: 2,
+			stmts: []string{
+				`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user';`,
+				`ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;`,
+				`ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT '';`,
+				`ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;`,
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -192,6 +201,24 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 	return nil
 }
 
+func (s *SQLiteStore) CreateUser(ctx context.Context, user models.User) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	role := normalizeUserRole(user.Role)
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO users (id, email, display_name, role, disabled, must_change_password, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, user.ID, user.Email, user.DisplayName, role, boolToInt(user.Disabled), boolToInt(user.MustChangePassword), user.VerifierHash, user.KdfSalt, user.KdfParams.MemoryKiB, user.KdfParams.Iterations, user.KdfParams.Parallelism, user.SyncCursor, formatTime(user.CreatedAt))
+	if err != nil {
+		if isSQLiteUniqueErr(err) {
+			return ErrConflict
+		}
+		return err
+	}
+	return nil
+}
+
 func (s *SQLiteStore) CreateUserWithDeviceAndToken(ctx context.Context, user models.User, device models.Device, token models.RefreshToken) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -202,10 +229,11 @@ func (s *SQLiteStore) CreateUserWithDeviceAndToken(ctx context.Context, user mod
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	role := normalizeUserRole(user.Role)
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO users (id, email, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, user.ID, user.Email, user.VerifierHash, user.KdfSalt, user.KdfParams.MemoryKiB, user.KdfParams.Iterations, user.KdfParams.Parallelism, user.SyncCursor, formatTime(user.CreatedAt))
+		INSERT INTO users (id, email, display_name, role, disabled, must_change_password, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, user.ID, user.Email, user.DisplayName, role, boolToInt(user.Disabled), boolToInt(user.MustChangePassword), user.VerifierHash, user.KdfSalt, user.KdfParams.MemoryKiB, user.KdfParams.Iterations, user.KdfParams.Parallelism, user.SyncCursor, formatTime(user.CreatedAt))
 	if err != nil {
 		if isSQLiteUniqueErr(err) {
 			return ErrConflict
@@ -233,10 +261,11 @@ func (s *SQLiteStore) CreateUserWithDeviceAndToken(ctx context.Context, user mod
 func (s *SQLiteStore) GetUserByEmail(ctx context.Context, email string) (*models.User, error) {
 	var u models.User
 	var createdAt string
+	var disabledInt, mustChangeInt int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, email, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at
+		SELECT id, email, display_name, role, disabled, must_change_password, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at
 		FROM users WHERE email = ?
-	`, email).Scan(&u.ID, &u.Email, &u.VerifierHash, &u.KdfSalt, &u.KdfParams.MemoryKiB, &u.KdfParams.Iterations, &u.KdfParams.Parallelism, &u.SyncCursor, &createdAt)
+	`, email).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &disabledInt, &mustChangeInt, &u.VerifierHash, &u.KdfSalt, &u.KdfParams.MemoryKiB, &u.KdfParams.Iterations, &u.KdfParams.Parallelism, &u.SyncCursor, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -248,16 +277,19 @@ func (s *SQLiteStore) GetUserByEmail(ctx context.Context, email string) (*models
 		return nil, err
 	}
 	u.CreatedAt = t
+	u.Disabled = disabledInt != 0
+	u.MustChangePassword = mustChangeInt != 0
 	return &u, nil
 }
 
 func (s *SQLiteStore) GetUserByID(ctx context.Context, userID string) (*models.User, error) {
 	var u models.User
 	var createdAt string
+	var disabledInt, mustChangeInt int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, email, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at
+		SELECT id, email, display_name, role, disabled, must_change_password, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at
 		FROM users WHERE id = ?
-	`, userID).Scan(&u.ID, &u.Email, &u.VerifierHash, &u.KdfSalt, &u.KdfParams.MemoryKiB, &u.KdfParams.Iterations, &u.KdfParams.Parallelism, &u.SyncCursor, &createdAt)
+	`, userID).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &disabledInt, &mustChangeInt, &u.VerifierHash, &u.KdfSalt, &u.KdfParams.MemoryKiB, &u.KdfParams.Iterations, &u.KdfParams.Parallelism, &u.SyncCursor, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -269,7 +301,188 @@ func (s *SQLiteStore) GetUserByID(ctx context.Context, userID string) (*models.U
 		return nil, err
 	}
 	u.CreatedAt = t
+	u.Disabled = disabledInt != 0
+	u.MustChangePassword = mustChangeInt != 0
 	return &u, nil
+}
+
+func (s *SQLiteStore) CountAdmins(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM users WHERE role = 'admin' AND disabled = 0`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (s *SQLiteStore) ListUsers(ctx context.Context) ([]models.AdminUserSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT u.id, u.email, u.display_name, u.role, u.disabled, u.must_change_password,
+		       COUNT(d.id) AS device_count,
+		       u.sync_cursor, u.created_at
+		FROM users u
+		LEFT JOIN devices d ON d.user_id = u.id AND d.revoked = 0
+		GROUP BY u.id, u.email, u.display_name, u.role, u.disabled, u.must_change_password, u.sync_cursor, u.created_at
+		ORDER BY u.created_at ASC, u.id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	users := make([]models.AdminUserSummary, 0)
+	for rows.Next() {
+		var u models.AdminUserSummary
+		var disabledInt, mustChangeInt int
+		var createdAt string
+		if err := rows.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &disabledInt, &mustChangeInt, &u.DeviceCount, &u.SyncCursor, &createdAt); err != nil {
+			return nil, err
+		}
+		t, err := parseTime(createdAt)
+		if err != nil {
+			return nil, err
+		}
+		u.Disabled = disabledInt != 0
+		u.MustChangePassword = mustChangeInt != 0
+		u.CreatedAt = t
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return users, nil
+}
+
+func (s *SQLiteStore) UpdateUser(ctx context.Context, userID string, displayName *string, role *string, disabled *bool) (*models.User, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var u models.User
+	var createdAt string
+	var disabledInt, mustChangeInt int
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, email, display_name, role, disabled, must_change_password, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at
+		FROM users WHERE id = ?
+	`, userID).Scan(&u.ID, &u.Email, &u.DisplayName, &u.Role, &disabledInt, &mustChangeInt, &u.VerifierHash, &u.KdfSalt, &u.KdfParams.MemoryKiB, &u.KdfParams.Iterations, &u.KdfParams.Parallelism, &u.SyncCursor, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	t, err := parseTime(createdAt)
+	if err != nil {
+		return nil, err
+	}
+	u.CreatedAt = t
+	u.Disabled = disabledInt != 0
+	u.MustChangePassword = mustChangeInt != 0
+
+	if displayName != nil {
+		u.DisplayName = *displayName
+	}
+	if role != nil {
+		u.Role = normalizeUserRole(*role)
+	}
+	if disabled != nil {
+		u.Disabled = *disabled
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE users SET display_name = ?, role = ?, disabled = ? WHERE id = ?
+	`, u.DisplayName, u.Role, boolToInt(u.Disabled), userID); err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (s *SQLiteStore) UpdateUserPassword(ctx context.Context, userID, verifierHash, kdfSalt string, kdfParams models.KdfParams, mustChangePassword bool, clearSyncItems bool, reencryptedItems []models.SyncPushItem) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var cursor int64
+	if err := tx.QueryRowContext(ctx, `SELECT sync_cursor FROM users WHERE id = ?`, userID).Scan(&cursor); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE users
+		SET verifier_hash = ?, kdf_salt = ?, kdf_memory_kib = ?, kdf_iterations = ?, kdf_parallelism = ?, must_change_password = ?
+		WHERE id = ?
+	`, verifierHash, kdfSalt, kdfParams.MemoryKiB, kdfParams.Iterations, kdfParams.Parallelism, boolToInt(mustChangePassword), userID); err != nil {
+		return err
+	}
+
+	if clearSyncItems {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sync_items WHERE user_id = ?`, userID); err != nil {
+			return err
+		}
+		cursor = 0
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET sync_cursor = 0 WHERE id = ?`, userID); err != nil {
+			return err
+		}
+	}
+
+	if len(reencryptedItems) > 0 {
+		for _, item := range reencryptedItems {
+			cursor++
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO sync_items (user_id, id, item_type, ciphertext, nonce, version, deleted, updated_at, server_cursor)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(user_id, id) DO UPDATE SET
+					item_type = excluded.item_type,
+					ciphertext = excluded.ciphertext,
+					nonce = excluded.nonce,
+					version = excluded.version,
+					deleted = excluded.deleted,
+					updated_at = excluded.updated_at,
+					server_cursor = excluded.server_cursor
+			`, userID, item.ID, string(item.ItemType), item.Ciphertext, item.Nonce, item.Version, boolToInt(item.Deleted), formatTime(item.UpdatedAt), cursor); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET sync_cursor = ? WHERE id = ?`, cursor, userID); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) DeleteUser(ctx context.Context, userID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *SQLiteStore) CreateDeviceAndToken(ctx context.Context, device models.Device, token models.RefreshToken) error {
@@ -402,6 +615,25 @@ func (s *SQLiteStore) RevokeDevice(ctx context.Context, userID, deviceID string)
 	return tx.Commit()
 }
 
+func (s *SQLiteStore) RevokeAllUserDevices(ctx context.Context, userID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `UPDATE devices SET revoked = 1 WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *SQLiteStore) LogoutDevice(ctx context.Context, userID, deviceID string) error {
 	return s.RevokeDevice(ctx, userID, deviceID)
 }
@@ -417,14 +649,15 @@ func (s *SQLiteStore) RotateRefreshToken(ctx context.Context, oldTokenHash strin
 	defer func() { _ = tx.Rollback() }()
 
 	var tokenID, userID, deviceID, expiresAtStr string
-	var tokenRevokedInt, deviceRevokedInt int
+	var tokenRevokedInt, deviceRevokedInt, userDisabledInt int
 
 	err = tx.QueryRowContext(ctx, `
-		SELECT rt.id, rt.user_id, rt.device_id, rt.expires_at, rt.revoked, d.revoked
+		SELECT rt.id, rt.user_id, rt.device_id, rt.expires_at, rt.revoked, d.revoked, u.disabled
 		FROM refresh_tokens rt
 		JOIN devices d ON d.id = rt.device_id
+		JOIN users u ON u.id = rt.user_id
 		WHERE rt.token_hash = ?
-	`, oldTokenHash).Scan(&tokenID, &userID, &deviceID, &expiresAtStr, &tokenRevokedInt, &deviceRevokedInt)
+	`, oldTokenHash).Scan(&tokenID, &userID, &deviceID, &expiresAtStr, &tokenRevokedInt, &deviceRevokedInt, &userDisabledInt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", ErrNotFound
 	}
@@ -432,6 +665,9 @@ func (s *SQLiteStore) RotateRefreshToken(ctx context.Context, oldTokenHash strin
 		return "", "", err
 	}
 
+	if userDisabledInt != 0 {
+		return "", "", ErrUserDisabled
+	}
 	if deviceRevokedInt != 0 {
 		return "", "", ErrDeviceRevoked
 	}
@@ -683,4 +919,13 @@ func isSQLiteUniqueErr(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "unique constraint failed")
+}
+
+func normalizeUserRole(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case models.RoleAdmin:
+		return models.RoleAdmin
+	default:
+		return models.RoleUser
+	}
 }
