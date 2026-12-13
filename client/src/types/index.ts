@@ -1,0 +1,326 @@
+export type HostProtocol = "ssh" | "mosh";
+export type HostAuthType = "password" | "key" | "certificate" | "agent";
+export type ProxyType = "none" | "http" | "socks5";
+export type SshKeyType = "ed25519" | "rsa" | "ecdsa";
+export type ForwardType = "local" | "remote" | "dynamic";
+export type TerminalProtocol = "ssh" | "local" | "mosh";
+export type TerminalStatusState =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "disconnected"
+  | "error";
+
+export interface Host {
+  id: string;
+  name: string;
+  hostname: string;
+  port: number;
+  username: string;
+  groupId?: string | null;
+  tags: string[];
+  pinned: boolean;
+  protocol: HostProtocol;
+  authType: HostAuthType;
+  password?: string | null;
+  keyId?: string | null;
+  certificate?: string | null;
+  jumpHostId?: string | null;
+  proxyType: ProxyType;
+  proxyHost?: string | null;
+  proxyPort?: number | null;
+  proxyUsername?: string | null;
+  proxyPassword?: string | null;
+  agentForwarding: boolean;
+  keepaliveIntervalSecs: number;
+  autoReconnect: boolean;
+  notes?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HostGroup {
+  id: string;
+  name: string;
+  parentId?: string | null;
+  icon?: string | null;
+  color?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SshKey {
+  id: string;
+  name: string;
+  keyType: SshKeyType;
+  publicKey: string;
+  privateKey: string;
+  passphrase?: string | null;
+  certificate?: string | null;
+  fingerprint: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Snippet {
+  id: string;
+  name: string;
+  groupName: string;
+  command: string;
+  description?: string | null;
+  variables: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PortForwardRule {
+  id: string;
+  name: string;
+  hostId: string;
+  forwardType: ForwardType;
+  bindAddress: string;
+  bindPort: number;
+  targetHost?: string | null;
+  targetPort?: number | null;
+  autoStart: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConnectionHistory {
+  id: string;
+  hostId?: string | null;
+  hostName: string;
+  hostname: string;
+  port: number;
+  username: string;
+  protocol: string;
+  connectedAt: string;
+  durationSecs?: number | null;
+  status: string;
+}
+
+export interface SftpEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  size: number;
+  permissions: string;
+  mode: number;
+  modifiedAt: string;
+}
+
+export interface AppSettings {
+  theme: string;
+  fontFamily: string;
+  fontSize: number;
+  copyOnSelect: boolean;
+  scrollback: number;
+  customServerUrl: string;
+  customUpdaterUrl: string;
+  autoCheckUpdates: boolean;
+  virtualKeyboardKeys: string[];
+}
+
+export interface VaultStatus {
+  initialized: boolean;
+  unlocked: boolean;
+  biometricEnabled: boolean;
+  biometricAvailable: boolean;
+}
+
+export interface SshConfigImportResult {
+  importedCount: number;
+  hosts: Host[];
+  warnings: string[];
+}
+
+export interface KeyDeployResult {
+  success: boolean;
+  message: string;
+}
+
+export interface SnippetExecHostResult {
+  hostId: string;
+  hostName: string;
+  exitCode?: number | null;
+  stdout: string;
+  stderr: string;
+  error?: string | null;
+}
+
+export interface TerminalSessionInfo {
+  sessionId: string;
+  protocol: TerminalProtocol;
+  hostName?: string | null;
+  moshPort?: number | null;
+  moshKey?: string | null;
+}
+
+export interface SftpOpenResult {
+  sftpId: string;
+  homeDir: string;
+}
+
+export interface SftpListResult {
+  path: string;
+  entries: SftpEntry[];
+}
+
+export interface TunnelStats {
+  ruleId: string;
+  active: boolean;
+  activeConnections: number;
+  bytesTx: number;
+  bytesRx: number;
+  startedAt?: string | null;
+  error?: string | null;
+}
+
+export interface SyncStatus {
+  configured: boolean;
+  loggedIn: boolean;
+  serverUrl?: string | null;
+  email?: string | null;
+  deviceId?: string | null;
+  deviceName?: string | null;
+  lastSyncedAt?: string | null;
+  serverCursor: number;
+  syncing: boolean;
+  wsConnected: boolean;
+  lastError?: string | null;
+}
+
+export interface SyncResult {
+  pushed: number;
+  pulled: number;
+  conflictsResolved: number;
+  serverCursor: number;
+  syncedAt: string;
+}
+
+export interface SyncDevice {
+  id: string;
+  name: string;
+  platform: string;
+  osVersion: string;
+  appVersion: string;
+  lastSeenAt: string;
+  createdAt: string;
+  revoked: boolean;
+  isCurrent: boolean;
+}
+
+export interface UpdateInfo {
+  supported: boolean;
+  available: boolean;
+  currentVersion?: string | null;
+  version?: string | null;
+  notes?: string | null;
+  pubDate?: string | null;
+  url?: string | null;
+}
+
+export interface PlatformInfo {
+  os: string;
+  arch: string;
+  isMobile: boolean;
+  isDesktop: boolean;
+  appVersion: string;
+}
+
+// Tauri Event Payloads (Contract B)
+export interface TerminalDataEvent {
+  sessionId: string;
+  dataBase64: string;
+}
+
+export interface TerminalStatusEvent {
+  sessionId: string;
+  status: TerminalStatusState;
+  message?: string | null;
+}
+
+export interface SftpProgressEvent {
+  transferId: string;
+  direction: "upload" | "download";
+  localPath: string;
+  remotePath: string;
+  bytesTransferred: number;
+  totalBytes: number;
+  status: "running" | "completed" | "error";
+  error?: string | null;
+}
+
+export type TunnelStatsEvent = TunnelStats;
+
+export type SyncUpdatedEvent = SyncResult;
+
+export interface UpdaterProgressEvent {
+  downloaded: number;
+  total?: number | null;
+  status: "downloading" | "ready" | "error";
+  error?: string | null;
+}
+
+// Frontend Workspace & Split-Pane Models
+export type ActiveSection =
+  | "hosts"
+  | "terminal"
+  | "sftp"
+  | "keychain"
+  | "tunnels"
+  | "snippets"
+  | "settings";
+
+export interface TerminalSessionMeta {
+  sessionId: string;
+  title: string;
+  protocol: TerminalProtocol;
+  hostId?: string | null;
+  hostName?: string | null;
+  status: TerminalStatusState;
+  statusMessage?: string | null;
+  moshPort?: number | null;
+  moshKey?: string | null;
+  createdAt: string;
+}
+
+export type SplitDirection = "horizontal" | "vertical";
+
+export type SplitPaneNode =
+  | {
+      type: "leaf";
+      paneId: string;
+      sessionId: string;
+    }
+  | {
+      type: "split";
+      id: string;
+      direction: SplitDirection;
+      ratio: number; // 0.1 .. 0.9
+      first: SplitPaneNode;
+      second: SplitPaneNode;
+    };
+
+export interface TerminalTab {
+  id: string;
+  title: string;
+  root: SplitPaneNode;
+  focusedPaneId: string;
+}
+
+export interface SftpTransferItem {
+  transferId: string;
+  sftpId: string;
+  direction: "upload" | "download";
+  localPath: string;
+  remotePath: string;
+  fileName: string;
+  bytesTransferred: number;
+  totalBytes: number;
+  status: "queued" | "running" | "completed" | "error";
+  error?: string | null;
+  startedAt: string;
+}

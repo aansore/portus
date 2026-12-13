@@ -1,0 +1,138 @@
+import React, { useState } from "react";
+import { CheckSquare, Radio, Send, Square, X } from "lucide-react";
+import { terminalBroadcastWrite } from "../lib/tauri";
+import { usePortusStore } from "../store/usePortusStore";
+
+export const BroadcastBar: React.FC = () => {
+  const broadcastEnabled = usePortusStore((s) => s.broadcastEnabled);
+  const setBroadcastEnabled = usePortusStore((s) => s.setBroadcastEnabled);
+  const broadcastSessionIds = usePortusStore((s) => s.broadcastSessionIds);
+  const toggleBroadcastSession = usePortusStore(
+    (s) => s.toggleBroadcastSession
+  );
+  const setBroadcastSessionIds = usePortusStore(
+    (s) => s.setBroadcastSessionIds
+  );
+  const sessions = usePortusStore((s) => s.sessions);
+  const pushToast = usePortusStore((s) => s.pushToast);
+
+  const [commandInput, setCommandInput] = useState("");
+  const [appendNewline, setAppendNewline] = useState(true);
+
+  if (!broadcastEnabled) return null;
+
+  const sessionList = Object.values(sessions);
+  const activeTargets = broadcastSessionIds.filter((id) => Boolean(sessions[id]));
+
+  const handleBroadcastSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commandInput || activeTargets.length === 0) return;
+    const data = appendNewline ? `${commandInput}\r` : commandInput;
+    try {
+      await terminalBroadcastWrite(activeTargets, data);
+      setCommandInput("");
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: "Broadcast write failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  return (
+    <div className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+            <Radio className="h-3.5 w-3.5 animate-pulse" />
+            Broadcast ({activeTargets.length}/{sessionList.length})
+          </span>
+
+          <button
+            type="button"
+            onClick={() =>
+              setBroadcastSessionIds(sessionList.map((s) => s.sessionId))
+            }
+            className="rounded border border-amber-500/30 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-500/20"
+          >
+            All
+          </button>
+          <button
+            type="button"
+            onClick={() => setBroadcastSessionIds([])}
+            className="rounded border border-amber-500/30 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-500/20"
+          >
+            None
+          </button>
+
+          {sessionList.map((sess) => {
+            const selected = activeTargets.includes(sess.sessionId);
+            return (
+              <button
+                key={sess.sessionId}
+                type="button"
+                onClick={() => toggleBroadcastSession(sess.sessionId)}
+                className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition ${
+                  selected
+                    ? "bg-amber-500/25 text-amber-100 ring-1 ring-amber-400/50"
+                    : "bg-[#111622] text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {selected ? (
+                  <CheckSquare className="h-3 w-3 text-amber-300" />
+                ) : (
+                  <Square className="h-3 w-3" />
+                )}
+                <span className="max-w-[120px] truncate">{sess.title}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setBroadcastEnabled(false)}
+          className="rounded p-1 text-amber-300 hover:bg-amber-500/20"
+          title="Exit broadcast mode"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <form
+        onSubmit={handleBroadcastSend}
+        className="mt-2 flex items-center gap-2"
+      >
+        <input
+          type="text"
+          value={commandInput}
+          onChange={(e) => setCommandInput(e.target.value)}
+          placeholder={
+            activeTargets.length > 0
+              ? `Send input to ${activeTargets.length} selected session(s)...`
+              : "Select at least one terminal session above..."
+          }
+          className="flex-1 rounded-lg border border-amber-500/30 bg-[#0b0e14] px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-amber-400"
+        />
+        <label className="hidden items-center gap-1 text-[11px] text-amber-200 sm:flex">
+          <input
+            type="checkbox"
+            checked={appendNewline}
+            onChange={(e) => setAppendNewline(e.target.checked)}
+            className="accent-amber-400"
+          />
+          Enter
+        </label>
+        <button
+          type="submit"
+          disabled={!commandInput || activeTargets.length === 0}
+          className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
+        >
+          <Send className="h-3.5 w-3.5" />
+          Broadcast
+        </button>
+      </form>
+    </div>
+  );
+};

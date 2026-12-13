@@ -1,0 +1,588 @@
+import React, { useState } from "react";
+import {
+  ArrowUpCircle,
+  Cloud,
+  Fingerprint,
+  Laptop,
+  LogOut,
+  Palette,
+  RefreshCw,
+  ShieldAlert,
+  Smartphone,
+  Trash2,
+} from "lucide-react";
+import type { UpdaterController } from "../hooks/useUpdater";
+import {
+  syncLogin,
+  syncLogout,
+  syncRegister,
+  syncRevokeDevice,
+  vaultSetBiometric,
+} from "../lib/tauri";
+import { usePortusStore } from "../store/usePortusStore";
+import { TERMINAL_THEME_LIST } from "../themes/terminalThemes";
+
+interface SettingsViewProps {
+  updater: UpdaterController;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
+  const settings = usePortusStore((s) => s.settings);
+  const saveSettings = usePortusStore((s) => s.saveSettings);
+  const vaultStatus = usePortusStore((s) => s.vaultStatus);
+  const refreshVaultStatus = usePortusStore((s) => s.refreshVaultStatus);
+  const syncStatus = usePortusStore((s) => s.syncStatus);
+  const devices = usePortusStore((s) => s.devices);
+  const triggerSyncNow = usePortusStore((s) => s.triggerSyncNow);
+  const refreshSyncState = usePortusStore((s) => s.refreshSyncState);
+  const platform = usePortusStore((s) => s.platform);
+  const pushToast = usePortusStore((s) => s.pushToast);
+
+  const [serverUrl, setServerUrl] = useState(
+    syncStatus.serverUrl || settings.customServerUrl || "https://sync.portus.local"
+  );
+  const [email, setEmail] = useState(syncStatus.email || "");
+  const [masterPassword, setMasterPassword] = useState("");
+  const [deviceName, setDeviceName] = useState(
+    syncStatus.deviceName || "Portus Workstation"
+  );
+  const [syncMode, setSyncMode] = useState<"login" | "register">("login");
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  const handleAppearanceSave = async (patch: Partial<typeof settings>) => {
+    try {
+      await saveSettings({ ...settings, ...patch });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: "Failed to save settings",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleToggleBiometric = async (enabled: boolean) => {
+    try {
+      await vaultSetBiometric(enabled);
+      await refreshVaultStatus();
+      pushToast({
+        kind: "success",
+        title: enabled
+          ? "Biometric unlock enabled"
+          : "Biometric unlock disabled",
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: "Biometric toggle failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleSyncAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!serverUrl.trim() || !email.trim() || !masterPassword) return;
+    setSyncBusy(true);
+    try {
+      if (syncMode === "register") {
+        await syncRegister(
+          serverUrl.trim(),
+          email.trim(),
+          masterPassword,
+          deviceName.trim() || "Portus Device"
+        );
+      } else {
+        await syncLogin(
+          serverUrl.trim(),
+          email.trim(),
+          masterPassword,
+          deviceName.trim() || "Portus Device"
+        );
+      }
+      await saveSettings({
+        ...settings,
+        customServerUrl: serverUrl.trim(),
+      });
+      await refreshSyncState();
+      setMasterPassword("");
+      pushToast({
+        kind: "success",
+        title:
+          syncMode === "register"
+            ? "Sync account registered"
+            : "Signed in to E2EE Sync Server",
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: "Sync authentication failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await syncLogout();
+    await refreshSyncState();
+    pushToast({ kind: "info", title: "Disconnected from Sync Server" });
+  };
+
+  const handleRevokeDevice = async (deviceId: string) => {
+    try {
+      await syncRevokeDevice(deviceId);
+      await refreshSyncState();
+      pushToast({
+        kind: "info",
+        title: "Device access revoked",
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: "Revoke failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  return (
+    <div className="h-full overflow-y-auto p-4 sm:p-6">
+      <div className="mx-auto max-w-4xl space-y-6">
+        <div>
+          <h1 className="text-base font-semibold text-slate-100">Settings</h1>
+          <p className="mt-0.5 text-xs text-slate-400">
+            Terminal appearance, E2EE self-hosted sync, device revocation,
+            biometric vault unlock, and self-hosted updater.
+          </p>
+        </div>
+
+        {/* Appearance Section */}
+        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+            <Palette className="h-4 w-4 text-sky-400" />
+            Terminal Appearance
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {TERMINAL_THEME_LIST.map((preset) => {
+              const selected =
+                settings.theme.toLowerCase() === preset.id ||
+                settings.theme.toLowerCase() === preset.name.toLowerCase();
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => void handleAppearanceSave({ theme: preset.id })}
+                  className={`flex flex-col rounded-xl border p-3 text-left transition ${
+                    selected
+                      ? "border-sky-500 bg-sky-500/10"
+                      : "border-slate-800 bg-[#0b0e14] hover:border-slate-700"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-100">
+                      {preset.name}
+                    </span>
+                    <div className="flex gap-1">
+                      <span
+                        className="h-3 w-3 rounded-full border border-white/15"
+                        style={{ backgroundColor: preset.theme.background }}
+                      />
+                      <span
+                        className="h-3 w-3 rounded-full"
+                        style={{ backgroundColor: preset.theme.green }}
+                      />
+                      <span
+                        className="h-3 w-3 rounded-full"
+                        style={{ backgroundColor: preset.theme.blue }}
+                      />
+                      <span
+                        className="h-3 w-3 rounded-full"
+                        style={{ backgroundColor: preset.theme.red }}
+                      />
+                    </div>
+                  </div>
+                  <span className="mt-1 text-[11px] text-slate-400">
+                    {preset.description}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs text-slate-300">
+                Font Family
+              </label>
+              <input
+                type="text"
+                value={settings.fontFamily}
+                onChange={(e) =>
+                  void handleAppearanceSave({ fontFamily: e.target.value })
+                }
+                className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-slate-300">
+                Font Size ({settings.fontSize}px)
+              </label>
+              <input
+                type="range"
+                min={10}
+                max={24}
+                value={settings.fontSize}
+                onChange={(e) =>
+                  void handleAppearanceSave({
+                    fontSize: Number(e.target.value),
+                  })
+                }
+                className="mt-2 w-full accent-sky-500"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs text-slate-300">
+                Scrollback Lines
+              </label>
+              <input
+                type="number"
+                min={500}
+                max={100000}
+                step={500}
+                value={settings.scrollback}
+                onChange={(e) =>
+                  void handleAppearanceSave({
+                    scrollback: Math.max(500, Number(e.target.value) || 5000),
+                  })
+                }
+                className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+              />
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={settings.copyOnSelect}
+              onChange={(e) =>
+                void handleAppearanceSave({ copyOnSelect: e.target.checked })
+              }
+              className="accent-sky-500"
+            />
+            Copy selected terminal text to clipboard automatically (Copy on
+            Select)
+          </label>
+        </section>
+
+        {/* Security / Biometrics */}
+        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Fingerprint className="mt-0.5 h-5 w-5 text-sky-400" />
+              <div>
+                <div className="text-sm font-semibold text-slate-100">
+                  Biometric Vault Unlock
+                </div>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {vaultStatus.biometricAvailable
+                    ? "Use Touch ID / Face ID / Biometric prompt to unlock your local vault."
+                    : "Biometric hardware unlock is unavailable in this environment."}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={!vaultStatus.biometricAvailable}
+              onClick={() =>
+                void handleToggleBiometric(!vaultStatus.biometricEnabled)
+              }
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                vaultStatus.biometricEnabled
+                  ? "bg-emerald-600/20 text-emerald-300 ring-1 ring-emerald-500/40"
+                  : "border border-slate-700 bg-[#0b0e14] text-slate-300"
+              } disabled:opacity-40`}
+            >
+              {vaultStatus.biometricEnabled ? "Enabled" : "Disabled"}
+            </button>
+          </div>
+        </section>
+
+        {/* E2EE Self-Hosted Sync Server */}
+        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <Cloud className="h-4 w-4 text-emerald-400" />
+              E2EE Self-Hosted Sync Server
+            </div>
+            {syncStatus.loggedIn && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={syncStatus.syncing}
+                  onClick={() => void triggerSyncNow()}
+                  className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${
+                      syncStatus.syncing ? "animate-spin" : ""
+                    }`}
+                  />
+                  Sync Now
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sign Out
+                </button>
+              </div>
+            )}
+          </div>
+
+          {syncStatus.loggedIn ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-800 bg-[#0b0e14] p-3 text-xs sm:grid-cols-3">
+                <div>
+                  <span className="text-slate-500">Account</span>
+                  <div className="mt-0.5 font-medium text-slate-200">
+                    {syncStatus.email}
+                  </div>
+                </div>
+                <div>
+                  <span className="text-slate-500">Server</span>
+                  <div className="mt-0.5 truncate font-mono text-slate-300">
+                    {syncStatus.serverUrl}
+                  </div>
+                </div>
+                <div>
+                  <span className="text-slate-500">Cursor / Live WS</span>
+                  <div className="mt-0.5 font-mono text-slate-300">
+                    #{syncStatus.serverCursor} •{" "}
+                    <span
+                      className={
+                        syncStatus.wsConnected
+                          ? "text-emerald-400"
+                          : "text-amber-400"
+                      }
+                    >
+                      {syncStatus.wsConnected ? "WS Connected" : "Polling"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Authorized Devices ({devices.length})
+                </div>
+                <div className="space-y-2">
+                  {devices.map((dev) => (
+                    <div
+                      key={dev.id}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2.5 text-xs"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {dev.platform === "android" || dev.platform === "ios" ? (
+                          <Smartphone className="h-4 w-4 shrink-0 text-sky-400" />
+                        ) : (
+                          <Laptop className="h-4 w-4 shrink-0 text-sky-400" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate font-medium text-slate-100">
+                              {dev.name}
+                            </span>
+                            {dev.isCurrent && (
+                              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                                This Device
+                              </span>
+                            )}
+                            {dev.revoked && (
+                              <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
+                                Revoked
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                            {dev.platform} {dev.osVersion} • v{dev.appVersion} •
+                            Last seen{" "}
+                            {new Date(dev.lastSeenAt).toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+
+                      {!dev.revoked && !dev.isCurrent && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRevokeDevice(dev.id)}
+                          className="flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handleSyncAuth} className="space-y-3">
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setSyncMode("login")}
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    syncMode === "login"
+                      ? "bg-sky-500/20 text-sky-300"
+                      : "text-slate-400"
+                  }`}
+                >
+                  Login Existing Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSyncMode("register")}
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    syncMode === "register"
+                      ? "bg-sky-500/20 text-sky-300"
+                      : "text-slate-400"
+                  }`}
+                >
+                  Register New Account
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <input
+                  type="url"
+                  value={serverUrl}
+                  onChange={(e) => setServerUrl(e.target.value)}
+                  placeholder="https://sync.portus.local"
+                  className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                />
+                <input
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="operator@example.com"
+                  className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                />
+                <input
+                  type="password"
+                  value={masterPassword}
+                  onChange={(e) => setMasterPassword(e.target.value)}
+                  placeholder="Master password for E2EE derivation"
+                  className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                />
+                <input
+                  type="text"
+                  value={deviceName}
+                  onChange={(e) => setDeviceName(e.target.value)}
+                  placeholder="Device Name"
+                  className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                  <ShieldAlert className="h-3.5 w-3.5 text-emerald-400" />
+                  Master password derives keys locally; server stores AES-GCM
+                  ciphertext only.
+                </span>
+                <button
+                  type="submit"
+                  disabled={syncBusy}
+                  className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                >
+                  {syncBusy
+                    ? "Connecting..."
+                    : syncMode === "register"
+                      ? "Register & Sync"
+                      : "Sign In & Sync"}
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+
+        {/* Custom Updater & About */}
+        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <ArrowUpCircle className="h-4 w-4 text-sky-400" />
+              Updates &amp; About Portus
+            </div>
+            <div className="rounded-md border border-slate-800 bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-slate-300">
+              v{platform?.appVersion ?? "0.1.0"} • {platform?.os ?? "desktop"} (
+              {platform?.arch ?? "x86_64"})
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs text-slate-300">
+                Custom Self-Hosted Updater Server URL (optional)
+              </label>
+              <input
+                type="url"
+                value={settings.customUpdaterUrl}
+                onChange={(e) =>
+                  void handleAppearanceSave({
+                    customUpdaterUrl: e.target.value,
+                  })
+                }
+                placeholder="https://updates.example.com"
+                className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+              />
+            </div>
+
+            <div className="flex items-end justify-between gap-3">
+              <label className="flex items-center gap-2 pb-2 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={settings.autoCheckUpdates}
+                  onChange={(e) =>
+                    void handleAppearanceSave({
+                      autoCheckUpdates: e.target.checked,
+                    })
+                  }
+                  className="accent-sky-500"
+                />
+                Auto-check updates on desktop startup
+              </label>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-3">
+            <span className="text-xs text-slate-400">
+              {updater.statusMessage ||
+                "Signed updates verified with Ed25519 minisign public key."}
+            </span>
+            <button
+              type="button"
+              disabled={updater.checking}
+              onClick={() => void updater.checkForUpdates({ silent: false })}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#161c2c] px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-[#1e263b] disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  updater.checking ? "animate-spin" : ""
+                }`}
+              />
+              {updater.checking ? "Checking..." : "Check for Updates"}
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};

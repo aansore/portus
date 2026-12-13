@@ -1,0 +1,563 @@
+package auth
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/mail"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/aansore/portus/server/internal/models"
+	"github.com/aansore/portus/server/internal/storage"
+	"github.com/gofiber/fiber/v2"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
+	"golang.org/x/crypto/argon2"
+)
+
+const (
+	LocalUserID   = "user_id"
+	LocalDeviceID = "device_id"
+
+	argonMemoryKiB   uint32 = 19456 // 19 MiB (OWASP recommended baseline)
+	argonIterations  uint32 = 2
+	argonParallelism uint8  = 1
+	argonSaltLen            = 16
+	argonKeyLen      uint32 = 32
+)
+
+// DeviceCloseHook is called when a device is revoked or logs out so active WebSockets are terminated.
+type DeviceCloseHook func(userID, deviceID string)
+
+// Claims defines JWT payload claims including user_id and device_id.
+type Claims struct {
+	UserID   string `json:"user_id"`
+	DeviceID string `json:"device_id"`
+	jwt.RegisteredClaims
+}
+
+// Service implements authentication, Argon2id verifier hashing, JWTs, refresh rotation, and device management.
+type Service struct {
+	store           storage.Store
+	jwtSecret       []byte
+	accessTokenTTL  time.Duration
+	refreshTokenTTL time.Duration
+	onDeviceRevoked DeviceCloseHook
+}
+
+// NewService constructs an auth Service.
+func NewService(store storage.Store, jwtSecret string, accessTTL, refreshTTL time.Duration, onDeviceRevoked DeviceCloseHook) *Service {
+	return &Service{
+		store:           store,
+		jwtSecret:       []byte(jwtSecret),
+		accessTokenTTL:  accessTTL,
+		refreshTokenTTL: refreshTTL,
+		onDeviceRevoked: onDeviceRevoked,
+	}
+}
+
+// HashVerifier hashes the client-supplied auth_verifier using Argon2id with a random salt.
+func HashVerifier(verifier string) (string, error) {
+	salt := make([]byte, argonSaltLen)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	hash := argon2.IDKey([]byte(verifier), salt, argonIterations, argonMemoryKiB, argonParallelism, argonKeyLen)
+	b64Salt := base64.RawStdEncoding.EncodeToString(salt)
+	b64Hash := base64.RawStdEncoding.EncodeToString(hash)
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
+		argon2.Version, argonMemoryKiB, argonIterations, argonParallelism, b64Salt, b64Hash), nil
+}
+
+// VerifyVerifier checks a plaintext auth_verifier against a PHC-encoded Argon2id hash.
+func VerifyVerifier(verifier, encodedHash string) (bool, error) {
+	parts := strings.Split(encodedHash, "$")
+	if len(parts) != 6 || parts[1] != "argon2id" {
+		return false, fmt.Errorf("invalid argon2id hash format")
+	}
+
+	var version int
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
+		return false, fmt.Errorf("unsupported argon2id version")
+	}
+
+	var memory, iterations uint32
+	var parallelism uint8
+	for _, kv := range strings.Split(parts[3], ",") {
+		pair := strings.SplitN(kv, "=", 2)
+		if len(pair) != 2 {
+			return false, fmt.Errorf("malformed argon2id params")
+		}
+		val, err := strconv.ParseUint(pair[1], 10, 32)
+		if err != nil {
+			return false, fmt.Errorf("malformed argon2id param value: %w", err)
+		}
+		switch pair[0] {
+		case "m":
+			memory = uint32(val)
+		case "t":
+			iterations = uint32(val)
+		case "p":
+			parallelism = uint8(val)
+		}
+	}
+	if memory == 0 || iterations == 0 || parallelism == 0 {
+		return false, fmt.Errorf("invalid argon2id parameters")
+	}
+
+	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
+	if err != nil {
+		return false, fmt.Errorf("decode argon2id salt: %w", err)
+	}
+	expectedHash, err := base64.RawStdEncoding.DecodeString(parts[5])
+	if err != nil {
+		return false, fmt.Errorf("decode argon2id hash: %w", err)
+	}
+
+	computed := argon2.IDKey([]byte(verifier), salt, iterations, memory, parallelism, uint32(len(expectedHash)))
+	return subtle.ConstantTimeCompare(computed, expectedHash) == 1, nil
+}
+
+// SignAccessToken creates an HS256 JWT containing user_id and device_id.
+func (s *Service) SignAccessToken(userID, deviceID string) (string, error) {
+	now := time.Now().UTC()
+	claims := Claims{
+		UserID:   userID,
+		DeviceID: deviceID,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   userID,
+			ID:        uuid.NewString(),
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(s.accessTokenTTL)),
+		},
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return tok.SignedString(s.jwtSecret)
+}
+
+// ParseAccessToken validates an HS256 JWT and returns its claims.
+func (s *Service) ParseAccessToken(tokenString string) (*Claims, error) {
+	tok, err := jwt.ParseWithClaims(
+		tokenString,
+		&Claims{},
+		func(t *jwt.Token) (any, error) {
+			if t.Method != jwt.SigningMethodHS256 {
+				return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+			}
+			return s.jwtSecret, nil
+		},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+	)
+	if err != nil {
+		return nil, err
+	}
+	claims, ok := tok.Claims.(*Claims)
+	if !ok || !tok.Valid || claims.UserID == "" || claims.DeviceID == "" {
+		return nil, fmt.Errorf("invalid token claims")
+	}
+	return claims, nil
+}
+
+// RequireAuth returns Fiber middleware enforcing JWT validity and non-revoked device status.
+func (s *Service) RequireAuth(allowQueryToken bool) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		tokenStr := extractBearerToken(c.Get("Authorization"))
+		if tokenStr == "" && allowQueryToken {
+			tokenStr = strings.TrimSpace(c.Query("token"))
+		}
+		if tokenStr == "" {
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "missing authentication token"})
+		}
+
+		claims, err := s.ParseAccessToken(tokenStr)
+		if err != nil {
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "invalid or expired token"})
+		}
+
+		device, err := s.store.GetDevice(c.UserContext(), claims.DeviceID)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "device not found"})
+			}
+			return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "internal server error"})
+		}
+
+		if device.UserID != claims.UserID || device.Revoked {
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "device has been revoked"})
+		}
+
+		now := time.Now().UTC()
+		if now.Sub(device.LastSeenAt) > time.Minute {
+			_ = s.store.TouchDevice(c.UserContext(), device.ID, now)
+		}
+
+		c.Locals(LocalUserID, claims.UserID)
+		c.Locals(LocalDeviceID, claims.DeviceID)
+		return c.Next()
+	}
+}
+
+// Register handles POST /api/v1/auth/register.
+func (s *Service) Register(c *fiber.Ctx) error {
+	var req models.RegisterRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "invalid request body"})
+	}
+
+	email, ok := normalizeEmail(req.Email)
+	if !ok {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "invalid email address"})
+	}
+	if strings.TrimSpace(req.AuthVerifier) == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "auth_verifier is required"})
+	}
+	if strings.TrimSpace(req.KdfSalt) == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "kdf_salt is required"})
+	}
+	if req.KdfParams.MemoryKiB == 0 || req.KdfParams.Iterations == 0 || req.KdfParams.Parallelism == 0 {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "kdf_params values must be positive"})
+	}
+
+	verifierHash, err := HashVerifier(req.AuthVerifier)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to process credentials"})
+	}
+
+	rawRefresh, refreshHash, err := generateRefreshToken()
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to generate refresh token"})
+	}
+
+	now := time.Now().UTC()
+	userID := uuid.NewString()
+	deviceID := uuid.NewString()
+
+	user := models.User{
+		ID:           userID,
+		Email:        email,
+		VerifierHash: verifierHash,
+		KdfSalt:      req.KdfSalt,
+		KdfParams:    req.KdfParams,
+		SyncCursor:   0,
+		CreatedAt:    now,
+	}
+
+	device := models.Device{
+		ID:         deviceID,
+		UserID:     userID,
+		Name:       fallbackStr(req.DeviceName, "Unknown Device"),
+		Platform:   fallbackStr(req.Platform, "unknown"),
+		OSVersion:  strings.TrimSpace(req.OSVersion),
+		AppVersion: strings.TrimSpace(req.AppVersion),
+		LastSeenAt: now,
+		CreatedAt:  now,
+		Revoked:    false,
+	}
+
+	rt := models.RefreshToken{
+		ID:        uuid.NewString(),
+		UserID:    userID,
+		DeviceID:  deviceID,
+		TokenHash: refreshHash,
+		ExpiresAt: now.Add(s.refreshTokenTTL),
+		Revoked:   false,
+		CreatedAt: now,
+	}
+
+	if err := s.store.CreateUserWithDeviceAndToken(c.UserContext(), user, device, rt); err != nil {
+		if errors.Is(err, storage.ErrConflict) {
+			return c.Status(fiber.StatusConflict).JSON(models.ErrorResponse{Error: "email already registered"})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to create user"})
+	}
+
+	accessToken, err := s.SignAccessToken(userID, deviceID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to sign access token"})
+	}
+
+	return c.Status(fiber.StatusCreated).JSON(models.AuthResponse{
+		UserID:       userID,
+		DeviceID:     deviceID,
+		KdfSalt:      user.KdfSalt,
+		KdfParams:    user.KdfParams,
+		AccessToken:  accessToken,
+		RefreshToken: rawRefresh,
+		ExpiresIn:    int64(s.accessTokenTTL.Seconds()),
+	})
+}
+
+// GetKdfParams handles POST /api/v1/auth/kdf-params.
+func (s *Service) GetKdfParams(c *fiber.Ctx) error {
+	var req models.KdfParamsRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "invalid request body"})
+	}
+
+	email, ok := normalizeEmail(req.Email)
+	if !ok {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "invalid email address"})
+	}
+
+	user, err := s.store.GetUserByEmail(c.UserContext(), email)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return c.Status(fiber.StatusNotFound).JSON(models.ErrorResponse{Error: "user not found"})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "internal server error"})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(models.KdfParamsResponse{
+		KdfSalt:   user.KdfSalt,
+		KdfParams: user.KdfParams,
+	})
+}
+
+// Login handles POST /api/v1/auth/login.
+func (s *Service) Login(c *fiber.Ctx) error {
+	var req models.LoginRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "invalid request body"})
+	}
+
+	email, ok := normalizeEmail(req.Email)
+	if !ok || strings.TrimSpace(req.AuthVerifier) == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "email and auth_verifier are required"})
+	}
+
+	user, err := s.store.GetUserByEmail(c.UserContext(), email)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "invalid credentials"})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "internal server error"})
+	}
+
+	matched, err := VerifyVerifier(req.AuthVerifier, user.VerifierHash)
+	if err != nil || !matched {
+		return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "invalid credentials"})
+	}
+
+	rawRefresh, refreshHash, err := generateRefreshToken()
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to generate refresh token"})
+	}
+
+	now := time.Now().UTC()
+	deviceID := uuid.NewString()
+	device := models.Device{
+		ID:         deviceID,
+		UserID:     user.ID,
+		Name:       fallbackStr(req.DeviceName, "Unknown Device"),
+		Platform:   fallbackStr(req.Platform, "unknown"),
+		OSVersion:  strings.TrimSpace(req.OSVersion),
+		AppVersion: strings.TrimSpace(req.AppVersion),
+		LastSeenAt: now,
+		CreatedAt:  now,
+		Revoked:    false,
+	}
+
+	rt := models.RefreshToken{
+		ID:        uuid.NewString(),
+		UserID:    user.ID,
+		DeviceID:  deviceID,
+		TokenHash: refreshHash,
+		ExpiresAt: now.Add(s.refreshTokenTTL),
+		Revoked:   false,
+		CreatedAt: now,
+	}
+
+	if err := s.store.CreateDeviceAndToken(c.UserContext(), device, rt); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to create session"})
+	}
+
+	accessToken, err := s.SignAccessToken(user.ID, deviceID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to sign access token"})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(models.AuthResponse{
+		UserID:       user.ID,
+		DeviceID:     deviceID,
+		KdfSalt:      user.KdfSalt,
+		KdfParams:    user.KdfParams,
+		AccessToken:  accessToken,
+		RefreshToken: rawRefresh,
+		ExpiresIn:    int64(s.accessTokenTTL.Seconds()),
+	})
+}
+
+// Refresh handles POST /api/v1/auth/refresh with single-use opaque refresh token rotation.
+func (s *Service) Refresh(c *fiber.Ctx) error {
+	var req models.RefreshRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "invalid request body"})
+	}
+
+	rawOld := strings.TrimSpace(req.RefreshToken)
+	if rawOld == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "refresh_token is required"})
+	}
+
+	oldHash := hashToken(rawOld)
+	newRaw, newHash, err := generateRefreshToken()
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to generate refresh token"})
+	}
+
+	now := time.Now().UTC()
+	newRT := models.RefreshToken{
+		ID:        uuid.NewString(),
+		TokenHash: newHash,
+		ExpiresAt: now.Add(s.refreshTokenTTL),
+		Revoked:   false,
+		CreatedAt: now,
+	}
+
+	userID, deviceID, err := s.store.RotateRefreshToken(c.UserContext(), oldHash, newRT)
+	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrNotFound),
+			errors.Is(err, storage.ErrTokenRevoked),
+			errors.Is(err, storage.ErrTokenExpired),
+			errors.Is(err, storage.ErrDeviceRevoked):
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "invalid or expired refresh token"})
+		default:
+			return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "internal server error"})
+		}
+	}
+
+	accessToken, err := s.SignAccessToken(userID, deviceID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to sign access token"})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(models.RefreshResponse{
+		AccessToken:  accessToken,
+		RefreshToken: newRaw,
+		ExpiresIn:    int64(s.accessTokenTTL.Seconds()),
+	})
+}
+
+// Logout handles POST /api/v1/auth/logout.
+func (s *Service) Logout(c *fiber.Ctx) error {
+	userID, _ := c.Locals(LocalUserID).(string)
+	deviceID, _ := c.Locals(LocalDeviceID).(string)
+
+	if err := s.store.LogoutDevice(c.UserContext(), userID, deviceID); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return c.SendStatus(fiber.StatusNoContent)
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "internal server error"})
+	}
+
+	if s.onDeviceRevoked != nil {
+		s.onDeviceRevoked(userID, deviceID)
+	}
+
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// ListDevices handles GET /api/v1/devices.
+func (s *Service) ListDevices(c *fiber.Ctx) error {
+	userID, _ := c.Locals(LocalUserID).(string)
+	currentDeviceID, _ := c.Locals(LocalDeviceID).(string)
+
+	devices, err := s.store.ListDevicesByUser(c.UserContext(), userID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to list devices"})
+	}
+
+	out := make([]models.DeviceInfo, 0, len(devices))
+	for _, d := range devices {
+		out = append(out, models.DeviceInfo{
+			ID:         d.ID,
+			Name:       d.Name,
+			Platform:   d.Platform,
+			OSVersion:  d.OSVersion,
+			AppVersion: d.AppVersion,
+			LastSeenAt: d.LastSeenAt,
+			CreatedAt:  d.CreatedAt,
+			Revoked:    d.Revoked,
+			IsCurrent:  d.ID == currentDeviceID,
+		})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(models.DevicesResponse{Devices: out})
+}
+
+// RevokeDevice handles DELETE /api/v1/devices/:id.
+func (s *Service) RevokeDevice(c *fiber.Ctx) error {
+	userID, _ := c.Locals(LocalUserID).(string)
+	targetID := strings.TrimSpace(c.Params("id"))
+	if targetID == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "device id is required"})
+	}
+
+	if err := s.store.RevokeDevice(c.UserContext(), userID, targetID); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return c.Status(fiber.StatusNotFound).JSON(models.ErrorResponse{Error: "device not found"})
+		}
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to revoke device"})
+	}
+
+	if s.onDeviceRevoked != nil {
+		s.onDeviceRevoked(userID, targetID)
+	}
+
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
+func generateRefreshToken() (raw string, hash string, err error) {
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", "", err
+	}
+	raw = base64.RawURLEncoding.EncodeToString(buf)
+	return raw, hashToken(raw), nil
+}
+
+func hashToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func extractBearerToken(header string) string {
+	if header == "" {
+		return ""
+	}
+	parts := strings.SplitN(strings.TrimSpace(header), " ", 2)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(parts[1])
+}
+
+func normalizeEmail(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(strings.ToLower(raw))
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n<>") {
+		return "", false
+	}
+	addr, err := mail.ParseAddress(trimmed)
+	if err != nil || addr.Address != trimmed {
+		return "", false
+	}
+	atIdx := strings.IndexByte(trimmed, '@')
+	if atIdx <= 0 || atIdx >= len(trimmed)-1 {
+		return "", false
+	}
+	return trimmed, true
+}
+
+func fallbackStr(val, def string) string {
+	if trimmed := strings.TrimSpace(val); trimmed != "" {
+		return trimmed
+	}
+	return def
+}

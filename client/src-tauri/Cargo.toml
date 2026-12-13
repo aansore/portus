@@ -1,0 +1,44 @@
+[package]
+name = "portus"
+version = "0.1.0"
+description = "Portus - Self-Hosted E2EE Cross-Platform SSH, Mosh, SFTP & Tunnel Client"
+authors = ["Portus"]
+edition = "2021"
+
+[lib]
+name = "portus_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-process = "2"
+russh = "0.49"
+russh-keys = "0.49"
+russh-sftp = "2.0.8"
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
+argon2 = "0.5"
+aes-gcm = "0.10"
+sha2 = "0.10"
+hkdf = "0.12"
+zeroize = { version = "1", features = ["derive"] }
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2"
+async-trait = "0.1"
+futures-util = "0.3"
+dirs = "5"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
+portable-pty = "0.9"

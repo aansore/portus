@@ -1,0 +1,608 @@
+use std::{collections::HashMap, sync::Arc};
+
+use tauri::{AppHandle, State};
+
+use crate::{
+    crypto::generate_ed25519_keypair,
+    error::Result,
+    models::{
+        AppSettings, ConnectionHistory, Host, HostGroup, KeyDeployResult, PlatformInfo,
+        PortForwardRule, SftpListResult, SftpOpenResult, Snippet, SnippetExecHostResult,
+        SshConfigImportResult, SshKey, SyncDevice, SyncResult, SyncStatus, TerminalSessionInfo,
+        TunnelStats, UpdateInfo, VaultStatus,
+    },
+    mosh, pty,
+    sftp::SftpManager,
+    ssh::{
+        deploy_public_key_to_host, exec_snippet_on_hosts, open_ssh_terminal_session,
+        TerminalRegistry,
+    },
+    storage::VaultStorage,
+    sync::SyncManager,
+    tunnel::TunnelManager,
+    updater,
+};
+
+pub struct AppState {
+    pub storage: Arc<VaultStorage>,
+    pub terminals: Arc<TerminalRegistry>,
+    pub sftp: Arc<SftpManager>,
+    pub tunnels: Arc<TunnelManager>,
+    pub sync: Arc<SyncManager>,
+}
+
+// ============================================================================
+// Vault Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn vault_status(state: State<'_, AppState>) -> Result<VaultStatus> {
+    state.storage.vault_status()
+}
+
+#[tauri::command]
+pub async fn vault_setup(
+    state: State<'_, AppState>,
+    master_password: String,
+) -> Result<VaultStatus> {
+    state.storage.setup_vault(&master_password)
+}
+
+#[tauri::command]
+pub async fn vault_unlock(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    master_password: String,
+) -> Result<VaultStatus> {
+    let status = state.storage.unlock_vault(&master_password)?;
+    state.sync.ensure_ws_listener(app).await;
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn vault_unlock_biometric(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VaultStatus> {
+    let status = state.storage.unlock_biometric()?;
+    state.sync.ensure_ws_listener(app).await;
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn vault_set_biometric(state: State<'_, AppState>, enabled: bool) -> Result<VaultStatus> {
+    state.storage.set_biometric(enabled)
+}
+
+#[tauri::command]
+pub async fn vault_lock(state: State<'_, AppState>) -> Result<VaultStatus> {
+    state.sync.stop_ws_listener().await;
+    state.storage.lock_vault()
+}
+
+// ============================================================================
+// Hosts / Groups / History / SSH Config Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn host_list(state: State<'_, AppState>) -> Result<Vec<Host>> {
+    state.storage.host_list()
+}
+
+#[tauri::command]
+pub async fn host_save(state: State<'_, AppState>, host: Host) -> Result<Host> {
+    state.storage.host_save(host)
+}
+
+#[tauri::command]
+pub async fn host_delete(state: State<'_, AppState>, id: String) -> Result<()> {
+    state.storage.host_delete(&id)
+}
+
+#[tauri::command]
+pub async fn group_list(state: State<'_, AppState>) -> Result<Vec<HostGroup>> {
+    state.storage.group_list()
+}
+
+#[tauri::command]
+pub async fn group_save(state: State<'_, AppState>, group: HostGroup) -> Result<HostGroup> {
+    state.storage.group_save(group)
+}
+
+#[tauri::command]
+pub async fn group_delete(state: State<'_, AppState>, id: String) -> Result<()> {
+    state.storage.group_delete(&id)
+}
+
+#[tauri::command]
+pub async fn history_list(
+    state: State<'_, AppState>,
+    limit: usize,
+) -> Result<Vec<ConnectionHistory>> {
+    state.storage.history_list(limit)
+}
+
+#[tauri::command]
+pub async fn ssh_config_import(
+    state: State<'_, AppState>,
+    content: String,
+) -> Result<SshConfigImportResult> {
+    state.storage.ssh_config_import(&content)
+}
+
+#[tauri::command]
+pub async fn ssh_config_export(state: State<'_, AppState>) -> Result<String> {
+    state.storage.ssh_config_export()
+}
+
+// ============================================================================
+// Keychain Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn key_list(state: State<'_, AppState>) -> Result<Vec<SshKey>> {
+    state.storage.key_list()
+}
+
+#[tauri::command]
+pub async fn key_save(state: State<'_, AppState>, key: SshKey) -> Result<SshKey> {
+    state.storage.key_save(key)
+}
+
+#[tauri::command]
+pub async fn key_delete(state: State<'_, AppState>, id: String) -> Result<()> {
+    state.storage.key_delete(&id)
+}
+
+#[tauri::command]
+pub async fn key_generate_ed25519(
+    state: State<'_, AppState>,
+    name: String,
+    passphrase: Option<String>,
+    comment: Option<String>,
+) -> Result<SshKey> {
+    let generated = generate_ed25519_keypair(passphrase.as_deref(), comment.as_deref())?;
+    let key = SshKey {
+        id: String::new(),
+        name,
+        key_type: "ed25519".to_string(),
+        public_key: generated.public_key,
+        private_key: generated.private_key,
+        passphrase: passphrase.filter(|s| !s.is_empty()),
+        certificate: None,
+        fingerprint: generated.fingerprint,
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+    state.storage.key_save(key)
+}
+
+#[tauri::command]
+pub async fn key_deploy_public_key(
+    state: State<'_, AppState>,
+    host_id: String,
+    key_id: String,
+) -> Result<KeyDeployResult> {
+    deploy_public_key_to_host(state.storage.clone(), &host_id, &key_id).await
+}
+
+// ============================================================================
+// Snippets Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn snippet_list(state: State<'_, AppState>) -> Result<Vec<Snippet>> {
+    state.storage.snippet_list()
+}
+
+#[tauri::command]
+pub async fn snippet_save(state: State<'_, AppState>, snippet: Snippet) -> Result<Snippet> {
+    state.storage.snippet_save(snippet)
+}
+
+#[tauri::command]
+pub async fn snippet_delete(state: State<'_, AppState>, id: String) -> Result<()> {
+    state.storage.snippet_delete(&id)
+}
+
+#[tauri::command]
+pub async fn snippet_exec_on_hosts(
+    state: State<'_, AppState>,
+    snippet_id: String,
+    host_ids: Vec<String>,
+    variables: HashMap<String, String>,
+) -> Result<Vec<SnippetExecHostResult>> {
+    exec_snippet_on_hosts(state.storage.clone(), &snippet_id, host_ids, variables).await
+}
+
+// ============================================================================
+// Terminal Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn ssh_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    host_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<TerminalSessionInfo> {
+    let host = state.storage.host_get(&host_id)?;
+    open_ssh_terminal_session(
+        app,
+        state.storage.clone(),
+        state.terminals.clone(),
+        host,
+        cols,
+        rows,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn local_pty_open(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    shell: Option<String>,
+    cols: u16,
+    rows: u16,
+) -> Result<TerminalSessionInfo> {
+    pty::open_local_pty(app, state.terminals.clone(), shell, cols, rows)
+}
+
+#[tauri::command]
+pub async fn mosh_connect(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    host_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<TerminalSessionInfo> {
+    mosh::connect_mosh_session(
+        app,
+        state.storage.clone(),
+        state.terminals.clone(),
+        &host_id,
+        cols,
+        rows,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn terminal_write(
+    state: State<'_, AppState>,
+    session_id: String,
+    data: String,
+) -> Result<()> {
+    state.terminals.write(&session_id, &data)
+}
+
+#[tauri::command]
+pub async fn terminal_broadcast_write(
+    state: State<'_, AppState>,
+    session_ids: Vec<String>,
+    data: String,
+) -> Result<()> {
+    state.terminals.broadcast_write(&session_ids, &data)
+}
+
+#[tauri::command]
+pub async fn terminal_resize(
+    state: State<'_, AppState>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<()> {
+    state.terminals.resize(&session_id, cols, rows)
+}
+
+#[tauri::command]
+pub async fn terminal_close(state: State<'_, AppState>, session_id: String) -> Result<()> {
+    state.terminals.close(&session_id)
+}
+
+// ============================================================================
+// SFTP Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn sftp_open(state: State<'_, AppState>, host_id: String) -> Result<SftpOpenResult> {
+    state.sftp.open(state.storage.clone(), &host_id).await
+}
+
+#[tauri::command]
+pub async fn sftp_close(state: State<'_, AppState>, sftp_id: String) -> Result<()> {
+    state.sftp.close(&sftp_id).await
+}
+
+#[tauri::command]
+pub async fn sftp_list_dir(
+    state: State<'_, AppState>,
+    sftp_id: String,
+    path: String,
+) -> Result<SftpListResult> {
+    state.sftp.list_dir(&sftp_id, &path).await
+}
+
+#[tauri::command]
+pub async fn sftp_list_local_dir(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<SftpListResult> {
+    state.sftp.list_local_dir(path)
+}
+
+#[tauri::command]
+pub async fn sftp_read_text(
+    state: State<'_, AppState>,
+    sftp_id: String,
+    remote_path: String,
+) -> Result<String> {
+    state.sftp.read_text(&sftp_id, &remote_path).await
+}
+
+#[tauri::command]
+pub async fn sftp_write_text(
+    state: State<'_, AppState>,
+    sftp_id: String,
+    remote_path: String,
+    content: String,
+) -> Result<()> {
+    state
+        .sftp
+        .write_text(&sftp_id, &remote_path, &content)
+        .await
+}
+
+#[tauri::command]
+pub async fn sftp_mkdir(
+    state: State<'_, AppState>,
+    sftp_id: String,
+    remote_path: String,
+) -> Result<()> {
+    state.sftp.mkdir(&sftp_id, &remote_path).await
+}
+
+#[tauri::command]
+pub async fn sftp_rename(
+    state: State<'_, AppState>,
+    sftp_id: String,
+    old_path: String,
+    new_path: String,
+) -> Result<()> {
+    state.sftp.rename(&sftp_id, &old_path, &new_path).await
+}
+
+#[tauri::command]
+pub async fn sftp_delete(
+    state: State<'_, AppState>,
+    sftp_id: String,
+    remote_path: String,
+    is_dir: bool,
+) -> Result<()> {
+    state.sftp.delete(&sftp_id, &remote_path, is_dir).await
+}
+
+#[tauri::command]
+pub async fn sftp_chmod(
+    state: State<'_, AppState>,
+    sftp_id: String,
+    remote_path: String,
+    mode: u32,
+) -> Result<()> {
+    state.sftp.chmod(&sftp_id, &remote_path, mode).await
+}
+
+#[tauri::command]
+pub async fn sftp_upload(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    sftp_id: String,
+    transfer_id: String,
+    local_path: String,
+    remote_path: String,
+    resume: bool,
+) -> Result<()> {
+    state
+        .sftp
+        .upload(
+            app,
+            &sftp_id,
+            &transfer_id,
+            &local_path,
+            &remote_path,
+            resume,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn sftp_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    sftp_id: String,
+    transfer_id: String,
+    remote_path: String,
+    local_path: String,
+    resume: bool,
+) -> Result<()> {
+    state
+        .sftp
+        .download(
+            app,
+            &sftp_id,
+            &transfer_id,
+            &remote_path,
+            &local_path,
+            resume,
+        )
+        .await
+}
+
+// ============================================================================
+// Tunnel Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn tunnel_rule_list(state: State<'_, AppState>) -> Result<Vec<PortForwardRule>> {
+    state.storage.tunnel_rule_list()
+}
+
+#[tauri::command]
+pub async fn tunnel_rule_save(
+    state: State<'_, AppState>,
+    rule: PortForwardRule,
+) -> Result<PortForwardRule> {
+    state.storage.tunnel_rule_save(rule)
+}
+
+#[tauri::command]
+pub async fn tunnel_rule_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<()> {
+    let _ = state.tunnels.stop(app, &id).await;
+    state.storage.tunnel_rule_delete(&id)
+}
+
+#[tauri::command]
+pub async fn tunnel_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rule_id: String,
+) -> Result<TunnelStats> {
+    state
+        .tunnels
+        .start(app, state.storage.clone(), &rule_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn tunnel_stop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rule_id: String,
+) -> Result<TunnelStats> {
+    state.tunnels.stop(app, &rule_id).await
+}
+
+#[tauri::command]
+pub async fn tunnel_status_list(state: State<'_, AppState>) -> Result<Vec<TunnelStats>> {
+    state.tunnels.status_list(&state.storage)
+}
+
+// ============================================================================
+// Sync Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn sync_register(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_url: String,
+    email: String,
+    master_password: String,
+    device_name: String,
+) -> Result<SyncStatus> {
+    state
+        .sync
+        .register(app, server_url, email, master_password, device_name)
+        .await
+}
+
+#[tauri::command]
+pub async fn sync_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_url: String,
+    email: String,
+    master_password: String,
+    device_name: String,
+) -> Result<SyncStatus> {
+    state
+        .sync
+        .login(app, server_url, email, master_password, device_name)
+        .await
+}
+
+#[tauri::command]
+pub async fn sync_logout(state: State<'_, AppState>) -> Result<SyncStatus> {
+    state.sync.logout().await
+}
+
+#[tauri::command]
+pub async fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<SyncResult> {
+    state.sync.sync_now(app).await
+}
+
+#[tauri::command]
+pub async fn sync_status(state: State<'_, AppState>) -> Result<SyncStatus> {
+    state.sync.status().await
+}
+
+#[tauri::command]
+pub async fn sync_list_devices(state: State<'_, AppState>) -> Result<Vec<SyncDevice>> {
+    state.sync.list_devices().await
+}
+
+#[tauri::command]
+pub async fn sync_revoke_device(state: State<'_, AppState>, device_id: String) -> Result<()> {
+    state.sync.revoke_device(&device_id).await
+}
+
+// ============================================================================
+// Settings / Updater / Platform Commands
+// ============================================================================
+
+#[tauri::command]
+pub async fn settings_get(state: State<'_, AppState>) -> Result<AppSettings> {
+    state.storage.settings_get()
+}
+
+#[tauri::command]
+pub async fn settings_save(
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<AppSettings> {
+    state.storage.settings_save(settings)
+}
+
+#[tauri::command]
+pub async fn updater_check(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_url: Option<String>,
+) -> Result<UpdateInfo> {
+    let settings = state
+        .storage
+        .settings_get()
+        .unwrap_or_else(|_| AppSettings::default());
+    updater::check_for_updates(&app, server_url, &settings).await
+}
+
+#[tauri::command]
+pub async fn updater_download_and_install(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    server_url: Option<String>,
+) -> Result<()> {
+    let settings = state
+        .storage
+        .settings_get()
+        .unwrap_or_else(|_| AppSettings::default());
+    updater::download_and_install(&app, server_url, &settings).await
+}
+
+#[tauri::command]
+pub async fn app_platform_info(app: AppHandle) -> Result<PlatformInfo> {
+    let is_mobile = cfg!(any(target_os = "android", target_os = "ios"));
+    Ok(PlatformInfo {
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        is_mobile,
+        is_desktop: !is_mobile,
+        app_version: app.package_info().version.to_string(),
+    })
+}

@@ -1,0 +1,128 @@
+pub mod biometry;
+pub mod commands;
+pub mod crypto;
+pub mod error;
+pub mod models;
+pub mod mosh;
+pub mod pty;
+pub mod sftp;
+pub mod ssh;
+pub mod storage;
+pub mod sync;
+pub mod tunnel;
+pub mod updater;
+
+use std::sync::Arc;
+
+use tauri::Manager;
+
+use crate::{
+    commands::AppState, sftp::SftpManager, ssh::TerminalRegistry, storage::VaultStorage,
+    sync::SyncManager, tunnel::TunnelManager,
+};
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default().plugin(tauri_plugin_process::init());
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+
+    builder
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir().unwrap_or_else(|_| {
+                dirs::data_dir()
+                    .unwrap_or_else(|| std::path::PathBuf::from("."))
+                    .join("portus")
+            });
+
+            let storage = Arc::new(VaultStorage::new(data_dir)?);
+            let terminals = Arc::new(TerminalRegistry::new());
+            let sftp = Arc::new(SftpManager::new());
+            let tunnels = Arc::new(TunnelManager::new());
+            let sync = Arc::new(SyncManager::new(storage.clone()));
+
+            app.manage(AppState {
+                storage,
+                terminals,
+                sftp,
+                tunnels,
+                sync,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            // Vault
+            commands::vault_status,
+            commands::vault_setup,
+            commands::vault_unlock,
+            commands::vault_unlock_biometric,
+            commands::vault_set_biometric,
+            commands::vault_lock,
+            // Hosts / Groups / History / SSH Config
+            commands::host_list,
+            commands::host_save,
+            commands::host_delete,
+            commands::group_list,
+            commands::group_save,
+            commands::group_delete,
+            commands::history_list,
+            commands::ssh_config_import,
+            commands::ssh_config_export,
+            // Keychain
+            commands::key_list,
+            commands::key_save,
+            commands::key_delete,
+            commands::key_generate_ed25519,
+            commands::key_deploy_public_key,
+            // Snippets
+            commands::snippet_list,
+            commands::snippet_save,
+            commands::snippet_delete,
+            commands::snippet_exec_on_hosts,
+            // Terminal
+            commands::ssh_connect,
+            commands::local_pty_open,
+            commands::mosh_connect,
+            commands::terminal_write,
+            commands::terminal_broadcast_write,
+            commands::terminal_resize,
+            commands::terminal_close,
+            // SFTP
+            commands::sftp_open,
+            commands::sftp_close,
+            commands::sftp_list_dir,
+            commands::sftp_list_local_dir,
+            commands::sftp_read_text,
+            commands::sftp_write_text,
+            commands::sftp_mkdir,
+            commands::sftp_rename,
+            commands::sftp_delete,
+            commands::sftp_chmod,
+            commands::sftp_upload,
+            commands::sftp_download,
+            // Tunnels
+            commands::tunnel_rule_list,
+            commands::tunnel_rule_save,
+            commands::tunnel_rule_delete,
+            commands::tunnel_start,
+            commands::tunnel_stop,
+            commands::tunnel_status_list,
+            // Sync
+            commands::sync_register,
+            commands::sync_login,
+            commands::sync_logout,
+            commands::sync_now,
+            commands::sync_status,
+            commands::sync_list_devices,
+            commands::sync_revoke_device,
+            // Settings / Updater / Platform
+            commands::settings_get,
+            commands::settings_save,
+            commands::updater_check,
+            commands::updater_download_and_install,
+            commands::app_platform_info,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Portus application");
+}

@@ -1,0 +1,553 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0; defaults to v<version> from tauri.conf.json)'
+        required: false
+        type: string
+        default: ''
+      prerelease:
+        description: 'Publish as a GitHub prerelease'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build-server-docker:
+    name: Server Docker (multi-arch)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            APP_VERSION=$(jq -r '.version' client/src-tauri/tauri.conf.json)
+            TAG="v${APP_VERSION}"
+          fi
+          VERSION="${TAG#v}"
+          PRERELEASE="false"
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          IS_LATEST="true"
+          if [ "$PRERELEASE" = "true" ]; then
+            IS_LATEST="false"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: docker_meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/portus-server
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=raw,value=${{ steps.meta.outputs.version }},enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=latest,enable=${{ steps.meta.outputs.is_latest == 'true' }}
+            type=sha,prefix=sha-
+
+      - name: Build and push multi-arch server image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./server
+          file: ./server/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.docker_meta.outputs.tags }}
+          labels: ${{ steps.docker_meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  build-desktop:
+    name: Desktop (${{ matrix.label }})
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x86_64
+            platform: ubuntu-22.04
+            args: ''
+          - label: Windows x86_64
+            platform: windows-latest
+            args: ''
+          - label: macOS Apple Silicon
+            platform: macos-latest
+            args: '--target aarch64-apple-darwin'
+          - label: macOS Intel
+            platform: macos-latest
+            args: '--target x86_64-apple-darwin'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            APP_VERSION=$(jq -r '.version' client/src-tauri/tauri.conf.json)
+            TAG="v${APP_VERSION}"
+          fi
+          PRERELEASE="false"
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux Tauri system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            patchelf \
+            libxdo-dev \
+            libssl-dev \
+            libfuse2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri
+
+      - name: Install frontend dependencies
+        working-directory: client
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Configure updater signing mode
+        id: signing
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "has_key=true" >> "$GITHUB_OUTPUT"
+            echo "extra_args=" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::TAURI_SIGNING_PRIVATE_KEY is not configured; building unsigned desktop installers without updater signatures."
+            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > client/src-tauri/tauri.unsigned.json
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
+            echo "extra_args=--config src-tauri/tauri.unsigned.json" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and upload desktop bundles
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        with:
+          projectPath: client
+          tagName: ${{ steps.meta.outputs.tag }}
+          releaseName: Portus ${{ steps.meta.outputs.tag }}
+          releaseBody: |
+            Portus ${{ steps.meta.outputs.tag }} release.
+
+            - Self-hosted Docker server image: `ghcr.io/${{ github.repository_owner }}/portus-server:${{ steps.meta.outputs.tag }}`
+            - Desktop installers (`.AppImage`, `.deb`, `.rpm`, `.msi`, `.exe`, `.dmg`) and mobile packages attached below.
+          releaseDraft: false
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          includeUpdaterJson: ${{ steps.signing.outputs.has_key == 'true' }}
+          retryAttempts: 3
+          args: ${{ matrix.args }} ${{ steps.signing.outputs.extra_args }}
+
+  build-android:
+    name: Android (.apk & .aab)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            APP_VERSION=$(jq -r '.version' client/src-tauri/tauri.conf.json)
+            TAG="v${APP_VERSION}"
+          fi
+          VERSION="${TAG#v}"
+          PRERELEASE="false"
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform, build-tools, and NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          NDK_DIR=$(ls -d "${SDK_ROOT}/ndk/"* | sort -V | tail -n 1)
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "$GITHUB_ENV"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Rust stable toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri
+
+      - name: Install frontend dependencies and build frontend
+        working-directory: client
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+          if [ ! -x node_modules/.bin/tauri ]; then
+            npm install --no-save @tauri-apps/cli@^2
+          fi
+          npm run build
+
+      - name: Initialize Tauri Android project
+        working-directory: client
+        run: npx tauri android init --ci
+
+      - name: Build Android APK and AAB
+        working-directory: client
+        run: npx tauri android build
+
+      - name: Package and sign Android artifacts
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-android
+
+          APK_SRC=$(find client/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1 || true)
+          AAB_SRC=$(find client/src-tauri/gen/android/app/build/outputs/bundle -type f -name '*.aab' | head -n 1 || true)
+
+          if [ -z "$APK_SRC" ] && [ -z "$AAB_SRC" ]; then
+            echo "No Android APK or AAB outputs found." >&2
+            exit 1
+          fi
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            KEYSTORE_FILE="${RUNNER_TEMP}/portus-release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
+
+            if [ -n "$APK_SRC" ]; then
+              "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 "$APK_SRC" "${RUNNER_TEMP}/aligned.apk"
+              "${BUILD_TOOLS_DIR}/apksigner" sign \
+                --ks "$KEYSTORE_FILE" \
+                --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+                --ks-key-alias "$ANDROID_KEY_ALIAS" \
+                --key-pass "pass:${KEY_PASS}" \
+                --out "dist-android/Portus_${VERSION}_universal.apk" \
+                "${RUNNER_TEMP}/aligned.apk"
+              "${BUILD_TOOLS_DIR}/apksigner" verify "dist-android/Portus_${VERSION}_universal.apk"
+            fi
+
+            if [ -n "$AAB_SRC" ]; then
+              cp "$AAB_SRC" "dist-android/Portus_${VERSION}_universal.aab"
+              jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+                -keystore "$KEYSTORE_FILE" \
+                -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+                -keypass "$KEY_PASS" \
+                "dist-android/Portus_${VERSION}_universal.aab" \
+                "$ANDROID_KEY_ALIAS"
+            fi
+          else
+            echo "::notice::ANDROID_KEYSTORE_BASE64 / keystore credentials are not set; publishing unsigned release .apk/.aab."
+            [ -n "$APK_SRC" ] && cp "$APK_SRC" "dist-android/Portus_${VERSION}_universal-unsigned.apk"
+            [ -n "$AAB_SRC" ] && cp "$AAB_SRC" "dist-android/Portus_${VERSION}_universal-unsigned.aab"
+          fi
+
+      - name: Clean up temporary Android keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/portus-release.keystore" "${RUNNER_TEMP}/aligned.apk"
+
+      - name: Upload Android artifacts to GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Portus ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          files: dist-android/*
+          fail_on_unmatched_files: true
+
+  build-ios:
+    name: iOS (.ipa)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            APP_VERSION=$(jq -r '.version' client/src-tauri/tauri.conf.json)
+            TAG="v${APP_VERSION}"
+          fi
+          VERSION="${TAG#v}"
+          PRERELEASE="false"
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Check Apple iOS signing secrets
+        id: apple_signing
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE_BASE64" ] && [ -n "$APPLE_PROVISIONING_PROFILE_BASE64" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Apple iOS signing secrets (APPLE_CERTIFICATE_BASE64, APPLE_PROVISIONING_PROFILE_BASE64, APPLE_TEAM_ID) are not configured; skipping signed .ipa build and export."
+          fi
+
+      - name: Set up Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Rust stable toolchain with iOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri
+
+      - name: Install frontend dependencies and build frontend
+        working-directory: client
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+          if [ ! -x node_modules/.bin/tauri ]; then
+            npm install --no-save @tauri-apps/cli@^2
+          fi
+          npm run build
+
+      - name: Initialize Tauri iOS project
+        working-directory: client
+        run: npx tauri ios init --ci
+
+      - name: Import Apple signing certificate and provisioning profile
+        if: steps.apple_signing.outputs.enabled == 'true'
+        id: keychain
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="${RUNNER_TEMP}/portus-ios-signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 24)
+          CERT_PATH="${RUNNER_TEMP}/apple-cert.p12"
+          PROFILE_SRC="${RUNNER_TEMP}/portus.mobileprovision"
+          PROFILE_PLIST="${RUNNER_TEMP}/profile.plist"
+
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+          printf '%s' "$APPLE_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_SRC"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          EXISTING_KEYCHAINS=$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $EXISTING_KEYCHAINS
+          security default-keychain -s "$KEYCHAIN_PATH"
+
+          security import "$CERT_PATH" \
+            -P "${APPLE_CERTIFICATE_PASSWORD:-}" \
+            -A -t cert -f pkcs12 \
+            -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security cms -D -i "$PROFILE_SRC" > "$PROFILE_PLIST"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print UUID' "$PROFILE_PLIST")
+          PROFILES_DIR="${HOME}/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILES_DIR"
+          cp "$PROFILE_SRC" "${PROFILES_DIR}/${PROFILE_UUID}.mobileprovision"
+
+          EXPORT_METHOD="app-store-connect"
+          if /usr/libexec/PlistBuddy -c 'Print ProvisionedDevices' "$PROFILE_PLIST" >/dev/null 2>&1; then
+            EXPORT_METHOD="ad-hoc"
+          elif /usr/libexec/PlistBuddy -c 'Print ProvisionsAllDevices' "$PROFILE_PLIST" >/dev/null 2>&1; then
+            EXPORT_METHOD="enterprise"
+          fi
+
+          printf '{"bundle":{"iOS":{"developmentTeam":"%s"}}}\n' "$APPLE_TEAM_ID" > client/src-tauri/tauri.ios.signing.json
+
+          echo "keychain_path=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+          echo "profile_uuid=$PROFILE_UUID" >> "$GITHUB_OUTPUT"
+          echo "export_method=$EXPORT_METHOD" >> "$GITHUB_OUTPUT"
+
+      - name: Build signed iOS IPA
+        if: steps.apple_signing.outputs.enabled == 'true'
+        working-directory: client
+        env:
+          IOS_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IOS_MOBILE_PROVISION: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          npx tauri ios build \
+            --export-method "${{ steps.keychain.outputs.export_method }}" \
+            --config src-tauri/tauri.ios.signing.json
+          mkdir -p ../dist-ios
+          IPA_SRC=$(find src-tauri/gen/apple -type f -name '*.ipa' | head -n 1 || true)
+          if [ -z "$IPA_SRC" ]; then
+            echo "Expected signed .ipa output was not produced." >&2
+            exit 1
+          fi
+          cp "$IPA_SRC" "../dist-ios/Portus_${VERSION}_ios.ipa"
+
+      - name: Upload iOS IPA to GitHub Release
+        if: steps.apple_signing.outputs.enabled == 'true'
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Portus ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          files: dist-ios/*.ipa
+          fail_on_unmatched_files: true
+
+      - name: Clean up temporary Apple signing keychain and profile
+        if: always() && steps.apple_signing.outputs.enabled == 'true'
+        run: |
+          if [ -n "${{ steps.keychain.outputs.keychain_path }}" ]; then
+            security delete-keychain "${{ steps.keychain.outputs.keychain_path }}" || true
+          fi
+          if [ -n "${{ steps.keychain.outputs.profile_uuid }}" ]; then
+            rm -f "${HOME}/Library/MobileDevice/Provisioning Profiles/${{ steps.keychain.outputs.profile_uuid }}.mobileprovision"
+          fi
+          rm -f "${RUNNER_TEMP}/apple-cert.p12" "${RUNNER_TEMP}/portus.mobileprovision" "${RUNNER_TEMP}/profile.plist" client/src-tauri/tauri.ios.signing.json

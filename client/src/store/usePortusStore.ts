@@ -1,0 +1,1113 @@
+import { create } from "zustand";
+import {
+  appPlatformInfo,
+  groupDelete,
+  groupList,
+  groupSave,
+  historyList,
+  hostDelete,
+  hostList,
+  hostSave,
+  keyDelete,
+  keyList,
+  keySave,
+  localPtyOpen,
+  moshConnect,
+  onSftpProgress,
+  onSyncUpdated,
+  onTerminalData,
+  onTerminalStatus,
+  onTunnelStats,
+  settingsGet,
+  settingsSave,
+  sftpDownload,
+  sftpUpload,
+  snippetDelete,
+  snippetList,
+  snippetSave,
+  sshConnect,
+  syncListDevices,
+  syncNow,
+  syncStatus as fetchSyncStatus,
+  terminalClose,
+  tunnelRuleDelete,
+  tunnelRuleList,
+  tunnelRuleSave,
+  tunnelStart,
+  tunnelStatusList,
+  tunnelStop,
+  vaultLock,
+  vaultSetup,
+  vaultStatus,
+  vaultUnlock,
+  vaultUnlockBiometric,
+} from "../lib/tauri";
+import { terminalStreamHub } from "../lib/terminalStreamHub";
+import type {
+  ActiveSection,
+  AppSettings,
+  ConnectionHistory,
+  Host,
+  HostGroup,
+  PlatformInfo,
+  PortForwardRule,
+  SftpProgressEvent,
+  SftpTransferItem,
+  Snippet,
+  SplitDirection,
+  SplitPaneNode,
+  SshKey,
+  SyncDevice,
+  SyncStatus,
+  TerminalSessionInfo,
+  TerminalSessionMeta,
+  TerminalTab,
+  TunnelStats,
+  VaultStatus,
+} from "../types";
+
+export interface ToastNotice {
+  id: string;
+  kind: "info" | "success" | "warning" | "error";
+  title: string;
+  message?: string;
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: "tokyo-night",
+  fontFamily: "JetBrains Mono, Fira Code, monospace",
+  fontSize: 14,
+  copyOnSelect: false,
+  scrollback: 5000,
+  customServerUrl: "",
+  customUpdaterUrl: "",
+  autoCheckUpdates: true,
+  virtualKeyboardKeys: [
+    "Esc",
+    "Tab",
+    "Ctrl",
+    "Alt",
+    "Up",
+    "Down",
+    "Left",
+    "Right",
+    "|",
+    "/",
+    "~",
+    "-",
+    "_",
+    "Home",
+    "End",
+  ],
+};
+
+function genId(prefix: string): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function collectSessionIds(node: SplitPaneNode): string[] {
+  if (node.type === "leaf") return [node.sessionId];
+  return [
+    ...collectSessionIds(node.first),
+    ...collectSessionIds(node.second),
+  ];
+}
+
+function collectPaneIds(node: SplitPaneNode): string[] {
+  if (node.type === "leaf") return [node.paneId];
+  return [...collectPaneIds(node.first), ...collectPaneIds(node.second)];
+}
+
+function splitLeafInTree(
+  node: SplitPaneNode,
+  targetPaneId: string,
+  direction: SplitDirection,
+  newPaneId: string,
+  newSessionId: string
+): SplitPaneNode {
+  if (node.type === "leaf") {
+    if (node.paneId !== targetPaneId) return node;
+    return {
+      type: "split",
+      id: genId("split"),
+      direction,
+      ratio: 0.5,
+      first: node,
+      second: {
+        type: "leaf",
+        paneId: newPaneId,
+        sessionId: newSessionId,
+      },
+    };
+  }
+  return {
+    ...node,
+    first: splitLeafInTree(
+      node.first,
+      targetPaneId,
+      direction,
+      newPaneId,
+      newSessionId
+    ),
+    second: splitLeafInTree(
+      node.second,
+      targetPaneId,
+      direction,
+      newPaneId,
+      newSessionId
+    ),
+  };
+}
+
+function updateRatioInTree(
+  node: SplitPaneNode,
+  splitId: string,
+  ratio: number
+): SplitPaneNode {
+  if (node.type === "leaf") return node;
+  const clamped = Math.min(0.85, Math.max(0.15, ratio));
+  if (node.id === splitId) {
+    return { ...node, ratio: clamped };
+  }
+  return {
+    ...node,
+    first: updateRatioInTree(node.first, splitId, clamped),
+    second: updateRatioInTree(node.second, splitId, clamped),
+  };
+}
+
+function removePaneFromTree(
+  node: SplitPaneNode,
+  targetPaneId: string
+): { node: SplitPaneNode | null; removedSessionId?: string } {
+  if (node.type === "leaf") {
+    if (node.paneId === targetPaneId) {
+      return { node: null, removedSessionId: node.sessionId };
+    }
+    return { node };
+  }
+  const leftRes = removePaneFromTree(node.first, targetPaneId);
+  if (leftRes.removedSessionId) {
+    return {
+      node: leftRes.node
+        ? { ...node, first: leftRes.node }
+        : node.second,
+      removedSessionId: leftRes.removedSessionId,
+    };
+  }
+  const rightRes = removePaneFromTree(node.second, targetPaneId);
+  if (rightRes.removedSessionId) {
+    return {
+      node: rightRes.node
+        ? { ...node, second: rightRes.node }
+        : node.first,
+      removedSessionId: rightRes.removedSessionId,
+    };
+  }
+  return { node };
+}
+
+interface PortusStore {
+  bootstrapped: boolean;
+  loadingData: boolean;
+  settingsLoaded: boolean;
+  platform: PlatformInfo | null;
+  vaultStatus: VaultStatus;
+  activeSection: ActiveSection;
+  commandPaletteOpen: boolean;
+  toasts: ToastNotice[];
+
+  hosts: Host[];
+  groups: HostGroup[];
+  keys: SshKey[];
+  snippets: Snippet[];
+  tunnels: PortForwardRule[];
+  tunnelStats: Record<string, TunnelStats>;
+  history: ConnectionHistory[];
+  settings: AppSettings;
+  syncStatus: SyncStatus;
+  devices: SyncDevice[];
+
+  // Terminal workspace state
+  sessions: Record<string, TerminalSessionMeta>;
+  tabs: TerminalTab[];
+  activeTabId: string | null;
+  broadcastEnabled: boolean;
+  broadcastSessionIds: string[];
+
+  // SFTP workspace & queue state
+  activeSftpHostId: string | null;
+  transfers: SftpTransferItem[];
+
+  // Lifecycle & navigation
+  bootstrap: () => Promise<void>;
+  refreshAllData: () => Promise<void>;
+  refreshVaultStatus: () => Promise<void>;
+  setupVault: (masterPassword: string) => Promise<void>;
+  unlockVault: (masterPassword: string) => Promise<void>;
+  unlockVaultBiometric: () => Promise<void>;
+  lockVault: () => Promise<void>;
+  setActiveSection: (section: ActiveSection) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  pushToast: (toast: Omit<ToastNotice, "id">) => void;
+  dismissToast: (id: string) => void;
+
+  // CRUD
+  saveHost: (host: Host) => Promise<Host>;
+  deleteHost: (id: string) => Promise<void>;
+  saveGroup: (group: HostGroup) => Promise<HostGroup>;
+  deleteGroup: (id: string) => Promise<void>;
+  saveKey: (key: SshKey) => Promise<SshKey>;
+  deleteKey: (id: string) => Promise<void>;
+  saveSnippet: (snippet: Snippet) => Promise<Snippet>;
+  deleteSnippet: (id: string) => Promise<void>;
+  saveTunnel: (rule: PortForwardRule) => Promise<PortForwardRule>;
+  deleteTunnel: (id: string) => Promise<void>;
+  startTunnel: (ruleId: string) => Promise<void>;
+  stopTunnel: (ruleId: string) => Promise<void>;
+  saveSettings: (settings: AppSettings) => Promise<void>;
+  triggerSyncNow: () => Promise<void>;
+  refreshSyncState: () => Promise<void>;
+
+  // Terminal & split-pane actions
+  connectHostTerminal: (
+    host: Host,
+    options?: {
+      splitTabId?: string;
+      splitPaneId?: string;
+      splitDirection?: SplitDirection;
+    }
+  ) => Promise<void>;
+  openLocalTerminal: (options?: {
+    shell?: string | null;
+    splitTabId?: string;
+    splitPaneId?: string;
+    splitDirection?: SplitDirection;
+  }) => Promise<void>;
+  setActiveTab: (tabId: string) => void;
+  focusPane: (tabId: string, paneId: string) => void;
+  updateSplitRatio: (tabId: string, splitId: string, ratio: number) => void;
+  closePane: (tabId: string, paneId: string) => Promise<void>;
+  closeTab: (tabId: string) => Promise<void>;
+  setBroadcastEnabled: (enabled: boolean) => void;
+  toggleBroadcastSession: (sessionId: string) => void;
+  setBroadcastSessionIds: (sessionIds: string[]) => void;
+
+  // SFTP actions
+  openHostInSftp: (hostId: string) => void;
+  queueUpload: (
+    sftpId: string,
+    localPath: string,
+    remotePath: string,
+    resume?: boolean
+  ) => Promise<void>;
+  queueDownload: (
+    sftpId: string,
+    remotePath: string,
+    localPath: string,
+    resume?: boolean
+  ) => Promise<void>;
+  retryTransfer: (transfer: SftpTransferItem) => Promise<void>;
+  clearCompletedTransfers: () => void;
+}
+
+let listenersRegistered = false;
+
+export const usePortusStore = create<PortusStore>((set, get) => {
+  const registerEventListeners = async () => {
+    if (listenersRegistered) return;
+    listenersRegistered = true;
+
+    await onTerminalData(({ sessionId, dataBase64 }) => {
+      terminalStreamHub.pushBase64(sessionId, dataBase64);
+    });
+
+    await onTerminalStatus(({ sessionId, status, message }) => {
+      set((state) => {
+        const existing = state.sessions[sessionId];
+        if (!existing) return state;
+        return {
+          sessions: {
+            ...state.sessions,
+            [sessionId]: {
+              ...existing,
+              status,
+              statusMessage: message ?? existing.statusMessage,
+            },
+          },
+        };
+      });
+    });
+
+    await onSftpProgress((evt: SftpProgressEvent) => {
+      set((state) => {
+        const idx = state.transfers.findIndex(
+          (t) => t.transferId === evt.transferId
+        );
+        if (idx === -1) return state;
+        const next = [...state.transfers];
+        next[idx] = {
+          ...next[idx],
+          bytesTransferred: evt.bytesTransferred,
+          totalBytes: evt.totalBytes,
+          status: evt.status,
+          error: evt.error ?? null,
+        };
+        return { transfers: next };
+      });
+    });
+
+    await onTunnelStats((stats) => {
+      set((state) => ({
+        tunnelStats: {
+          ...state.tunnelStats,
+          [stats.ruleId]: stats,
+        },
+      }));
+    });
+
+    await onSyncUpdated(async (res) => {
+      set((state) => ({
+        syncStatus: {
+          ...state.syncStatus,
+          lastSyncedAt: res.syncedAt,
+          serverCursor: res.serverCursor,
+          syncing: false,
+        },
+      }));
+      if (res.pulled > 0 || res.conflictsResolved > 0) {
+        await get().refreshAllData();
+      }
+    });
+  };
+
+  const attachSessionToWorkspace = (
+    info: TerminalSessionInfo,
+    title: string,
+    hostId: string | null,
+    options?: {
+      splitTabId?: string;
+      splitPaneId?: string;
+      splitDirection?: SplitDirection;
+    }
+  ) => {
+    const meta: TerminalSessionMeta = {
+      sessionId: info.sessionId,
+      title: info.hostName || title,
+      protocol: info.protocol,
+      hostId,
+      hostName: info.hostName ?? title,
+      status: "connecting",
+      moshPort: info.moshPort,
+      moshKey: info.moshKey,
+      createdAt: new Date().toISOString(),
+    };
+
+    const newPaneId = genId("pane");
+
+    set((state) => {
+      const nextSessions = {
+        ...state.sessions,
+        [info.sessionId]: meta,
+      };
+
+      if (
+        options?.splitTabId &&
+        options?.splitPaneId &&
+        options?.splitDirection
+      ) {
+        const nextTabs = state.tabs.map((tab) => {
+          if (tab.id !== options.splitTabId) return tab;
+          return {
+            ...tab,
+            root: splitLeafInTree(
+              tab.root,
+              options.splitPaneId!,
+              options.splitDirection!,
+              newPaneId,
+              info.sessionId
+            ),
+            focusedPaneId: newPaneId,
+          };
+        });
+        return {
+          sessions: nextSessions,
+          tabs: nextTabs,
+          activeTabId: options.splitTabId,
+          activeSection: "terminal",
+        };
+      }
+
+      const tabId = genId("tab");
+      const newTab: TerminalTab = {
+        id: tabId,
+        title: meta.title,
+        root: {
+          type: "leaf",
+          paneId: newPaneId,
+          sessionId: info.sessionId,
+        },
+        focusedPaneId: newPaneId,
+      };
+
+      return {
+        sessions: nextSessions,
+        tabs: [...state.tabs, newTab],
+        activeTabId: tabId,
+        activeSection: "terminal",
+      };
+    });
+  };
+
+  return {
+    bootstrapped: false,
+    loadingData: false,
+    settingsLoaded: false,
+    platform: null,
+    vaultStatus: {
+      initialized: false,
+      unlocked: false,
+      biometricEnabled: false,
+      biometricAvailable: false,
+    },
+    activeSection: "hosts",
+    commandPaletteOpen: false,
+    toasts: [],
+
+    hosts: [],
+    groups: [],
+    keys: [],
+    snippets: [],
+    tunnels: [],
+    tunnelStats: {},
+    history: [],
+    settings: DEFAULT_SETTINGS,
+    syncStatus: {
+      configured: false,
+      loggedIn: false,
+      serverCursor: 0,
+      syncing: false,
+      wsConnected: false,
+    },
+    devices: [],
+
+    sessions: {},
+    tabs: [],
+    activeTabId: null,
+    broadcastEnabled: false,
+    broadcastSessionIds: [],
+
+    activeSftpHostId: null,
+    transfers: [],
+
+    bootstrap: async () => {
+      await registerEventListeners();
+      try {
+        const [platform, vStatus] = await Promise.all([
+          appPlatformInfo(),
+          vaultStatus(),
+        ]);
+        set({
+          platform,
+          vaultStatus: vStatus,
+          bootstrapped: true,
+        });
+        if (vStatus.unlocked) {
+          await get().refreshAllData();
+        }
+      } catch (err) {
+        set({ bootstrapped: true });
+        get().pushToast({
+          kind: "error",
+          title: "Initialization error",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+
+    refreshVaultStatus: async () => {
+      const vStatus = await vaultStatus();
+      set({ vaultStatus: vStatus });
+      if (vStatus.unlocked) {
+        await get().refreshAllData();
+      }
+    },
+
+    refreshAllData: async () => {
+      set({ loadingData: true });
+      try {
+        const [
+          hosts,
+          groups,
+          keys,
+          snippets,
+          tunnels,
+          tunnelStatsArr,
+          history,
+          settings,
+          sStatus,
+        ] = await Promise.all([
+          hostList(),
+          groupList(),
+          keyList(),
+          snippetList(),
+          tunnelRuleList(),
+          tunnelStatusList().catch(() => [] as TunnelStats[]),
+          historyList(50).catch(() => [] as ConnectionHistory[]),
+          settingsGet().catch(() => DEFAULT_SETTINGS),
+          fetchSyncStatus().catch(() => get().syncStatus),
+        ]);
+
+        const tunnelStatsMap: Record<string, TunnelStats> = {};
+        for (const st of tunnelStatsArr) {
+          tunnelStatsMap[st.ruleId] = st;
+        }
+
+        let devices: SyncDevice[] = [];
+        if (sStatus.loggedIn) {
+          devices = await syncListDevices().catch(() => []);
+        }
+
+        set({
+          hosts,
+          groups,
+          keys,
+          snippets,
+          tunnels,
+          tunnelStats: tunnelStatsMap,
+          history,
+          settings: {
+            ...DEFAULT_SETTINGS,
+            ...settings,
+            virtualKeyboardKeys:
+              settings.virtualKeyboardKeys?.length > 0
+                ? settings.virtualKeyboardKeys
+                : DEFAULT_SETTINGS.virtualKeyboardKeys,
+          },
+          syncStatus: sStatus,
+          devices,
+          loadingData: false,
+          settingsLoaded: true,
+        });
+      } catch (err) {
+        set({ loadingData: false, settingsLoaded: true });
+        get().pushToast({
+          kind: "error",
+          title: "Failed to load vault data",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+
+    setupVault: async (masterPassword: string) => {
+      const vStatus = await vaultSetup(masterPassword);
+      set({ vaultStatus: vStatus });
+      if (vStatus.unlocked) {
+        await get().refreshAllData();
+      }
+    },
+
+    unlockVault: async (masterPassword: string) => {
+      const vStatus = await vaultUnlock(masterPassword);
+      set({ vaultStatus: vStatus });
+      if (vStatus.unlocked) {
+        await get().refreshAllData();
+      }
+    },
+
+    unlockVaultBiometric: async () => {
+      const vStatus = await vaultUnlockBiometric();
+      set({ vaultStatus: vStatus });
+      if (vStatus.unlocked) {
+        await get().refreshAllData();
+      }
+    },
+
+    lockVault: async () => {
+      const activeIds = Object.keys(get().sessions);
+      await Promise.allSettled(activeIds.map((id) => terminalClose(id)));
+      activeIds.forEach((id) => terminalStreamHub.clearSession(id));
+      const vStatus = await vaultLock();
+      set({
+        vaultStatus: vStatus,
+        settingsLoaded: false,
+        hosts: [],
+        groups: [],
+        keys: [],
+        snippets: [],
+        tunnels: [],
+        tunnelStats: {},
+        history: [],
+        sessions: {},
+        tabs: [],
+        activeTabId: null,
+        broadcastEnabled: false,
+        broadcastSessionIds: [],
+      });
+    },
+
+    setActiveSection: (section) => set({ activeSection: section }),
+    setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+
+    pushToast: (toast) => {
+      const id = genId("toast");
+      set((state) => ({
+        toasts: [...state.toasts.slice(-3), { ...toast, id }],
+      }));
+      setTimeout(() => {
+        get().dismissToast(id);
+      }, 4500);
+    },
+
+    dismissToast: (id) =>
+      set((state) => ({
+        toasts: state.toasts.filter((t) => t.id !== id),
+      })),
+
+    saveHost: async (host) => {
+      const saved = await hostSave(host);
+      set((state) => {
+        const exists = state.hosts.some((h) => h.id === saved.id);
+        return {
+          hosts: exists
+            ? state.hosts.map((h) => (h.id === saved.id ? saved : h))
+            : [saved, ...state.hosts],
+        };
+      });
+      return saved;
+    },
+
+    deleteHost: async (id) => {
+      await hostDelete(id);
+      set((state) => ({
+        hosts: state.hosts.filter((h) => h.id !== id),
+      }));
+    },
+
+    saveGroup: async (group) => {
+      const saved = await groupSave(group);
+      set((state) => {
+        const exists = state.groups.some((g) => g.id === saved.id);
+        return {
+          groups: exists
+            ? state.groups.map((g) => (g.id === saved.id ? saved : g))
+            : [...state.groups, saved],
+        };
+      });
+      return saved;
+    },
+
+    deleteGroup: async (id) => {
+      await groupDelete(id);
+      set((state) => ({
+        groups: state.groups.filter((g) => g.id !== id),
+        hosts: state.hosts.map((h) =>
+          h.groupId === id ? { ...h, groupId: null } : h
+        ),
+      }));
+    },
+
+    saveKey: async (key) => {
+      const saved = await keySave(key);
+      set((state) => {
+        const exists = state.keys.some((k) => k.id === saved.id);
+        return {
+          keys: exists
+            ? state.keys.map((k) => (k.id === saved.id ? saved : k))
+            : [saved, ...state.keys],
+        };
+      });
+      return saved;
+    },
+
+    deleteKey: async (id) => {
+      await keyDelete(id);
+      set((state) => ({
+        keys: state.keys.filter((k) => k.id !== id),
+      }));
+    },
+
+    saveSnippet: async (snippet) => {
+      const saved = await snippetSave(snippet);
+      set((state) => {
+        const exists = state.snippets.some((s) => s.id === saved.id);
+        return {
+          snippets: exists
+            ? state.snippets.map((s) => (s.id === saved.id ? saved : s))
+            : [saved, ...state.snippets],
+        };
+      });
+      return saved;
+    },
+
+    deleteSnippet: async (id) => {
+      await snippetDelete(id);
+      set((state) => ({
+        snippets: state.snippets.filter((s) => s.id !== id),
+      }));
+    },
+
+    saveTunnel: async (rule) => {
+      const saved = await tunnelRuleSave(rule);
+      set((state) => {
+        const exists = state.tunnels.some((t) => t.id === saved.id);
+        return {
+          tunnels: exists
+            ? state.tunnels.map((t) => (t.id === saved.id ? saved : t))
+            : [saved, ...state.tunnels],
+        };
+      });
+      return saved;
+    },
+
+    deleteTunnel: async (id) => {
+      await tunnelRuleDelete(id);
+      set((state) => {
+        const nextStats = { ...state.tunnelStats };
+        delete nextStats[id];
+        return {
+          tunnels: state.tunnels.filter((t) => t.id !== id),
+          tunnelStats: nextStats,
+        };
+      });
+    },
+
+    startTunnel: async (ruleId) => {
+      const stats = await tunnelStart(ruleId);
+      set((state) => ({
+        tunnelStats: {
+          ...state.tunnelStats,
+          [ruleId]: stats,
+        },
+      }));
+    },
+
+    stopTunnel: async (ruleId) => {
+      const stats = await tunnelStop(ruleId);
+      set((state) => ({
+        tunnelStats: {
+          ...state.tunnelStats,
+          [ruleId]: stats,
+        },
+      }));
+    },
+
+    saveSettings: async (newSettings) => {
+      const saved = await settingsSave(newSettings);
+      set({ settings: saved });
+    },
+
+    triggerSyncNow: async () => {
+      set((state) => ({
+        syncStatus: { ...state.syncStatus, syncing: true, lastError: null },
+      }));
+      try {
+        const res = await syncNow();
+        await get().refreshAllData();
+        get().pushToast({
+          kind: "success",
+          title: "Vault synced",
+          message: `Pushed ${res.pushed}, pulled ${res.pulled} (cursor #${res.serverCursor}).`,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set((state) => ({
+          syncStatus: { ...state.syncStatus, syncing: false, lastError: msg },
+        }));
+        get().pushToast({
+          kind: "error",
+          title: "Sync failed",
+          message: msg,
+        });
+      }
+    },
+
+    refreshSyncState: async () => {
+      const sStatus = await fetchSyncStatus();
+      let devices: SyncDevice[] = [];
+      if (sStatus.loggedIn) {
+        devices = await syncListDevices().catch(() => []);
+      }
+      set({ syncStatus: sStatus, devices });
+    },
+
+    connectHostTerminal: async (host, options) => {
+      const cols = 100;
+      const rows = 30;
+      try {
+        const info =
+          host.protocol === "mosh"
+            ? await moshConnect(host.id, cols, rows)
+            : await sshConnect(host.id, cols, rows);
+
+        attachSessionToWorkspace(info, host.name, host.id, options);
+        historyList(50)
+          .then((history) => set({ history }))
+          .catch(() => {});
+      } catch (err) {
+        get().pushToast({
+          kind: "error",
+          title: `Failed to connect to ${host.name}`,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+
+    openLocalTerminal: async (options) => {
+      try {
+        const info = await localPtyOpen(options?.shell ?? null, 100, 30);
+        attachSessionToWorkspace(info, "Local Terminal", null, options);
+      } catch (err) {
+        get().pushToast({
+          kind: "error",
+          title: "Failed to open local terminal",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+
+    setActiveTab: (tabId) => set({ activeTabId: tabId }),
+
+    focusPane: (tabId, paneId) =>
+      set((state) => ({
+        tabs: state.tabs.map((tab) =>
+          tab.id === tabId ? { ...tab, focusedPaneId: paneId } : tab
+        ),
+      })),
+
+    updateSplitRatio: (tabId, splitId, ratio) =>
+      set((state) => ({
+        tabs: state.tabs.map((tab) =>
+          tab.id === tabId
+            ? { ...tab, root: updateRatioInTree(tab.root, splitId, ratio) }
+            : tab
+        ),
+      })),
+
+    closePane: async (tabId, paneId) => {
+      const tab = get().tabs.find((t) => t.id === tabId);
+      if (!tab) return;
+
+      const { node: nextRoot, removedSessionId } = removePaneFromTree(
+        tab.root,
+        paneId
+      );
+
+      if (removedSessionId) {
+        await terminalClose(removedSessionId).catch(() => {});
+        terminalStreamHub.clearSession(removedSessionId);
+      }
+
+      set((state) => {
+        const nextSessions = { ...state.sessions };
+        if (removedSessionId) {
+          delete nextSessions[removedSessionId];
+        }
+        const nextBroadcastIds = removedSessionId
+          ? state.broadcastSessionIds.filter((id) => id !== removedSessionId)
+          : state.broadcastSessionIds;
+
+        if (!nextRoot) {
+          const remainingTabs = state.tabs.filter((t) => t.id !== tabId);
+          const nextActiveTabId =
+            state.activeTabId === tabId
+              ? remainingTabs[remainingTabs.length - 1]?.id ?? null
+              : state.activeTabId;
+          return {
+            sessions: nextSessions,
+            tabs: remainingTabs,
+            activeTabId: nextActiveTabId,
+            broadcastSessionIds: nextBroadcastIds,
+          };
+        }
+
+        const remainingPaneIds = collectPaneIds(nextRoot);
+        const nextFocused = remainingPaneIds.includes(tab.focusedPaneId)
+          ? tab.focusedPaneId
+          : remainingPaneIds[0];
+
+        return {
+          sessions: nextSessions,
+          tabs: state.tabs.map((t) =>
+            t.id === tabId
+              ? { ...t, root: nextRoot, focusedPaneId: nextFocused }
+              : t
+          ),
+          broadcastSessionIds: nextBroadcastIds,
+        };
+      });
+    },
+
+    closeTab: async (tabId) => {
+      const tab = get().tabs.find((t) => t.id === tabId);
+      if (!tab) return;
+      const sessionIds = collectSessionIds(tab.root);
+      await Promise.allSettled(sessionIds.map((sid) => terminalClose(sid)));
+      sessionIds.forEach((sid) => terminalStreamHub.clearSession(sid));
+
+      set((state) => {
+        const nextSessions = { ...state.sessions };
+        for (const sid of sessionIds) {
+          delete nextSessions[sid];
+        }
+        const remainingTabs = state.tabs.filter((t) => t.id !== tabId);
+        const nextActiveTabId =
+          state.activeTabId === tabId
+            ? remainingTabs[remainingTabs.length - 1]?.id ?? null
+            : state.activeTabId;
+        return {
+          sessions: nextSessions,
+          tabs: remainingTabs,
+          activeTabId: nextActiveTabId,
+          broadcastSessionIds: state.broadcastSessionIds.filter(
+            (id) => !sessionIds.includes(id)
+          ),
+        };
+      });
+    },
+
+    setBroadcastEnabled: (enabled) =>
+      set((state) => {
+        if (enabled && state.broadcastSessionIds.length === 0) {
+          return {
+            broadcastEnabled: true,
+            broadcastSessionIds: Object.keys(state.sessions),
+          };
+        }
+        return { broadcastEnabled: enabled };
+      }),
+
+    toggleBroadcastSession: (sessionId) =>
+      set((state) => {
+        const exists = state.broadcastSessionIds.includes(sessionId);
+        return {
+          broadcastSessionIds: exists
+            ? state.broadcastSessionIds.filter((id) => id !== sessionId)
+            : [...state.broadcastSessionIds, sessionId],
+        };
+      }),
+
+    setBroadcastSessionIds: (sessionIds) =>
+      set({ broadcastSessionIds: sessionIds }),
+
+    openHostInSftp: (hostId) =>
+      set({
+        activeSftpHostId: hostId,
+        activeSection: "sftp",
+      }),
+
+    queueUpload: async (sftpId, localPath, remotePath, resume = false) => {
+      const transferId = genId("tx");
+      const fileName =
+        localPath.split(/[\\/]/).filter(Boolean).pop() ?? localPath;
+      const item: SftpTransferItem = {
+        transferId,
+        sftpId,
+        direction: "upload",
+        localPath,
+        remotePath,
+        fileName,
+        bytesTransferred: 0,
+        totalBytes: 0,
+        status: "running",
+        startedAt: new Date().toISOString(),
+      };
+      set((state) => ({
+        transfers: [item, ...state.transfers],
+      }));
+      try {
+        await sftpUpload(sftpId, transferId, localPath, remotePath, resume);
+        set((state) => ({
+          transfers: state.transfers.map((t) =>
+            t.transferId === transferId && t.status === "running"
+              ? {
+                  ...t,
+                  status: "completed",
+                  bytesTransferred: t.totalBytes || t.bytesTransferred,
+                }
+              : t
+          ),
+        }));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        set((state) => ({
+          transfers: state.transfers.map((t) =>
+            t.transferId === transferId
+              ? { ...t, status: "error", error: message }
+              : t
+          ),
+        }));
+      }
+    },
+
+    queueDownload: async (sftpId, remotePath, localPath, resume = false) => {
+      const transferId = genId("tx");
+      const fileName =
+        remotePath.split("/").filter(Boolean).pop() ?? remotePath;
+      const item: SftpTransferItem = {
+        transferId,
+        sftpId,
+        direction: "download",
+        localPath,
+        remotePath,
+        fileName,
+        bytesTransferred: 0,
+        totalBytes: 0,
+        status: "running",
+        startedAt: new Date().toISOString(),
+      };
+      set((state) => ({
+        transfers: [item, ...state.transfers],
+      }));
+      try {
+        await sftpDownload(sftpId, transferId, remotePath, localPath, resume);
+        set((state) => ({
+          transfers: state.transfers.map((t) =>
+            t.transferId === transferId && t.status === "running"
+              ? {
+                  ...t,
+                  status: "completed",
+                  bytesTransferred: t.totalBytes || t.bytesTransferred,
+                }
+              : t
+          ),
+        }));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        set((state) => ({
+          transfers: state.transfers.map((t) =>
+            t.transferId === transferId
+              ? { ...t, status: "error", error: message }
+              : t
+          ),
+        }));
+      }
+    },
+
+    retryTransfer: async (transfer) => {
+      if (transfer.direction === "upload") {
+        await get().queueUpload(
+          transfer.sftpId,
+          transfer.localPath,
+          transfer.remotePath,
+          true
+        );
+      } else {
+        await get().queueDownload(
+          transfer.sftpId,
+          transfer.remotePath,
+          transfer.localPath,
+          true
+        );
+      }
+    },
+
+    clearCompletedTransfers: () =>
+      set((state) => ({
+        transfers: state.transfers.filter((t) => t.status === "running"),
+      })),
+  };
+});

@@ -1,0 +1,359 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Code2,
+  FolderSync,
+  KeyRound,
+  Lock,
+  Network,
+  RefreshCw,
+  Search,
+  Server,
+  Settings,
+  Terminal,
+} from "lucide-react";
+import { usePortusStore } from "../store/usePortusStore";
+
+interface PaletteItem {
+  id: string;
+  category: "Host" | "Group" | "Snippet" | "Tunnel" | "Action";
+  title: string;
+  subtitle: string;
+  keywords: string;
+  icon: React.ComponentType<{ className?: string }>;
+  onSelect: () => void;
+}
+
+function fuzzyScore(query: string, text: string): number {
+  const q = query.trim().toLowerCase();
+  if (!q) return 1;
+  const target = text.toLowerCase();
+  if (target.includes(q)) return 100 - target.indexOf(q);
+  let qi = 0;
+  let score = 0;
+  for (let ti = 0; ti < target.length && qi < q.length; ti++) {
+    if (target[ti] === q[qi]) {
+      score += 2;
+      qi += 1;
+    }
+  }
+  return qi === q.length ? score : 0;
+}
+
+export const CommandPalette: React.FC = () => {
+  const open = usePortusStore((s) => s.commandPaletteOpen);
+  const setOpen = usePortusStore((s) => s.setCommandPaletteOpen);
+  const hosts = usePortusStore((s) => s.hosts);
+  const groups = usePortusStore((s) => s.groups);
+  const snippets = usePortusStore((s) => s.snippets);
+  const tunnels = usePortusStore((s) => s.tunnels);
+  const tunnelStats = usePortusStore((s) => s.tunnelStats);
+  const connectHostTerminal = usePortusStore((s) => s.connectHostTerminal);
+  const openLocalTerminal = usePortusStore((s) => s.openLocalTerminal);
+  const openHostInSftp = usePortusStore((s) => s.openHostInSftp);
+  const setActiveSection = usePortusStore((s) => s.setActiveSection);
+  const startTunnel = usePortusStore((s) => s.startTunnel);
+  const stopTunnel = usePortusStore((s) => s.stopTunnel);
+  const triggerSyncNow = usePortusStore((s) => s.triggerSyncNow);
+  const lockVault = usePortusStore((s) => s.lockVault);
+
+  const [query, setQuery] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setOpen(!open);
+      } else if (e.key === "Escape" && open) {
+        e.preventDefault();
+        setOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, setOpen]);
+
+  useEffect(() => {
+    if (open) {
+      setQuery("");
+      setSelectedIndex(0);
+      setTimeout(() => inputRef.current?.focus(), 10);
+    }
+  }, [open]);
+
+  const items = useMemo<PaletteItem[]>(() => {
+    const groupMap = new Map(groups.map((g) => [g.id, g.name]));
+    const list: PaletteItem[] = [];
+
+    for (const host of hosts) {
+      const groupName = host.groupId ? groupMap.get(host.groupId) ?? "" : "";
+      list.push({
+        id: `host-${host.id}`,
+        category: "Host",
+        title: host.name,
+        subtitle: `${host.username}@${host.hostname}:${host.port} • ${host.protocol.toUpperCase()}${
+          groupName ? ` • ${groupName}` : ""
+        }`,
+        keywords: `${host.name} ${host.hostname} ${host.username} ${groupName} ${host.tags.join(
+          " "
+        )}`,
+        icon: Server,
+        onSelect: () => {
+          setOpen(false);
+          void connectHostTerminal(host);
+        },
+      });
+      list.push({
+        id: `sftp-${host.id}`,
+        category: "Action",
+        title: `SFTP: ${host.name}`,
+        subtitle: `Open remote file browser for ${host.hostname}`,
+        keywords: `sftp files ${host.name} ${host.hostname} ${host.tags.join(" ")}`,
+        icon: FolderSync,
+        onSelect: () => {
+          setOpen(false);
+          openHostInSftp(host.id);
+        },
+      });
+    }
+
+    for (const grp of groups) {
+      list.push({
+        id: `group-${grp.id}`,
+        category: "Group",
+        title: grp.name,
+        subtitle: "View host group",
+        keywords: `group ${grp.name}`,
+        icon: Server,
+        onSelect: () => {
+          setOpen(false);
+          setActiveSection("hosts");
+        },
+      });
+    }
+
+    for (const snip of snippets) {
+      list.push({
+        id: `snip-${snip.id}`,
+        category: "Snippet",
+        title: snip.name,
+        subtitle: snip.command,
+        keywords: `snippet ${snip.name} ${snip.groupName} ${snip.command}`,
+        icon: Code2,
+        onSelect: () => {
+          setOpen(false);
+          setActiveSection("snippets");
+        },
+      });
+    }
+
+    for (const tun of tunnels) {
+      const active = Boolean(tunnelStats[tun.id]?.active);
+      list.push({
+        id: `tun-${tun.id}`,
+        category: "Tunnel",
+        title: `${active ? "Stop" : "Start"} Tunnel: ${tun.name}`,
+        subtitle: `${tun.forwardType.toUpperCase()} ${tun.bindAddress}:${
+          tun.bindPort
+        }${tun.targetHost ? ` → ${tun.targetHost}:${tun.targetPort}` : ""}`,
+        keywords: `tunnel port forward ${tun.name} ${tun.bindPort} ${
+          tun.targetHost ?? ""
+        }`,
+        icon: Network,
+        onSelect: () => {
+          setOpen(false);
+          if (active) {
+            void stopTunnel(tun.id);
+          } else {
+            void startTunnel(tun.id);
+          }
+        },
+      });
+    }
+
+    list.push(
+      {
+        id: "act-local-pty",
+        category: "Action",
+        title: "Open Local Terminal",
+        subtitle: "Launch a local shell PTY tab",
+        keywords: "local terminal shell pty bash zsh",
+        icon: Terminal,
+        onSelect: () => {
+          setOpen(false);
+          void openLocalTerminal();
+        },
+      },
+      {
+        id: "act-keychain",
+        category: "Action",
+        title: "Open SSH Keychain",
+        subtitle: "Manage keys, Ed25519 generator & deploy",
+        keywords: "keys keychain ed25519 ssh-copy-id",
+        icon: KeyRound,
+        onSelect: () => {
+          setOpen(false);
+          setActiveSection("keychain");
+        },
+      },
+      {
+        id: "act-sync",
+        category: "Action",
+        title: "Sync Vault Now",
+        subtitle: "Push & pull encrypted changes with Sync Server",
+        keywords: "sync e2ee push pull server",
+        icon: RefreshCw,
+        onSelect: () => {
+          setOpen(false);
+          void triggerSyncNow();
+        },
+      },
+      {
+        id: "act-settings",
+        category: "Action",
+        title: "Open Settings",
+        subtitle: "Theme, font, sync, biometrics & updates",
+        keywords: "settings preferences theme font update",
+        icon: Settings,
+        onSelect: () => {
+          setOpen(false);
+          setActiveSection("settings");
+        },
+      },
+      {
+        id: "act-lock",
+        category: "Action",
+        title: "Lock Vault",
+        subtitle: "Close active sessions and lock encryption keys",
+        keywords: "lock vault security logout",
+        icon: Lock,
+        onSelect: () => {
+          setOpen(false);
+          void lockVault();
+        },
+      }
+    );
+
+    return list;
+  }, [
+    hosts,
+    groups,
+    snippets,
+    tunnels,
+    tunnelStats,
+    connectHostTerminal,
+    openHostInSftp,
+    openLocalTerminal,
+    setActiveSection,
+    startTunnel,
+    stopTunnel,
+    triggerSyncNow,
+    lockVault,
+    setOpen,
+  ]);
+
+  const filtered = useMemo(() => {
+    if (!query.trim()) return items.slice(0, 12);
+    return items
+      .map((item) => ({
+        item,
+        score: fuzzyScore(query, `${item.title} ${item.keywords}`),
+      }))
+      .filter((r) => r.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 15)
+      .map((r) => r.item);
+  }, [items, query]);
+
+  if (!open) return null;
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setSelectedIndex((i) => (filtered.length ? (i + 1) % filtered.length : 0));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setSelectedIndex((i) =>
+        filtered.length ? (i - 1 + filtered.length) % filtered.length : 0
+      );
+    } else if (e.key === "Enter" && filtered[selectedIndex]) {
+      e.preventDefault();
+      filtered[selectedIndex].onSelect();
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 px-4 pt-16 backdrop-blur-sm sm:pt-24"
+      onClick={() => setOpen(false)}
+    >
+      <div
+        className="w-full max-w-xl overflow-hidden rounded-xl border border-slate-700/70 bg-[#111622] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-3">
+          <Search className="h-4 w-4 text-slate-400" />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIndex(0);
+            }}
+            onKeyDown={handleKeyDown}
+            placeholder="Search hosts, groups, tags, snippets, tunnels, or actions..."
+            className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 outline-none"
+          />
+          <kbd className="rounded border border-slate-700 bg-[#0b0e14] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+            ESC
+          </kbd>
+        </div>
+
+        <div className="max-h-80 overflow-y-auto p-2">
+          {filtered.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-500">
+              No matching hosts, snippets, or actions.
+            </div>
+          ) : (
+            filtered.map((item, idx) => {
+              const Icon = item.icon;
+              const selected = idx === selectedIndex;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onMouseEnter={() => setSelectedIndex(idx)}
+                  onClick={item.onSelect}
+                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition ${
+                    selected ? "bg-[#1c2538]" : "hover:bg-[#161d2d]"
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        selected ? "text-sky-400" : "text-slate-400"
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-slate-100">
+                        {item.title}
+                      </div>
+                      <div className="truncate font-mono text-[11px] text-slate-400">
+                        {item.subtitle}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="ml-3 shrink-0 rounded bg-slate-800/90 px-2 py-0.5 text-[10px] font-medium text-slate-400">
+                    {item.category}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

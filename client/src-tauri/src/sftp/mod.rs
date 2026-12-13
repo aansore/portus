@@ -1,0 +1,734 @@
+use std::{
+    collections::HashMap,
+    io::SeekFrom,
+    path::PathBuf,
+    sync::Arc,
+    time::{Instant, UNIX_EPOCH},
+};
+
+use chrono::{DateTime, Utc};
+use russh_sftp::{
+    client::SftpSession,
+    protocol::{FileAttributes, OpenFlags},
+};
+use tauri::{AppHandle, Emitter};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    sync::Mutex,
+};
+use uuid::Uuid;
+
+use crate::{
+    error::{PortusError, Result},
+    models::{SftpEntry, SftpListResult, SftpOpenResult, SftpProgressEvent},
+    ssh::session::{connect_ssh_chain, SshHandleChain},
+    storage::VaultStorage,
+};
+
+const CHUNK_SIZE: usize = 64 * 1024;
+
+pub struct ActiveSftpSession {
+    pub sftp: SftpSession,
+    pub chain: Mutex<Option<SshHandleChain>>,
+    pub home_dir: String,
+}
+
+#[derive(Default)]
+pub struct SftpManager {
+    sessions: Mutex<HashMap<String, Arc<ActiveSftpSession>>>,
+}
+
+impl SftpManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn open(&self, storage: Arc<VaultStorage>, host_id: &str) -> Result<SftpOpenResult> {
+        let host = storage.host_get(host_id)?;
+        let chain = connect_ssh_chain(storage, &host, None).await?;
+        let channel = chain
+            .target()
+            .channel_open_session()
+            .await
+            .map_err(|e| PortusError::Sftp(format!("Failed to open SFTP channel: {e}")))?;
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .map_err(|e| PortusError::Sftp(format!("Failed to start SFTP subsystem: {e}")))?;
+
+        let sftp = SftpSession::new(channel.into_stream())
+            .await
+            .map_err(|e| PortusError::Sftp(format!("SFTP initialization failed: {e}")))?;
+        sftp.set_timeout(30);
+
+        let home_dir = sftp
+            .canonicalize(".")
+            .await
+            .unwrap_or_else(|_| "/".to_string());
+        let sftp_id = Uuid::new_v4().to_string();
+
+        self.sessions.lock().await.insert(
+            sftp_id.clone(),
+            Arc::new(ActiveSftpSession {
+                sftp,
+                chain: Mutex::new(Some(chain)),
+                home_dir: home_dir.clone(),
+            }),
+        );
+
+        Ok(SftpOpenResult { sftp_id, home_dir })
+    }
+
+    async fn get_session(&self, sftp_id: &str) -> Result<Arc<ActiveSftpSession>> {
+        self.sessions
+            .lock()
+            .await
+            .get(sftp_id)
+            .cloned()
+            .ok_or_else(|| PortusError::NotFound(format!("SFTP session '{sftp_id}' not found")))
+    }
+
+    pub async fn close(&self, sftp_id: &str) -> Result<()> {
+        if let Some(sess) = self.sessions.lock().await.remove(sftp_id) {
+            let _ = sess.sftp.close().await;
+            if let Some(chain) = sess.chain.lock().await.take() {
+                chain.disconnect_all().await;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn list_dir(&self, sftp_id: &str, path: &str) -> Result<SftpListResult> {
+        let sess = self.get_session(sftp_id).await?;
+        let trimmed = path.trim();
+        let resolved = if trimmed.is_empty() || trimmed == "~" {
+            sess.home_dir.clone()
+        } else if let Some(rest) = trimmed.strip_prefix("~/") {
+            let base = sess.home_dir.trim_end_matches('/');
+            format!("{base}/{rest}")
+        } else {
+            sess.sftp
+                .canonicalize(trimmed)
+                .await
+                .unwrap_or_else(|_| trimmed.to_string())
+        };
+
+        let rd = sess
+            .sftp
+            .read_dir(&resolved)
+            .await
+            .map_err(|e| PortusError::Sftp(format!("Failed to list '{resolved}': {e}")))?;
+
+        let mut entries: Vec<SftpEntry> = rd
+            .map(|entry| {
+                let meta = entry.metadata();
+                let is_dir = meta.is_dir();
+                let is_symlink = meta.is_symlink();
+                let prefix = if is_dir {
+                    'd'
+                } else if is_symlink {
+                    'l'
+                } else {
+                    '-'
+                };
+                let perms = format!("{prefix}{}", meta.permissions());
+                let mode = meta.permissions.unwrap_or(0) & 0o7777;
+                let modified_at = meta
+                    .modified()
+                    .ok()
+                    .map(DateTime::<Utc>::from)
+                    .unwrap_or_else(|| DateTime::<Utc>::from(UNIX_EPOCH))
+                    .to_rfc3339();
+                SftpEntry {
+                    name: entry.file_name(),
+                    path: entry.path(),
+                    is_dir,
+                    is_symlink,
+                    size: meta.len(),
+                    permissions: perms,
+                    mode,
+                    modified_at,
+                }
+            })
+            .collect();
+
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+
+        Ok(SftpListResult {
+            path: resolved,
+            entries,
+        })
+    }
+
+    pub fn list_local_dir(&self, path: Option<String>) -> Result<SftpListResult> {
+        let resolved: PathBuf = match path.as_deref().map(str::trim) {
+            None | Some("") | Some("~") => dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+            Some(p) if p.starts_with("~/") => {
+                let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+                home.join(p.trim_start_matches("~/"))
+            }
+            Some(p) => PathBuf::from(p),
+        };
+        let canonical = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+        let read_dir = std::fs::read_dir(&canonical).map_err(|e| {
+            PortusError::Sftp(format!(
+                "Failed to list local dir '{}': {e}",
+                canonical.display()
+            ))
+        })?;
+
+        let mut entries = Vec::new();
+        for item in read_dir {
+            let Ok(entry) = item else { continue };
+            let name = entry.file_name().to_string_lossy().to_string();
+            let entry_path = entry.path();
+            let sym_meta = std::fs::symlink_metadata(&entry_path);
+            let meta = std::fs::metadata(&entry_path);
+            let (is_dir, is_symlink, size, mode, modified_at) = match (&sym_meta, &meta) {
+                (Ok(sm), m_res) => {
+                    let is_sym = sm.file_type().is_symlink();
+                    let target_m = m_res.as_ref().unwrap_or(sm);
+                    let mode_bits = local_mode(target_m);
+                    let mtime = target_m
+                        .modified()
+                        .ok()
+                        .map(DateTime::<Utc>::from)
+                        .unwrap_or_else(|| DateTime::<Utc>::from(UNIX_EPOCH))
+                        .to_rfc3339();
+                    (
+                        target_m.is_dir(),
+                        is_sym,
+                        target_m.len(),
+                        mode_bits & 0o7777,
+                        mtime,
+                    )
+                }
+                _ => (
+                    false,
+                    false,
+                    0,
+                    0o644,
+                    DateTime::<Utc>::from(UNIX_EPOCH).to_rfc3339(),
+                ),
+            };
+            entries.push(SftpEntry {
+                name,
+                path: entry_path.to_string_lossy().to_string(),
+                is_dir,
+                is_symlink,
+                size,
+                permissions: format_mode_string(is_dir, is_symlink, mode),
+                mode,
+                modified_at,
+            });
+        }
+
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+
+        Ok(SftpListResult {
+            path: canonical.to_string_lossy().to_string(),
+            entries,
+        })
+    }
+
+    pub async fn read_text(&self, sftp_id: &str, remote_path: &str) -> Result<String> {
+        let sess = self.get_session(sftp_id).await?;
+        let bytes = sess
+            .sftp
+            .read(remote_path)
+            .await
+            .map_err(|e| PortusError::Sftp(format!("Failed to read '{remote_path}': {e}")))?;
+        Ok(String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    pub async fn write_text(&self, sftp_id: &str, remote_path: &str, content: &str) -> Result<()> {
+        let sess = self.get_session(sftp_id).await?;
+        let mut file = sess
+            .sftp
+            .create(remote_path)
+            .await
+            .map_err(|e| PortusError::Sftp(format!("Failed to open '{remote_path}': {e}")))?;
+        file.write_all(content.as_bytes())
+            .await
+            .map_err(|e| PortusError::Sftp(format!("Failed to write '{remote_path}': {e}")))?;
+        file.shutdown()
+            .await
+            .map_err(|e| PortusError::Sftp(format!("Failed to flush '{remote_path}': {e}")))?;
+        Ok(())
+    }
+
+    pub async fn mkdir(&self, sftp_id: &str, remote_path: &str) -> Result<()> {
+        let sess = self.get_session(sftp_id).await?;
+        sess.sftp.create_dir(remote_path).await.map_err(|e| {
+            PortusError::Sftp(format!("Failed to create directory '{remote_path}': {e}"))
+        })
+    }
+
+    pub async fn rename(&self, sftp_id: &str, old_path: &str, new_path: &str) -> Result<()> {
+        let sess = self.get_session(sftp_id).await?;
+        sess.sftp
+            .rename(old_path, new_path)
+            .await
+            .map_err(|e| PortusError::Sftp(format!("Failed to rename '{old_path}': {e}")))
+    }
+
+    pub async fn delete(&self, sftp_id: &str, remote_path: &str, is_dir: bool) -> Result<()> {
+        let sess = self.get_session(sftp_id).await?;
+        if !is_dir {
+            return sess
+                .sftp
+                .remove_file(remote_path)
+                .await
+                .map_err(|e| PortusError::Sftp(format!("Failed to delete '{remote_path}': {e}")));
+        }
+
+        // Iterative post-order directory removal to avoid recursive async boxing.
+        let mut stack: Vec<(String, bool)> = vec![(remote_path.to_string(), false)];
+        while let Some((dir_path, expanded)) = stack.pop() {
+            if expanded {
+                sess.sftp.remove_dir(&dir_path).await.map_err(|e| {
+                    PortusError::Sftp(format!("Failed to remove dir '{dir_path}': {e}"))
+                })?;
+                continue;
+            }
+            let entries: Vec<(String, bool)> = sess
+                .sftp
+                .read_dir(&dir_path)
+                .await
+                .map_err(|e| PortusError::Sftp(format!("Failed to read dir '{dir_path}': {e}")))?
+                .map(|e| {
+                    (
+                        e.path(),
+                        e.metadata().is_dir() && !e.metadata().is_symlink(),
+                    )
+                })
+                .collect();
+
+            stack.push((dir_path, true));
+            for (child_path, child_is_dir) in entries {
+                if child_is_dir {
+                    stack.push((child_path, false));
+                } else {
+                    sess.sftp.remove_file(&child_path).await.map_err(|e| {
+                        PortusError::Sftp(format!("Failed to delete '{child_path}': {e}"))
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn chmod(&self, sftp_id: &str, remote_path: &str, mode: u32) -> Result<()> {
+        let sess = self.get_session(sftp_id).await?;
+        let attrs = FileAttributes {
+            permissions: Some(mode & 0o7777),
+            ..Default::default()
+        };
+        sess.sftp
+            .set_metadata(remote_path, attrs)
+            .await
+            .map_err(|e| PortusError::Sftp(format!("Failed to chmod '{remote_path}': {e}")))
+    }
+
+    pub async fn upload(
+        &self,
+        app: AppHandle,
+        sftp_id: &str,
+        transfer_id: &str,
+        local_path: &str,
+        remote_path: &str,
+        resume: bool,
+    ) -> Result<()> {
+        let sess = self.get_session(sftp_id).await?;
+        let mut local_file = tokio::fs::File::open(local_path).await.map_err(|e| {
+            let err = format!("Failed to open local file '{local_path}': {e}");
+            emit_progress(
+                &app,
+                transfer_id,
+                "upload",
+                local_path,
+                remote_path,
+                0,
+                0,
+                "error",
+                Some(err.clone()),
+            );
+            PortusError::Sftp(err)
+        })?;
+
+        let total_bytes = local_file.metadata().await?.len();
+        let mut offset = 0u64;
+
+        if resume {
+            if let Ok(remote_meta) = sess.sftp.metadata(remote_path).await {
+                let remote_len = remote_meta.len();
+                if remote_len > 0 && remote_len < total_bytes {
+                    offset = remote_len;
+                }
+            }
+        }
+
+        let mut remote_file = if offset > 0 {
+            local_file.seek(SeekFrom::Start(offset)).await?;
+            let mut rf = sess
+                .sftp
+                .open_with_flags(remote_path, OpenFlags::WRITE | OpenFlags::CREATE)
+                .await
+                .map_err(|e| {
+                    let err = format!("Failed to open remote file '{remote_path}': {e}");
+                    emit_progress(
+                        &app,
+                        transfer_id,
+                        "upload",
+                        local_path,
+                        remote_path,
+                        offset,
+                        total_bytes,
+                        "error",
+                        Some(err.clone()),
+                    );
+                    PortusError::Sftp(err)
+                })?;
+            rf.seek(SeekFrom::Start(offset)).await?;
+            rf
+        } else {
+            sess.sftp.create(remote_path).await.map_err(|e| {
+                let err = format!("Failed to create remote file '{remote_path}': {e}");
+                emit_progress(
+                    &app,
+                    transfer_id,
+                    "upload",
+                    local_path,
+                    remote_path,
+                    0,
+                    total_bytes,
+                    "error",
+                    Some(err.clone()),
+                );
+                PortusError::Sftp(err)
+            })?
+        };
+
+        let mut transferred = offset;
+        emit_progress(
+            &app,
+            transfer_id,
+            "upload",
+            local_path,
+            remote_path,
+            transferred,
+            total_bytes,
+            "running",
+            None,
+        );
+
+        let mut buf = vec![0u8; CHUNK_SIZE];
+        let mut last_emit = Instant::now();
+
+        loop {
+            let n = match local_file.read(&mut buf).await {
+                Ok(n) => n,
+                Err(e) => {
+                    let err = format!("Local read failed: {e}");
+                    emit_progress(
+                        &app,
+                        transfer_id,
+                        "upload",
+                        local_path,
+                        remote_path,
+                        transferred,
+                        total_bytes,
+                        "error",
+                        Some(err.clone()),
+                    );
+                    return Err(PortusError::Sftp(err));
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            if let Err(e) = remote_file.write_all(&buf[..n]).await {
+                let err = format!("Remote write failed: {e}");
+                emit_progress(
+                    &app,
+                    transfer_id,
+                    "upload",
+                    local_path,
+                    remote_path,
+                    transferred,
+                    total_bytes,
+                    "error",
+                    Some(err.clone()),
+                );
+                return Err(PortusError::Sftp(err));
+            }
+            transferred += n as u64;
+            if last_emit.elapsed().as_millis() >= 80 {
+                emit_progress(
+                    &app,
+                    transfer_id,
+                    "upload",
+                    local_path,
+                    remote_path,
+                    transferred,
+                    total_bytes,
+                    "running",
+                    None,
+                );
+                last_emit = Instant::now();
+            }
+        }
+
+        remote_file
+            .shutdown()
+            .await
+            .map_err(|e| PortusError::Sftp(format!("Failed to finalize upload: {e}")))?;
+
+        emit_progress(
+            &app,
+            transfer_id,
+            "upload",
+            local_path,
+            remote_path,
+            transferred,
+            total_bytes,
+            "completed",
+            None,
+        );
+        Ok(())
+    }
+
+    pub async fn download(
+        &self,
+        app: AppHandle,
+        sftp_id: &str,
+        transfer_id: &str,
+        remote_path: &str,
+        local_path: &str,
+        resume: bool,
+    ) -> Result<()> {
+        let sess = self.get_session(sftp_id).await?;
+        let remote_meta = sess.sftp.metadata(remote_path).await.map_err(|e| {
+            let err = format!("Failed to stat remote file '{remote_path}': {e}");
+            emit_progress(
+                &app,
+                transfer_id,
+                "download",
+                local_path,
+                remote_path,
+                0,
+                0,
+                "error",
+                Some(err.clone()),
+            );
+            PortusError::Sftp(err)
+        })?;
+        let total_bytes = remote_meta.len();
+
+        let mut offset = 0u64;
+        if resume {
+            if let Ok(local_meta) = tokio::fs::metadata(local_path).await {
+                let local_len = local_meta.len();
+                if local_len > 0 && local_len < total_bytes {
+                    offset = local_len;
+                }
+            }
+        }
+
+        if let Some(parent) = std::path::Path::new(local_path).parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+
+        let mut remote_file = sess.sftp.open(remote_path).await.map_err(|e| {
+            let err = format!("Failed to open remote file '{remote_path}': {e}");
+            emit_progress(
+                &app,
+                transfer_id,
+                "download",
+                local_path,
+                remote_path,
+                offset,
+                total_bytes,
+                "error",
+                Some(err.clone()),
+            );
+            PortusError::Sftp(err)
+        })?;
+
+        let mut local_file = if offset > 0 {
+            remote_file.seek(SeekFrom::Start(offset)).await?;
+            let mut lf = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(local_path)
+                .await?;
+            lf.seek(SeekFrom::Start(offset)).await?;
+            lf
+        } else {
+            tokio::fs::File::create(local_path).await?
+        };
+
+        let mut transferred = offset;
+        emit_progress(
+            &app,
+            transfer_id,
+            "download",
+            local_path,
+            remote_path,
+            transferred,
+            total_bytes,
+            "running",
+            None,
+        );
+
+        let mut buf = vec![0u8; CHUNK_SIZE];
+        let mut last_emit = Instant::now();
+
+        loop {
+            let n = match remote_file.read(&mut buf).await {
+                Ok(n) => n,
+                Err(e) => {
+                    let err = format!("Remote read failed: {e}");
+                    emit_progress(
+                        &app,
+                        transfer_id,
+                        "download",
+                        local_path,
+                        remote_path,
+                        transferred,
+                        total_bytes,
+                        "error",
+                        Some(err.clone()),
+                    );
+                    return Err(PortusError::Sftp(err));
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            if let Err(e) = local_file.write_all(&buf[..n]).await {
+                let err = format!("Local write failed: {e}");
+                emit_progress(
+                    &app,
+                    transfer_id,
+                    "download",
+                    local_path,
+                    remote_path,
+                    transferred,
+                    total_bytes,
+                    "error",
+                    Some(err.clone()),
+                );
+                return Err(PortusError::Sftp(err));
+            }
+            transferred += n as u64;
+            if last_emit.elapsed().as_millis() >= 80 {
+                emit_progress(
+                    &app,
+                    transfer_id,
+                    "download",
+                    local_path,
+                    remote_path,
+                    transferred,
+                    total_bytes,
+                    "running",
+                    None,
+                );
+                last_emit = Instant::now();
+            }
+        }
+
+        local_file.flush().await?;
+        let _ = remote_file.close().await;
+
+        emit_progress(
+            &app,
+            transfer_id,
+            "download",
+            local_path,
+            remote_path,
+            transferred,
+            total_bytes,
+            "completed",
+            None,
+        );
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_progress(
+    app: &AppHandle,
+    transfer_id: &str,
+    direction: &str,
+    local_path: &str,
+    remote_path: &str,
+    bytes_transferred: u64,
+    total_bytes: u64,
+    status: &str,
+    error: Option<String>,
+) {
+    let _ = app.emit(
+        "sftp:progress",
+        SftpProgressEvent {
+            transfer_id: transfer_id.to_string(),
+            direction: direction.to_string(),
+            local_path: local_path.to_string(),
+            remote_path: remote_path.to_string(),
+            bytes_transferred,
+            total_bytes,
+            status: status.to_string(),
+            error,
+        },
+    );
+}
+
+fn local_mode(meta: &std::fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode()
+    }
+    #[cfg(not(unix))]
+    {
+        if meta.permissions().readonly() {
+            0o444
+        } else if meta.is_dir() {
+            0o755
+        } else {
+            0o644
+        }
+    }
+}
+
+fn format_mode_string(is_dir: bool, is_symlink: bool, mode: u32) -> String {
+    let kind = if is_dir {
+        'd'
+    } else if is_symlink {
+        'l'
+    } else {
+        '-'
+    };
+    let bit = |mask: u32, ch: char| if mode & mask != 0 { ch } else { '-' };
+    format!(
+        "{kind}{}{}{}{}{}{}{}{}{}",
+        bit(0o400, 'r'),
+        bit(0o200, 'w'),
+        bit(0o100, 'x'),
+        bit(0o040, 'r'),
+        bit(0o020, 'w'),
+        bit(0o010, 'x'),
+        bit(0o004, 'r'),
+        bit(0o002, 'w'),
+        bit(0o001, 'x')
+    )
+}

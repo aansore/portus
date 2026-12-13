@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Build outputs & generated Tauri mobile projects
+client/dist/
+client/src-tauri/target/
+client/src-tauri/gen/
+server/server
+server/portus-server
+
+# SQLite / SQLCipher databases & WAL sidecars
+*.db
+*.db-wal
+*.db-shm
+
+# Environment & secrets
+.env
+.env.*.local
+!.env.example
+
+# OS & logs
+.DS_Store
+*.log
+
+# Certificates, keys, keystores & provisioning profiles
+*.pem
+*.key
+*.keystore
+*.jks
+*.p12
+*.mobileprovision
+keystore.properties
