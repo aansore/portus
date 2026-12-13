@@ -104,13 +104,15 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Extract Docker metadata
         id: docker_meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/portus-server
+          flavor: |
+            latest=false
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -371,6 +373,10 @@ jobs:
       - name: Initialize Tauri Android project
         working-directory: client
         run: npx tauri android init --ci
+
+      - name: Patch Android IME resize & WindowInsets
+        working-directory: client
+        run: node scripts/patch-android-ime.mjs
 
       - name: Build Android APK and AAB
         working-directory: client

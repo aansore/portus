@@ -182,7 +182,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: "tokyo-night".to_string(),
-            font_family: "JetBrains Mono, Fira Code, monospace".to_string(),
+            font_family: "\"JetBrains Mono\", monospace".to_string(),
             font_size: 14,
             copy_on_select: false,
             scrollback: 5000,

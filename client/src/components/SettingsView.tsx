@@ -20,6 +20,10 @@ import {
   vaultSetBiometric,
 } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
+import {
+  matchFontPreset,
+  TERMINAL_FONT_PRESETS,
+} from "../themes/terminalFonts";
 import { TERMINAL_THEME_LIST } from "../themes/terminalThemes";
 
 interface SettingsViewProps {
@@ -48,6 +52,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   );
   const [syncMode, setSyncMode] = useState<"login" | "register">("login");
   const [syncBusy, setSyncBusy] = useState(false);
+  const [customFontMode, setCustomFontMode] = useState(
+    () => matchFontPreset(settings.fontFamily) === "custom"
+  );
 
   const handleAppearanceSave = async (patch: Partial<typeof settings>) => {
     try {
@@ -217,14 +224,46 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               <label className="mb-1 block text-xs text-slate-300">
                 Font Family
               </label>
-              <input
-                type="text"
-                value={settings.fontFamily}
-                onChange={(e) =>
-                  void handleAppearanceSave({ fontFamily: e.target.value })
+              <select
+                value={
+                  customFontMode ? "custom" : matchFontPreset(settings.fontFamily)
                 }
-                className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
-              />
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === "custom") {
+                    setCustomFontMode(true);
+                    return;
+                  }
+                  setCustomFontMode(false);
+                  const preset = TERMINAL_FONT_PRESETS.find(
+                    (p) => p.id === val
+                  );
+                  if (preset) {
+                    void handleAppearanceSave({ fontFamily: preset.family });
+                  }
+                }}
+                className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+              >
+                {TERMINAL_FONT_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label} ({preset.badge})
+                  </option>
+                ))}
+                <option value="custom">Custom Font Family...</option>
+              </select>
+
+              {(customFontMode ||
+                matchFontPreset(settings.fontFamily) === "custom") && (
+                <input
+                  type="text"
+                  value={settings.fontFamily}
+                  onChange={(e) =>
+                    void handleAppearanceSave({ fontFamily: e.target.value })
+                  }
+                  placeholder='"JetBrains Mono", monospace'
+                  className="mt-2 w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+                />
+              )}
             </div>
 
             <div>
@@ -262,6 +301,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 }
                 className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
               />
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-slate-800 bg-[#0b0e14] px-3.5 py-2.5">
+            <div className="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
+              Font Preview
+            </div>
+            <div
+              className="truncate text-slate-200"
+              style={{
+                fontFamily: settings.fontFamily,
+                fontSize: `${settings.fontSize}px`,
+              }}
+            >
+              ssh ops@prod-01:~$ 0O1lI []{"{}"} =&gt; != ~/portus
             </div>
           </div>
 

@@ -1,17 +1,22 @@
-import React, { useState } from "react";
-import { SlidersHorizontal, X } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { ChevronDown, SlidersHorizontal, X } from "lucide-react";
 import { terminalWrite } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 
 interface VirtualKeyboardBarProps {
   visible: boolean;
+  keyboardOpen?: boolean;
   activeSessionId: string | null;
   stickyCtrl: boolean;
   stickyAlt: boolean;
   onToggleCtrl: () => void;
   onToggleAlt: () => void;
   onConsumeModifiers: () => void;
+  onRefocusTerminal?: () => void;
+  onDismissKeyboard?: () => void;
 }
+
+const PINNED_IME_KEYS = ["Esc", "Tab", "Ctrl", "Alt"] as const;
 
 const SPECIAL_KEY_SEQUENCES: Record<string, string> = {
   Esc: "\x1b",
@@ -60,12 +65,15 @@ const PRESET_POOL = [
 
 export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   visible,
+  keyboardOpen = false,
   activeSessionId,
   stickyCtrl,
   stickyAlt,
   onToggleCtrl,
   onToggleAlt,
   onConsumeModifiers,
+  onRefocusTerminal,
+  onDismissKeyboard,
 }) => {
   const settings = usePortusStore((s) => s.settings);
   const saveSettings = usePortusStore((s) => s.saveSettings);
@@ -73,20 +81,30 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   const [editorOpen, setEditorOpen] = useState(false);
   const [customInput, setCustomInput] = useState("");
 
-  if (!visible) return null;
-
   const keys = settings.virtualKeyboardKeys;
+  const displayKeys = useMemo(() => {
+    if (!keyboardOpen) return keys;
+    const pinnedSet = new Set<string>(PINNED_IME_KEYS);
+    return [...PINNED_IME_KEYS, ...keys.filter((k) => !pinnedSet.has(k))];
+  }, [keyboardOpen, keys]);
+
+  if (!visible) return null;
 
   const handleKeyPress = async (label: string) => {
     if (label === "Ctrl") {
       onToggleCtrl();
+      onRefocusTerminal?.();
       return;
     }
     if (label === "Alt") {
       onToggleAlt();
+      onRefocusTerminal?.();
       return;
     }
-    if (!activeSessionId) return;
+    if (!activeSessionId) {
+      onRefocusTerminal?.();
+      return;
+    }
 
     let seq = SPECIAL_KEY_SEQUENCES[label] ?? label;
     if (stickyCtrl && seq.length === 1) {
@@ -102,6 +120,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       onConsumeModifiers();
     }
     await terminalWrite(activeSessionId, seq);
+    onRefocusTerminal?.();
   };
 
   const togglePoolKey = async (keyLabel: string) => {
@@ -125,21 +144,33 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
 
   return (
     <>
-      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-slate-800 bg-[#0e131d] px-2 py-1.5">
-        {keys.map((k) => {
+      <div
+        className={`flex shrink-0 items-center gap-1 overflow-x-auto border-t border-slate-700/90 bg-[#0e131d] px-2 py-1.5 ${
+          keyboardOpen ? "shadow-[0_-4px_16px_rgba(0,0,0,0.45)]" : "pb-safe"
+        }`}
+      >
+        {displayKeys.map((k) => {
           const isCtrlActive = k === "Ctrl" && stickyCtrl;
           const isAltActive = k === "Alt" && stickyAlt;
           const active = isCtrlActive || isAltActive;
+          const isPrimaryNav =
+            k === "Esc" || k === "Tab" || k === "Ctrl" || k === "Alt";
           return (
             <button
               key={k}
               type="button"
+              tabIndex={-1}
               onMouseDown={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                if (e.pointerType !== "touch") e.preventDefault();
+              }}
               onClick={() => void handleKeyPress(k)}
-              className={`min-w-[38px] shrink-0 rounded-md border px-2.5 py-1.5 font-mono text-xs font-medium transition active:scale-95 ${
+              className={`min-w-[40px] shrink-0 rounded-md border px-2.5 py-1.5 font-mono text-xs font-medium transition active:scale-95 ${
                 active
-                  ? "border-sky-400 bg-sky-500/25 text-sky-200"
-                  : "border-slate-700/80 bg-[#161c2c] text-slate-200 hover:bg-[#1e263b]"
+                  ? "border-sky-400 bg-sky-500/30 text-sky-100"
+                  : isPrimaryNav
+                    ? "border-slate-600/90 bg-[#1a2235] text-sky-200 hover:bg-[#222c44]"
+                    : "border-slate-700/80 bg-[#161c2c] text-slate-200 hover:bg-[#1e263b]"
               }`}
             >
               {k}
@@ -147,14 +178,32 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
           );
         })}
 
-        <button
-          type="button"
-          onClick={() => setEditorOpen(true)}
-          title="Customize Virtual Keyboard Keys"
-          className="ml-auto shrink-0 rounded-md border border-slate-700/80 bg-[#111622] p-1.5 text-slate-400 hover:text-slate-200"
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" />
-        </button>
+        <div className="ml-auto flex shrink-0 items-center gap-1 pl-1">
+          <button
+            type="button"
+            tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setEditorOpen(true)}
+            title="Customize Virtual Keyboard Keys"
+            className="shrink-0 rounded-md border border-slate-700/80 bg-[#111622] p-1.5 text-slate-400 hover:text-slate-200"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+          </button>
+
+          {keyboardOpen && onDismissKeyboard && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onDismissKeyboard}
+              title="Hide Keyboard"
+              aria-label="Hide Keyboard"
+              className="shrink-0 rounded-md border border-slate-700/80 bg-[#111622] p-1.5 text-slate-300 hover:text-white"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {editorOpen && (

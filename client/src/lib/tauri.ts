@@ -82,7 +82,7 @@ const DEFAULT_VIRTUAL_KEYS = [
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "tokyo-night",
-  fontFamily: "JetBrains Mono, Fira Code, monospace",
+  fontFamily: '"JetBrains Mono", monospace',
   fontSize: 14,
   copyOnSelect: false,
   scrollback: 5000,

@@ -155,6 +155,15 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     };
 
     requestAnimationFrame(syncFit);
+    if (typeof document !== "undefined" && "fonts" in document) {
+      document.fonts
+        .load(`${initialSettings.fontSize}px ${initialSettings.fontFamily}`)
+        .then(() => {
+          term.clearTextureAtlas();
+          syncFit();
+        })
+        .catch(() => {});
+    }
 
     const dataDisp = term.onData((raw) => {
       const { ctrl, alt } = modifiersRef.current;
@@ -212,7 +221,37 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     });
     resizeObserver.observe(el);
 
+    let settleTimer: number | undefined;
+    const handleViewportChange = () => {
+      requestAnimationFrame(() => {
+        syncFit();
+        term.scrollToBottom();
+      });
+      if (settleTimer !== undefined) {
+        window.clearTimeout(settleTimer);
+      }
+      settleTimer = window.setTimeout(() => {
+        syncFit();
+        term.scrollToBottom();
+      }, 120);
+    };
+
+    const handleFocusTerminal = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ sessionId?: string }>).detail;
+      if (!detail?.sessionId || detail.sessionId === sessionId) {
+        term.focus();
+      }
+    };
+
+    window.addEventListener("portus:viewport-change", handleViewportChange);
+    window.addEventListener("portus:focus-terminal", handleFocusTerminal);
+
     return () => {
+      if (settleTimer !== undefined) {
+        window.clearTimeout(settleTimer);
+      }
+      window.removeEventListener("portus:viewport-change", handleViewportChange);
+      window.removeEventListener("portus:focus-terminal", handleFocusTerminal);
       resizeObserver.disconnect();
       unsubscribeStream();
       dataDisp.dispose();
@@ -236,18 +275,29 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     term.options.fontSize = settings.fontSize;
     term.options.fontFamily = settings.fontFamily;
     term.options.scrollback = settings.scrollback;
+    term.clearTextureAtlas();
 
-    if (fitAddon) {
-      requestAnimationFrame(() => {
-        try {
-          fitAddon.fit();
-          if (term.cols > 0 && term.rows > 0) {
-            void terminalResize(sessionId, term.cols, term.rows);
-          }
-        } catch {
-          // ignore
+    const refit = () => {
+      if (!fitAddon) return;
+      try {
+        fitAddon.fit();
+        if (term.cols > 0 && term.rows > 0) {
+          void terminalResize(sessionId, term.cols, term.rows);
         }
-      });
+      } catch {
+        // ignore
+      }
+    };
+
+    requestAnimationFrame(refit);
+    if (typeof document !== "undefined" && "fonts" in document) {
+      document.fonts
+        .load(`${settings.fontSize}px ${settings.fontFamily}`)
+        .then(() => {
+          term.clearTextureAtlas();
+          refit();
+        })
+        .catch(() => {});
     }
   }, [
     settings.theme,

@@ -29,7 +29,13 @@ function findSessionIdForPane(
   );
 }
 
-export const TerminalWorkspace: React.FC = () => {
+interface TerminalWorkspaceProps {
+  keyboardOpen?: boolean;
+}
+
+export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
+  keyboardOpen = false,
+}) => {
   const tabs = usePortusStore((s) => s.tabs);
   const activeTabId = usePortusStore((s) => s.activeTabId);
   const hosts = usePortusStore((s) => s.hosts);
@@ -57,7 +63,9 @@ export const TerminalWorkspace: React.FC = () => {
   const isMobileViewport =
     platform?.isMobile ||
     (typeof window !== "undefined" && window.innerWidth < 768);
-  const showVirtualKeyboard = showVkbOverride ?? Boolean(isMobileViewport);
+  const showVirtualKeyboard =
+    (keyboardOpen && Boolean(isMobileViewport)) ||
+    (showVkbOverride ?? Boolean(isMobileViewport));
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null,
@@ -291,6 +299,7 @@ export const TerminalWorkspace: React.FC = () => {
 
       <VirtualKeyboardBar
         visible={showVirtualKeyboard && tabs.length > 0}
+        keyboardOpen={keyboardOpen}
         activeSessionId={focusedSessionId}
         stickyCtrl={stickyCtrl}
         stickyAlt={stickyAlt}
@@ -299,6 +308,18 @@ export const TerminalWorkspace: React.FC = () => {
         onConsumeModifiers={() => {
           setStickyCtrl(false);
           setStickyAlt(false);
+        }}
+        onRefocusTerminal={() => {
+          window.dispatchEvent(
+            new CustomEvent("portus:focus-terminal", {
+              detail: { sessionId: focusedSessionId },
+            })
+          );
+        }}
+        onDismissKeyboard={() => {
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
         }}
       />
 

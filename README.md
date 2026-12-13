@@ -25,7 +25,7 @@ flowchart TB
     end
 
     subgraph Server["Self-Hosted Portus Server (Docker / Go 1.24)"]
-        Caddy["Caddy 2 (Automatic HTTPS & Reverse Proxy)"]
+        Proxy["External Reverse Proxy (e.g., Caddy / Nginx with TLS)"]
         API["Fiber v2 API (Auth, Device Revocation, Sync, WebSocket Hub, Updater)"]
         DB["SQLite (WAL, pure-Go) or PostgreSQL 16 (pgx/v5)"]
         GH["GitHub Releases (latest.json & signed installers)"]
@@ -37,9 +37,9 @@ flowchart TB
     IPC --> RustCore
     Crypto --> Vault
     Vault --> SyncClient
-    SyncClient -- "HTTPS REST & WSS (Ciphertext Only)" --> Caddy
-    SyncClient -- "Update Check / Download" --> Caddy
-    Caddy --> API
+    SyncClient -- "HTTPS REST & WSS (Ciphertext Only)" --> Proxy
+    SyncClient -- "Update Check / Download" --> Proxy
+    Proxy --> API
     API --> DB
     API -. "Cached Metadata / Proxy Stream" .-> GH
 ```
@@ -61,7 +61,7 @@ flowchart TB
 | **Licensing & Hosting** | Open-source, self-hosted Go server (SQLite or PostgreSQL) | Proprietary SaaS cloud sync (paid tiers) |
 | **Vault Encryption** | Local SQLCipher + client-side AES-256-GCM E2EE sync | Cloud E2EE sync (proprietary) |
 | **Remote Device Revocation** | Built-in per-device JWT/refresh invalidation | Paid plans |
-| **Terminal Engine** | `xterm.js` (WebGL + Canvas fallback), 6 classic themes, search, clickable links | Custom terminal renderer |
+| **Terminal Engine** | `xterm.js` (WebGL + Canvas fallback), 6 classic themes, bundled fonts (`JetBrains Mono`, `Source Code Pro`, `Hack`, `Fira Code`, `IBM Plex Mono`), search, clickable links | Custom terminal renderer |
 | **Split Panes & Broadcast** | Unlimited recursive horizontal/vertical splits + multi-session broadcast bar | Paid plans |
 | **Local Terminal** | Built-in desktop local shell (`portable-pty`) | Paid plans |
 | **SSH Authentication** | Password, Ed25519/RSA/ECDSA keys, certificates, SSH agent forwarding | Yes |
@@ -73,7 +73,7 @@ flowchart TB
 | **SSH Config Compatibility** | Import & export standard `~/.ssh/config` | Yes |
 | **Platforms** | Linux, Windows, macOS (Apple Silicon & Intel), Android, iOS | Desktop & Mobile |
 | **Auto-Updater** | Self-hosted GitHub Releases proxy (`UPDATER_PROXY_DOWNLOAD` optional) | Vendor-managed |
-| **Mobile Ergonomics** | Bottom nav, touch scrollback, pinch-to-zoom, customizable virtual key bar | Yes |
+| **Mobile Ergonomics** | Bottom nav, touch scrollback, pinch-to-zoom, IME-docked `Esc`/`Tab`/`Ctrl`/`Alt` bar | Yes |
 
 ---
 
@@ -84,7 +84,7 @@ portus/
 ├── .github/
 │   └── workflows/
 │       ├── ci.yml                       # Parallel Go, frontend TypeScript/Vite, and Tauri/Rust CI checks
-│       └── release.yml                  # Multi-arch Docker image, signed/unsigned Desktop, Android, and iOS builds
+│       └── release.yml                  # Multi-arch GHCR Docker image, signed Desktop, Android, and iOS builds
 ├── .gitignore
 ├── README.md
 ├── docs/
@@ -99,6 +99,8 @@ portus/
 │   ├── tsconfig.json
 │   ├── tsconfig.node.json
 │   ├── vite.config.ts
+│   ├── scripts/
+│   │   └── patch-android-ime.mjs        # Android edge-to-edge IME WindowInsets resize & JS bridge
 │   ├── src/
 │   │   ├── App.tsx
 │   │   ├── index.css
@@ -112,7 +114,7 @@ portus/
 │   │   │   ├── MobileNav.tsx            # Touch-first mobile navigation bar
 │   │   │   ├── PortForwardView.tsx      # -L / -R / -D tunnel CRUD and live TX/RX byte telemetry
 │   │   │   ├── RemoteEditorModal.tsx    # Built-in SFTP remote text editor
-│   │   │   ├── SettingsView.tsx         # Themes, fonts, E2EE sync, devices, biometry, updater settings
+│   │   │   ├── SettingsView.tsx         # Themes, built-in fonts, E2EE sync, devices, biometry, updater settings
 │   │   │   ├── SftpView.tsx             # Dual-pane / tabbed SFTP browser with chmod & drag-and-drop
 │   │   │   ├── Sidebar.tsx              # Desktop navigation sidebar
 │   │   │   ├── SnippetsView.tsx         # Grouped snippets with {{var}} prompts & multi-host execution
@@ -122,9 +124,10 @@ portus/
 │   │   │   ├── TransferQueue.tsx        # Chunked SFTP upload/download queue with resume & progress
 │   │   │   ├── UpdateModal.tsx          # In-app desktop update prompt and download progress
 │   │   │   ├── VaultGate.tsx            # Master password, biometric unlock, and initial sync login
-│   │   │   ├── VirtualKeyboardBar.tsx   # Customizable mobile terminal virtual key toolbar
+│   │   │   ├── VirtualKeyboardBar.tsx   # Customizable mobile terminal virtual key toolbar (IME-docked)
 │   │   │   └── XtermPane.tsx            # xterm.js terminal instance (WebGL/Canvas, search, web-links)
 │   │   ├── hooks/
+│   │   │   ├── useMobileKeyboard.ts     # Mobile IME & visualViewport tracking
 │   │   │   └── useUpdater.ts
 │   │   ├── lib/
 │   │   │   ├── tauri.ts                 # Typed Contract B IPC commands & event listeners
@@ -132,6 +135,7 @@ portus/
 │   │   ├── store/
 │   │   │   └── usePortusStore.ts        # Global Zustand state
 │   │   ├── themes/
+│   │   │   ├── terminalFonts.ts         # Offline bundled fonts (JetBrains Mono, Source Code Pro, Hack, Fira Code, IBM Plex Mono)
 │   │   │   └── terminalThemes.ts        # Dracula, Nord, Solarized Dark, One Dark, Tokyo Night, Catppuccin Mocha
 │   │   └── types/
 │   │       └── index.ts
@@ -166,9 +170,8 @@ portus/
 │           ├── tunnel/mod.rs
 │           └── updater/mod.rs
 └── server/
-    ├── Caddyfile                        # Automatic HTTPS reverse proxy with WebSocket flush support
     ├── Dockerfile                       # Multi-stage static Go build -> non-root Alpine 3.21 image
-    ├── docker-compose.yml               # Portus server + Caddy + optional postgres profile
+    ├── docker-compose.yml               # Direct GHCR deployment (ghcr.io/aansore/portus-server) + optional postgres profile
     ├── .env.example
     ├── go.mod
     ├── go.sum
@@ -187,9 +190,9 @@ portus/
 
 ## Quick Start
 
-### 1. Self-Hosted Server (`docker compose up -d`)
+### 1. Self-Hosted Server (`docker compose up -d` via GHCR)
 
-Deploy the sync & update server with automatic Caddy HTTPS in under a minute:
+`server/docker-compose.yml` pulls the prebuilt multi-arch (`linux/amd64`, `linux/arm64`) image `ghcr.io/aansore/portus-server` directly — no local Go toolchain or reverse proxy container required:
 
 ```bash
 cd server
@@ -197,15 +200,16 @@ cp .env.example .env
 ```
 
 Edit `server/.env`:
+- Set `PORTUS_VERSION=latest` (or pin a specific release tag such as `0.1.1`)
 - Set `PORTUS_ENV=production`
-- Set `PORTUS_DOMAIN=sync.example.com` (or `:80` for local HTTP-only testing)
+- Set `PORTUS_BIND=127.0.0.1` if placing a reverse proxy (Caddy / Nginx / Traefik) on the same host, or `0.0.0.0` to expose `:8080` directly
 - Generate a strong `JWT_SECRET`:
   ```bash
   openssl rand -hex 32
   ```
-- Optionally configure `UPDATER_GITHUB_REPO` (see [Updater Setup Guide](docs/UPDATER_SETUP.md)).
+- Optionally configure `UPDATER_GITHUB_REPO=aansore/portus` and `UPDATER_PROXY_DOWNLOAD` (see [Updater Setup Guide](docs/UPDATER_SETUP.md)).
 
-Start the stack (default SQLite with WAL persistence in the `portus_data` volume):
+Start the server (default SQLite with WAL persistence in the `portus_data` volume):
 
 ```bash
 docker compose up -d
@@ -220,9 +224,33 @@ docker compose --profile postgres up -d
 Verify the server is healthy:
 
 ```bash
-curl -i https://sync.example.com/health
+curl -i http://127.0.0.1:8080/health
 # {"status":"ok","db":"sqlite"}
 ```
+
+#### Reverse Proxy & Automatic HTTPS (Caddy Reference Configuration)
+
+Place **Caddy 2** (or Nginx/Traefik) in front of `127.0.0.1:8080` to terminate TLS automatically and proxy WebSocket real-time sync (`/api/v1/sync/ws`) plus streaming updates (`/api/v1/updates/download`):
+
+```caddyfile
+sync.example.com {
+    encode zstd gzip
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+    }
+}
+```
+
+> [!TIP]
+> `flush_interval -1` ensures Caddy disables response buffering for `/api/v1/sync/ws` WebSocket notifications and `UPDATER_PROXY_DOWNLOAD=true` binary streams. When fronting with Caddy on the same machine, set `PORTUS_BIND=127.0.0.1` in `server/.env` so port `8080` is not exposed directly on public interfaces.
 
 #### Running the Server Without Docker
 

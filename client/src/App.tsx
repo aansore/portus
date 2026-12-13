@@ -19,6 +19,7 @@ import { SnippetsView } from "./components/SnippetsView";
 import { TerminalWorkspace } from "./components/TerminalWorkspace";
 import { UpdateModal } from "./components/UpdateModal";
 import { VaultGate } from "./components/VaultGate";
+import { useMobileKeyboard } from "./hooks/useMobileKeyboard";
 import { useUpdater } from "./hooks/useUpdater";
 import { usePortusStore } from "./store/usePortusStore";
 
@@ -31,13 +32,36 @@ export const App: React.FC = () => {
   const dismissToast = usePortusStore((s) => s.dismissToast);
 
   const updater = useUpdater();
+  const {
+    keyboardOpen,
+    viewportHeight,
+    viewportOffsetTop,
+    nativeImeManaged,
+  } = useMobileKeyboard();
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
 
+  const hideMobileChromeForTerminalIme =
+    keyboardOpen && activeSection === "terminal";
+
+  const rootViewportStyle: React.CSSProperties | undefined =
+    !nativeImeManaged && viewportHeight !== null
+      ? {
+          position: "fixed",
+          top: `${viewportOffsetTop}px`,
+          left: 0,
+          right: 0,
+          height: `${viewportHeight}px`,
+        }
+      : undefined;
+
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#0b0e14] text-slate-100">
+    <div
+      style={rootViewportStyle}
+      className="relative h-[100dvh] w-screen overflow-hidden bg-[#0b0e14] text-slate-100"
+    >
       {!bootstrapped ? (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3">
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
@@ -52,7 +76,7 @@ export const App: React.FC = () => {
       ) : (
         <div className="flex h-full w-full flex-col md:flex-row">
           <Sidebar />
-          <MobileHeader />
+          {!hideMobileChromeForTerminalIme && <MobileHeader />}
 
           <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
             {activeSection === "hosts" && <HostsView />}
@@ -61,7 +85,7 @@ export const App: React.FC = () => {
                 activeSection === "terminal" ? "block" : "hidden"
               }`}
             >
-              <TerminalWorkspace />
+              <TerminalWorkspace keyboardOpen={keyboardOpen} />
             </div>
             <div
               className={`h-full w-full ${
@@ -78,7 +102,7 @@ export const App: React.FC = () => {
             )}
           </main>
 
-          <MobileNav />
+          {!keyboardOpen && <MobileNav />}
           <CommandPalette />
           <UpdateModal updater={updater} />
         </div>

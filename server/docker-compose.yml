@@ -1,12 +1,10 @@
 services:
   portus-server:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/aansore/portus-server:${PORTUS_VERSION:-latest}
     container_name: portus-server
     restart: unless-stopped
     environment:
-      PORTUS_ENV: ${PORTUS_ENV:-development}
+      PORTUS_ENV: ${PORTUS_ENV:-production}
       PORT: ${PORT:-8080}
       DB_DRIVER: ${DB_DRIVER:-sqlite}
       SQLITE_PATH: ${SQLITE_PATH:-/data/portus.db}
@@ -14,7 +12,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-}
       ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-15m}
       REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-720h}
-      UPDATER_GITHUB_REPO: ${UPDATER_GITHUB_REPO:-}
+      UPDATER_GITHUB_REPO: ${UPDATER_GITHUB_REPO:-aansore/portus}
       UPDATER_GITHUB_TOKEN: ${UPDATER_GITHUB_TOKEN:-}
       UPDATER_CACHE_TTL: ${UPDATER_CACHE_TTL:-10m}
       UPDATER_PROXY_DOWNLOAD: ${UPDATER_PROXY_DOWNLOAD:-false}
@@ -23,32 +21,14 @@ services:
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-*}
     volumes:
       - portus_data:/data
-    expose:
-      - "8080"
+    ports:
+      - "${PORTUS_BIND:-0.0.0.0}:${PORT:-8080}:8080"
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${PORT:-8080}/health >/dev/null 2>&1 || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 5s
-
-  caddy:
-    image: caddy:2-alpine
-    container_name: portus-caddy
-    restart: unless-stopped
-    depends_on:
-      portus-server:
-        condition: service_healthy
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    environment:
-      PORTUS_DOMAIN: ${PORTUS_DOMAIN:-:80}
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
 
   postgres:
     image: postgres:16-alpine
@@ -69,6 +49,4 @@ services:
 
 volumes:
   portus_data:
-  caddy_data:
-  caddy_config:
   postgres_data:
