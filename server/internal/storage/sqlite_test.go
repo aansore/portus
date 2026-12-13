@@ -2,7 +2,9 @@ package storage_test
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -103,3 +105,32 @@ func TestSQLitePragmasAndConcurrentSyncPush(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLiteStoreUnwritableDirReturnsPermissionError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("skipping permission test when running as root")
+	}
+
+	roDir := filepath.Join(t.TempDir(), "readonly")
+	if err := os.MkdirAll(roDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(roDir, 0o555); err != nil {
+		t.Fatalf("chmod 555: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(roDir, 0o755)
+	})
+
+	_, err := storage.NewSQLiteStore(t.Context(), filepath.Join(roDir, "portus.db"))
+	if err == nil {
+		t.Fatal("expected error for unwritable sqlite directory, got nil")
+	}
+	if !strings.Contains(err.Error(), "not writable") {
+		t.Fatalf("expected 'not writable' error, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "out of memory") {
+		t.Fatalf("error should not report misleading 'out of memory': %v", err)
+	}
+}
+

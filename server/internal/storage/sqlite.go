@@ -37,6 +37,11 @@ func NewSQLiteStore(ctx context.Context, sqlitePath string) (*SQLiteStore, error
 				return nil, fmt.Errorf("create sqlite directory %q: %w", dir, err)
 			}
 		}
+		f, err := os.OpenFile(sqlitePath, os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("sqlite path %q is not writable (uid=%d, gid=%d): %w", sqlitePath, os.Geteuid(), os.Getegid(), err)
+		}
+		_ = f.Close()
 	}
 
 	sep := "?"
