@@ -219,8 +219,16 @@ impl Default for AppSettings {
 pub struct VaultStatus {
     pub initialized: bool,
     pub unlocked: bool,
-    pub biometric_enabled: bool,
-    pub biometric_available: bool,
+    #[serde(default)]
+    pub saved_server_url: Option<String>,
+    #[serde(default)]
+    pub lock_timeout_minutes: Option<i64>,
+    #[serde(default)]
+    pub relogin_required: bool,
+    #[serde(default)]
+    pub relogin_reason: Option<String>,
+    #[serde(default)]
+    pub session_expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

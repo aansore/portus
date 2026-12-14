@@ -15,8 +15,8 @@ pub enum PortusError {
     #[error("Invalid master password.")]
     InvalidMasterPassword,
 
-    #[error("Biometric unlock is unavailable: {0}")]
-    BiometryUnavailable(String),
+    #[error("Session revoked: {0}")]
+    SessionRevoked(String),
 
     #[error("Resource not found: {0}")]
     NotFound(String),

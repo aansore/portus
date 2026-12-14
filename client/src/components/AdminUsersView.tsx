@@ -23,6 +23,7 @@ import {
 import {
   adminCreateUser,
   adminDeleteUser,
+  adminDeleteUserDevice,
   adminListUserDevices,
   adminListUsers,
   adminResetUserPassword,
@@ -249,7 +250,9 @@ export const AdminUsersView: React.FC = () => {
     setResetPassword(generateStrongPassword());
     setResetShowPassword(true);
     setResetClearVault(false);
-    setResetMustChange(true);
+    setResetMustChange(
+      user.email.toLowerCase() !== (syncStatus.email ?? "").toLowerCase()
+    );
     setResetCopied(false);
     setResetError(null);
   };
@@ -323,6 +326,31 @@ export const AdminUsersView: React.FC = () => {
       pushToast({
         kind: "error",
         title: "Revoke failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleDeleteUserDevice = async (deviceId: string) => {
+    if (!devicesUser) return;
+    try {
+      await adminDeleteUserDevice(devicesUser.id, deviceId);
+      const list = await adminListUserDevices(devicesUser.id);
+      setUserDevices(list);
+      const activeCount = list.filter((d) => !d.revoked).length;
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === devicesUser.id ? { ...u, deviceCount: activeCount } : u
+        )
+      );
+      pushToast({
+        kind: "info",
+        title: "Revoked device deleted",
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: "Delete failed",
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -990,7 +1018,7 @@ export const AdminUsersView: React.FC = () => {
                       </div>
                     </div>
 
-                    {!dev.revoked && (
+                    {!dev.revoked ? (
                       <button
                         type="button"
                         onClick={() => void handleRevokeUserDevice(dev.id)}
@@ -998,6 +1026,15 @@ export const AdminUsersView: React.FC = () => {
                       >
                         <Trash2 className="h-3 w-3" />
                         Revoke
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteUserDevice(dev.id)}
+                        className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-200"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Delete
                       </button>
                     )}
                   </div>

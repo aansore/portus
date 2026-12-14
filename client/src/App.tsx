@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useRef } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -22,6 +22,11 @@ import { UpdateModal } from "./components/UpdateModal";
 import { VaultGate } from "./components/VaultGate";
 import { useMobileKeyboard } from "./hooks/useMobileKeyboard";
 import { useUpdater } from "./hooks/useUpdater";
+import {
+  onAuthRevoked,
+  vaultTouchActivity,
+  vaultTryAutoUnlock,
+} from "./lib/tauri";
 import { usePortusStore } from "./store/usePortusStore";
 
 export const App: React.FC = () => {
@@ -32,6 +37,8 @@ export const App: React.FC = () => {
   const bootstrap = usePortusStore((s) => s.bootstrap);
   const toasts = usePortusStore((s) => s.toasts);
   const dismissToast = usePortusStore((s) => s.dismissToast);
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastPersistedActivityRef = useRef<number>(0);
 
   const updater = useUpdater();
   const {
@@ -44,6 +51,84 @@ export const App: React.FC = () => {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void onAuthRevoked((ev) => {
+      if (active) {
+        void usePortusStore.getState().handleAuthRevoked(ev.reason);
+      }
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!vaultStatus.unlocked) return;
+
+    lastActivityRef.current = Date.now();
+    lastPersistedActivityRef.current = Date.now();
+
+    const recordActivity = () => {
+      const now = Date.now();
+      lastActivityRef.current = now;
+      if (now - lastPersistedActivityRef.current >= 15_000) {
+        lastPersistedActivityRef.current = now;
+        void vaultTouchActivity().catch(() => {});
+      }
+    };
+
+    const events: (keyof WindowEventMap)[] = [
+      "pointerdown",
+      "keydown",
+      "wheel",
+      "touchstart",
+    ];
+    events.forEach((evt) =>
+      window.addEventListener(evt, recordActivity, { passive: true })
+    );
+
+    const timer = window.setInterval(() => {
+      if (vaultStatus.sessionExpiresAt) {
+        const expMs = Date.parse(vaultStatus.sessionExpiresAt);
+        if (Number.isFinite(expMs) && Date.now() >= expMs) {
+          void vaultTryAutoUnlock()
+            .then(() => usePortusStore.getState().refreshVaultStatus())
+            .catch(() => {});
+          return;
+        }
+      }
+      const timeoutMins = vaultStatus.lockTimeoutMinutes;
+      if (typeof timeoutMins === "number" && timeoutMins > 0) {
+        if (Date.now() - lastActivityRef.current >= timeoutMins * 60_000) {
+          const store = usePortusStore.getState();
+          store.pushToast({
+            kind: "info",
+            title: "Session locked due to inactivity",
+          });
+          void store.lockVault();
+        }
+      }
+    }, 10_000);
+
+    return () => {
+      events.forEach((evt) => window.removeEventListener(evt, recordActivity));
+      window.clearInterval(timer);
+    };
+  }, [
+    vaultStatus.unlocked,
+    vaultStatus.lockTimeoutMinutes,
+    vaultStatus.sessionExpiresAt,
+  ]);
 
   const hideMobileChromeForTerminalIme =
     keyboardOpen && activeSection === "terminal";

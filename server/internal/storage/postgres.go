@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aansore/portus/server/internal/models"
@@ -493,6 +494,40 @@ func (s *PostgresStore) RevokeDevice(ctx context.Context, userID, deviceID strin
 	return tx.Commit(ctx)
 }
 
+func (s *PostgresStore) DeleteDevice(ctx context.Context, userID, deviceID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var revoked bool
+	err = tx.QueryRow(ctx, `SELECT revoked FROM devices WHERE id = $1 AND user_id = $2 FOR UPDATE`, deviceID, userID).Scan(&revoked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !revoked {
+		return ErrDeviceNotRevoked
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM refresh_tokens WHERE device_id = $1 AND user_id = $2`, deviceID, userID); err != nil {
+		return err
+	}
+
+	tag, err := tx.Exec(ctx, `DELETE FROM devices WHERE id = $1 AND user_id = $2 AND revoked = TRUE`, deviceID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrDeviceNotRevoked
+	}
+
+	return tx.Commit(ctx)
+}
+
 func (s *PostgresStore) RevokeAllUserDevices(ctx context.Context, userID string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -520,18 +555,18 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var tokenID, userID, deviceID string
-	var expiresAt time.Time
+	var tokenID, userID, deviceID, devicePlatform string
+	var expiresAt, deviceCreatedAt time.Time
 	var tokenRevoked, deviceRevoked, userDisabled bool
 
 	err = tx.QueryRow(ctx, `
-		SELECT rt.id, rt.user_id, rt.device_id, rt.expires_at, rt.revoked, d.revoked, u.disabled
+		SELECT rt.id, rt.user_id, rt.device_id, rt.expires_at, rt.revoked, d.revoked, u.disabled, d.platform, d.created_at
 		FROM refresh_tokens rt
 		JOIN devices d ON d.id = rt.device_id
 		JOIN users u ON u.id = rt.user_id
 		WHERE rt.token_hash = $1
 		FOR UPDATE OF rt
-	`, oldTokenHash).Scan(&tokenID, &userID, &deviceID, &expiresAt, &tokenRevoked, &deviceRevoked, &userDisabled)
+	`, oldTokenHash).Scan(&tokenID, &userID, &deviceID, &expiresAt, &tokenRevoked, &deviceRevoked, &userDisabled, &devicePlatform, &deviceCreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", ErrNotFound
 	}
@@ -548,8 +583,19 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 	if tokenRevoked {
 		return "", "", ErrTokenRevoked
 	}
-	if time.Now().UTC().After(expiresAt.UTC()) {
+	now := time.Now().UTC()
+	if now.After(expiresAt.UTC()) {
 		return "", "", ErrTokenExpired
+	}
+
+	if strings.EqualFold(devicePlatform, "web") {
+		hardCap := deviceCreatedAt.UTC().Add(7 * 24 * time.Hour)
+		if !now.Before(hardCap) {
+			return "", "", ErrTokenExpired
+		}
+		if newToken.ExpiresAt.UTC().After(hardCap) {
+			newToken.ExpiresAt = hardCap
+		}
 	}
 
 	tag, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked = TRUE WHERE id = $1 AND revoked = FALSE`, tokenID)
@@ -570,7 +616,7 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 		return "", "", err
 	}
 
-	if _, err := tx.Exec(ctx, `UPDATE devices SET last_seen_at = $1 WHERE id = $2`, time.Now().UTC(), deviceID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE devices SET last_seen_at = $1 WHERE id = $2`, now, deviceID); err != nil {
 		return "", "", err
 	}
 

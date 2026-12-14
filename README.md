@@ -20,12 +20,12 @@ flowchart TB
             Vault["SQLCipher Encrypted Local Vault & ~/.ssh/config Parser"]
             Net["SSH / ProxyJump / HTTP & SOCKS5 (russh), SFTP (russh-sftp), Tunnels (-L/-R/-D)"]
             Local["Local PTY (portable-pty, desktop) & Mosh Bootstrapper"]
-            SyncClient["E2EE Sync Client, Biometry & Self-Hosted Updater"]
+            SyncClient["E2EE Sync Client & Self-Hosted Updater"]
         end
     end
 
     subgraph WebClient["Portus Web Client (Served from Docker Image at /)"]
-        WebUI["React SPA + @noble Argon2id / HKDF / AES-256-GCM (In-Memory Keys)"]
+        WebUI["React SPA + @noble Argon2id / HKDF / AES-256-GCM (7d HttpOnly Cookie & Idle Lock)"]
     end
 
     subgraph Server["Self-Hosted Portus Server (Docker / Go 1.24)"]
@@ -53,10 +53,13 @@ flowchart TB
 1. **Master Key Derivation**: On unlock or Web sign-in, the client derives a master key from your master password and per-account salt using **Argon2id** (native Rust or pure-JS `@noble/hashes` in the browser so it works over both HTTPS and plain LAN HTTP).
 2. **Key Separation (`HKDF-SHA256`)**: The master key is split into independent keys:
    - `db_key` — unlocks the local **SQLCipher** database (native clients).
-   - `sync_enc_key` — encrypts/decrypts synced vault payloads client-side with **AES-256-GCM** + AAD before upload (held only in memory on Web).
+   - `sync_enc_key` — encrypts/decrypts synced vault payloads client-side with **AES-256-GCM** + AAD before upload.
    - `auth_verifier` — sent to the server during login/creation (the server hashes it again with Argon2id; it never stores your master password or vault decryption keys).
-3. **Closed Public Registration & Admin Control**: Public self-registration is **disabled by default** (`ALLOW_PUBLIC_REGISTRATION=false`) to keep private deployments invite-only. Administrators create/manage accounts, assign roles (`admin` / `user`), reset passwords, and disable users or revoke devices in real time.
-4. **Device Management & Revocation**: Every authenticated request verifies both active user status (`disabled = false`) and device status (`revoked = false`), immediately terminating revoked WebSocket sync and WebSSH/SFTP sessions.
+3. **Closed Public Registration & Admin Control**: Public self-registration is **disabled by default** (`ALLOW_PUBLIC_REGISTRATION=false`) to keep private deployments invite-only. Administrators create/manage accounts, assign roles (`admin` / `user`), reset passwords, and disable users or revoke/delete devices in real time.
+4. **Device Management, Session Persistence & Revocation**:
+   - **Web App**: Supports an `HttpOnly` refresh cookie valid up to **7 days** across page reloads plus configurable inactivity lock timeout (requiring only the Master Password to re-unlock inside the 7-day window, and full sign-in after 7 days).
+   - **Desktop & Mobile**: Supports configurable auto-lock timeout across app restarts (including Never Lock or Lock on Exit) and permanently persists the Sync Server URL.
+   - **Instant Revocation**: Revoking a device or disabling a user invalidates JWT/refresh tokens, closes live WebSocket Sync & WebSSH/SFTP sessions, and forces the affected device back to full Email + Master Password sign-in. Revoked device records can also be permanently deleted.
 
 ---
 
@@ -124,7 +127,7 @@ portus/
 │   │   │   ├── MobileNav.tsx            # Touch-first mobile navigation bar
 │   │   │   ├── PortForwardView.tsx      # -L / -R / -D tunnel CRUD and live TX/RX byte telemetry
 │   │   │   ├── RemoteEditorModal.tsx    # Built-in SFTP remote text editor
-│   │   │   ├── SettingsView.tsx         # Themes, built-in fonts, E2EE sync, password rotation, devices, biometry, updater
+│   │   │   ├── SettingsView.tsx         # Themes, built-in fonts, session auto-lock, E2EE sync, password rotation, devices, updater
 │   │   │   ├── SftpView.tsx             # Dual-pane native / Web SFTP browser with chmod, upload/download & drag-and-drop
 │   │   │   ├── Sidebar.tsx              # Desktop navigation sidebar
 │   │   │   ├── SnippetsView.tsx         # Grouped snippets with {{var}} prompts & multi-host execution
@@ -133,7 +136,7 @@ portus/
 │   │   │   ├── TerminalWorkspace.tsx    # Multi-tab terminal workspace manager
 │   │   │   ├── TransferQueue.tsx        # Chunked SFTP upload/download queue with resume & progress
 │   │   │   ├── UpdateModal.tsx          # In-app desktop update prompt and download progress
-│   │   │   ├── VaultGate.tsx            # Master password, biometric unlock, and Sign In & Pull
+│   │   │   ├── VaultGate.tsx            # Master password unlock, Web 7-day unlock & Sign In & Pull
 │   │   │   ├── VirtualKeyboardBar.tsx   # Customizable mobile terminal virtual key toolbar (IME-docked)
 │   │   │   └── XtermPane.tsx            # xterm.js terminal instance (WebGL/Canvas, search, web-links)
 │   │   ├── hooks/
@@ -142,7 +145,7 @@ portus/
 │   │   ├── lib/
 │   │   │   ├── tauri.ts                 # Dual-runtime (Tauri IPC + Web browser) typed client API
 │   │   │   ├── terminalStreamHub.ts     # Base64 terminal data stream dispatcher
-│   │   │   ├── webBackend.ts            # Pure-browser E2EE vault sync, WebSSH WS, Web SFTP, Exec & Keygen
+│   │   │   ├── webBackend.ts            # Pure-browser E2EE vault sync, 7d cookie session, WebSSH WS, Web SFTP & Exec
 │   │   │   └── webCrypto.ts             # Pure-JS @noble Argon2id, HKDF-SHA256 & AES-256-GCM (HTTP-safe)
 │   │   ├── store/
 │   │   │   └── usePortusStore.ts        # Global Zustand state
@@ -170,7 +173,6 @@ portus/
 │           ├── main.rs
 │           ├── error.rs
 │           ├── models.rs
-│           ├── biometry/mod.rs
 │           ├── commands/mod.rs
 │           ├── crypto/mod.rs
 │           ├── mosh/mod.rs
@@ -224,7 +226,7 @@ cp .env.example .env
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.0`） |
+| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.1`） |
 | `PORTUS_ENV` | `production` | 运行环境；`production` 下强制校验 `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | 宿主机监听地址；**直接 IP/局域网访问填 `0.0.0.0`**，本机前置 Caddy/Nginx 反代建议填 `127.0.0.1` |
 | `PORT` | `8080` | **宿主机对外映射端口**（默认 `8080`，可按需修改如 `18080`；容器内始终监听 `8080` 并兼听 `$PORT`） |
@@ -241,12 +243,6 @@ cp .env.example .env
 ```bash
 sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" .env
 ```
-
-> [!NOTE]
-> **从 `v0.1.1` 升级注意事项**：
-> 数据库会在启动时自动迁移至 v2 Schema（保留原有账号、设备与全部加密 Vault 数据）。
-> - 如果你想把**自己在 v0.1.1 已注册的账号**直接升为管理员，请在启动前将 `.env` 中的 `ADMIN_EMAIL` 设为该账号的邮箱。
-> - 若保持 `ADMIN_EMAIL=admin@portus.local`，服务端会在首次启动时自动新建一个默认管理员账号，并通过日志输出一次性随机密码（或使用你设置的 `ADMIN_PASSWORD`）。
 
 #### 步骤 2：启动服务端并获取初始管理员凭证
 
@@ -349,12 +345,14 @@ server {
 ### 2. 网页版使用与管理员用户管理 (Web App & Admin Management)
 
 1. **打开网页版**：浏览器访问 `https://sync.example.com`（或局域网 `http://<服务器IP>:${PORT}`）。
-2. **管理员首次登录**：由于公开注册已关闭，登录页仅提供登录表单。使用 `ADMIN_EMAIL`（默认 `admin@portus.local`）与初始密码登录。
-3. **立即修改主密码**：若使用系统自动生成的随机密码，登录后会引导前往 **Settings -> Change Master Password**。输入当前密码与新主密码后，客户端会在本地重新派生密钥并原子重加密上传 Vault。
-4. **添加与管理成员账号（仅管理员可见）**：点击左侧导航栏（或移动端底部菜单）的 **Users**：
+2. **管理员首次登录**：由于公开注册已关闭，登录页仅提供登录表单。使用 `ADMIN_EMAIL`（默认 `admin@portus.local`）与初始密码登录（设备名称由浏览器自动识别）。
+3. **7 天会话保持与超时锁定**：网页版登录后通过 `HttpOnly` 刷新 Cookie 在同台设备最长保持 **7 天** 登录状态（7 天到期后强制重新输入邮箱与主密码登录）。可在 **Settings -> Session & Auto-Lock** 中设置页面刷新与无操作锁定超时时间（或设为永不超时，超时/锁定后仅需重新输入主密码解锁）。
+4. **立即修改主密码**：若使用系统自动生成的随机密码，登录后会引导前往 **Settings -> Change Master Password**。输入当前密码与新主密码后，客户端会在本地重新派生密钥并原子重加密上传 Vault。
+5. **添加与管理成员账号（仅管理员可见）**：点击左侧导航栏（或移动端底部菜单）的 **Users**：
    - **创建账号**：点击 **Add User**，输入邮箱、显示名、角色（`user` / `admin`）与初始密码（支持一键生成高强度密码并复制，勾选「首次登录要求修改密码」）。
-   - **成员生命周期管控**：支持一键切换角色、**禁用/启用账号**（禁用后服务端会立刻踢下线该账号的所有 Sync 与 WebSSH WebSocket 会话）、重置密码（支持可选清空其旧 Vault 以便重新初始化）、查看/远程吊销成员的任意已登录设备及删除账号。
-5. **网页版操作能力**：
+   - **成员生命周期管控**：支持一键切换角色、**禁用/启用账号**（禁用后服务端会立刻踢下线该账号的所有 Sync 与 WebSSH WebSocket 会话）、重置密码（支持可选清空其旧 Vault 以便重新初始化）、查看/远程吊销成员的任意已登录设备、**永久删除已吊销 (Revoked) 的设备记录**及删除账号。
+   - **已吊销设备强制重新认证**：在用户设置或管理员后台手动吊销设备后，对应设备会自动下线锁定并要求重新使用邮箱与主密码完整登录。
+6. **网页版操作能力**：
    - 支持主机/分组管理、Tag 与置顶、`Cmd/Ctrl + K` 全局搜索、SSH Config 导入导出。
    - 支持浏览器内直接打开 WebSocket SSH 终端（`xterm.js`、真彩色、多标签、自由分屏、广播输入、移动端虚拟键盘条）。
    - 支持 Web SFTP 远程文件浏览、创建目录、重命名、权限 `chmod`、在线文本编辑、拖拽/批量上传（最大 256 MiB）及文件流式下载。
@@ -369,12 +367,13 @@ server {
 由于服务端默认关闭公开注册（`ALLOW_PUBLIC_REGISTRATION=false`），客户端界面中不再展示公开注册入口，**账号需由管理员在网页版 `Users` 中预先创建**。
 
 1. 打开桌面端或移动端 Portus，在 **Portus Vault** 页面切换至 **Sync Server** 标签页（若已在本地建库，则进入 **Settings -> E2EE Self-Hosted Sync Server**）。
-2. **Self-Hosted Sync Server URL**：填写服务端**纯基础地址**（例如 `https://sync.example.com` 或内网直连 `http://192.168.1.10:8080`），**不要**自行在末尾拼接 `/health` 或 `/api/v1`。
+2. **Self-Hosted Sync Server URL**：填写服务端**纯基础地址**（例如 `https://sync.example.com` 或内网直连 `http://192.168.1.10:8080`），**不要**自行在末尾拼接 `/health` 或 `/api/v1`。服务器地址一经验证或登录即会**永久保存在本地**，后续锁定、退出或重登均无需重复输入。
 3. 点击右侧 **Test Connection**，确认返回绿色 `Connected (... • status: ok, db: sqlite)`。
-4. 输入管理员为你创建的 **Email** 与 **Master Password**（以及设备名称），点击 **Sign In & Pull Encrypted Vault**。
+4. 输入管理员为你创建的 **Email** 与 **Master Password**（设备名称会自动获取当前主机名/设备型号），点击 **Sign In & Pull Encrypted Vault**。
 5. 客户端向服务端拉取账号 `kdf_salt` 与参数后，在本地通过 `Argon2id + HKDF-SHA256` 派生 `db_key` 与 `sync_enc_key`，初始化本地加密库并拉取解密你的 Hosts、Groups、SSH Keys、Snippets 与 Tunnel 规则，同时建立 WebSocket 实时增量同步。
-6. 若管理员勾选了首次登录改密，请在登录后前往 **Settings -> Change Master Password** 设置你的专属主密码。
-7. **桌面端自托管在线更新（可选）**：进入 **Settings -> Updates & About Portus -> Custom Self-Hosted Updater Server URL** 填入服务端基础地址即可。
+6. **客户端自动锁定设置**：可在 **Settings -> Session & Auto-Lock** 中设置应用退出/空闲自动锁定超时时间或设为「永不锁定」，避免每次重启应用都重复输入主密码。
+7. **临时密码改密**：若管理员勾选了首次登录改密，请在登录后前往 **Settings -> Change Master Password** 设置你的专属主密码。
+8. **桌面端自托管在线更新（可选）**：进入 **Settings -> Updates & About Portus -> Custom Self-Hosted Updater Server URL** 填入服务端基础地址即可。
 
 #### 无 Docker 环境直接源码运行
 
@@ -410,17 +409,17 @@ JWT_SECRET=$(openssl rand -hex 32) \
      3. 核对 `/etc/caddy/Caddyfile` 包含完整 `reverse_proxy 127.0.0.1:8080`（若 `.env` 修改过 `PORT`，需保持端口一致，参考上文第 3 步），运行 `sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`。
 
 2. **`curl: (56) Recv failure: Connection reset by peer`（例如 `curl --noproxy '*' -i http://127.0.0.1:8080/health`）**
-   - **端口错位（最常见于旧版 `docker-compose.yml`）**：旧配置中若把宿主自定义端口（如 `PORT=18080`）直接传入容器环境变量且只映射 `18080:8080`，会导致容器内监听 `18080` 而宿主机把流量转往容器 `8080`，外部访问立即被 RST 重置。`v0.2.0` 已在服务端做了双保险加固：容器内默认强制绑定 IPv4 `0.0.0.0` + best-effort IPv6 `[::]`，且在 `PORTUS_IN_DOCKER=true` 且 `PORT!=8080` 时同时兼听 `8080` 与 `$PORT`。仍建议同步更新至最新版 `server/docker-compose.yml` 后执行 `docker compose pull && docker compose up -d`。
+   - **端口错位（最常见于旧版 `docker-compose.yml`）**：旧配置中若把宿主自定义端口（如 `PORT=18080`）直接传入容器环境变量且只映射 `18080:8080`，会导致容器内监听 `18080` 而宿主机把流量转往容器 `8080`，外部访问立即被 RST 重置。服务端现已在容器内默认强制绑定 IPv4 `0.0.0.0` + best-effort IPv6 `[::]`，并在 `PORTUS_IN_DOCKER=true` 且 `PORT!=8080` 时同时兼听 `8080` 与 `$PORT`。仍建议同步更新至最新版 `server/docker-compose.yml` 后执行 `docker compose pull && docker compose up -d`。
    - **缺少 `JWT_SECRET` 导致重启循环**：`PORTUS_ENV=production` 下未设置 `JWT_SECRET` 会让进程退出重启；请用 `docker compose logs portus-server` 查看日志，并确认 `.env` 已写入 `openssl rand -hex 32` 生成的 64 位密钥。
    - **协议混用**：请勿用 `http://` 请求仅开放 HTTPS 的反代端口。
 
 3. **客户端提示 `expected JSON ... but received HTML` 或 403/405**
    - 确认填写的 Sync Server URL 是**纯根域名**，而非子路径或另一套服务。
    - 若反代把 `http://` 301/302 重定向到 `https://`，`POST` 登录请求会被转成 `GET` 而失败；客户端 URL 请直接填写 `https://...`。
-   - `v0.2.0` 起若服务端 `ALLOW_PUBLIC_REGISTRATION=false`，调用旧客户端尝试注册将收到明确的 `403 public registration is disabled by server administrator` 提示，请使用管理员创建的账号通过 **Sign In & Pull** 登录。
+   - 若服务端 `ALLOW_PUBLIC_REGISTRATION=false`，公开注册将返回 `403 public registration is disabled by server administrator` 提示，请使用管理员创建的账号通过 **Sign In & Pull** 登录。
 
 4. **Docker 运行报 `sqlite: unable to open database file: out of memory (14)`**
-   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.0` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
+   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.1` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
 
 ---
 

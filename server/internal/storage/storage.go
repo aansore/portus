@@ -11,10 +11,11 @@ import (
 var (
 	ErrNotFound      = errors.New("record not found")
 	ErrConflict      = errors.New("record already exists")
-	ErrTokenRevoked  = errors.New("refresh token revoked")
-	ErrTokenExpired  = errors.New("refresh token expired")
-	ErrDeviceRevoked = errors.New("device revoked")
-	ErrUserDisabled  = errors.New("account is disabled")
+	ErrTokenRevoked     = errors.New("refresh token revoked")
+	ErrTokenExpired     = errors.New("refresh token expired")
+	ErrDeviceRevoked    = errors.New("device revoked")
+	ErrDeviceNotRevoked = errors.New("device must be revoked before deleting")
+	ErrUserDisabled     = errors.New("account is disabled")
 )
 
 // Store defines the persistence contract implemented by SQLite and PostgreSQL backends.
@@ -40,6 +41,7 @@ type Store interface {
 	ListDevicesByUser(ctx context.Context, userID string) ([]models.Device, error)
 	TouchDevice(ctx context.Context, deviceID string, seenAt time.Time) error
 	RevokeDevice(ctx context.Context, userID, deviceID string) error
+	DeleteDevice(ctx context.Context, userID, deviceID string) error
 	RevokeAllUserDevices(ctx context.Context, userID string) error
 	LogoutDevice(ctx context.Context, userID, deviceID string) error
 

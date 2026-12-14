@@ -382,3 +382,105 @@ func TestSQLiteMigrationV1ToV2UpgradeAndUserAdminCRUD(t *testing.T) {
 		t.Fatalf("expected ErrNotFound after DeleteUser, got %v", err)
 	}
 }
+
+func TestSQLiteDeleteDeviceAndWebSevenDayCap(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "device_delete.db")
+	store, err := storage.NewSQLiteStore(t.Context(), dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Now().UTC()
+	user := models.User{
+		ID:           "u1",
+		Email:        "webcap@example.com",
+		Role:         models.RoleUser,
+		VerifierHash: "hash",
+		KdfSalt:      "salt",
+		KdfParams:    models.KdfParams{MemoryKiB: 8192, Iterations: 1, Parallelism: 1},
+		CreatedAt:    now,
+	}
+	activeWebDev := models.Device{
+		ID:         "web-active",
+		UserID:     "u1",
+		Name:       "Chrome",
+		Platform:   "web",
+		LastSeenAt: now.Add(-1 * time.Hour),
+		CreatedAt:  now.Add(-6 * 24 * time.Hour),
+	}
+	activeRT := models.RefreshToken{
+		ID:        "rt-active",
+		UserID:    "u1",
+		DeviceID:  "web-active",
+		TokenHash: "hash-active",
+		ExpiresAt: now.Add(24 * time.Hour),
+		CreatedAt: now,
+	}
+	if err := store.CreateUserWithDeviceAndToken(t.Context(), user, activeWebDev, activeRT); err != nil {
+		t.Fatalf("CreateUserWithDeviceAndToken: %v", err)
+	}
+
+	// Active device cannot be permanently deleted before revoking.
+	if err := store.DeleteDevice(t.Context(), "u1", "web-active"); !errors.Is(err, storage.ErrDeviceNotRevoked) {
+		t.Fatalf("expected ErrDeviceNotRevoked for active device, got %v", err)
+	}
+
+	// Expired web device (>7 days old) cannot rotate refresh token even with valid token ExpiresAt.
+	expiredWebDev := models.Device{
+		ID:         "web-expired",
+		UserID:     "u1",
+		Name:       "Old Browser",
+		Platform:   "web",
+		LastSeenAt: now.Add(-1 * time.Hour),
+		CreatedAt:  now.Add(-(7*24*time.Hour + time.Minute)),
+	}
+	expiredRT := models.RefreshToken{
+		ID:        "rt-expired",
+		UserID:    "u1",
+		DeviceID:  "web-expired",
+		TokenHash: "hash-expired",
+		ExpiresAt: now.Add(24 * time.Hour),
+		CreatedAt: now,
+	}
+	if err := store.CreateDeviceAndToken(t.Context(), expiredWebDev, expiredRT); err != nil {
+		t.Fatalf("CreateDeviceAndToken expired web: %v", err)
+	}
+	if _, _, err := store.RotateRefreshToken(t.Context(), "hash-expired", models.RefreshToken{
+		ID:        "rt-next",
+		TokenHash: "hash-next",
+		ExpiresAt: now.Add(30 * 24 * time.Hour),
+		CreatedAt: now,
+	}); !errors.Is(err, storage.ErrTokenExpired) {
+		t.Fatalf("expected ErrTokenExpired after 7d web hard cap, got %v", err)
+	}
+
+	// Valid 6-day-old web device can rotate.
+	if _, _, err := store.RotateRefreshToken(t.Context(), "hash-active", models.RefreshToken{
+		ID:        "rt-rotated",
+		TokenHash: "hash-rotated",
+		ExpiresAt: now.Add(30 * 24 * time.Hour),
+		CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("expected valid 6d web device refresh to succeed, got %v", err)
+	}
+
+	// Revoke then permanently delete expiredWebDev.
+	if err := store.RevokeDevice(t.Context(), "u1", "web-expired"); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	if err := store.DeleteDevice(t.Context(), "u1", "web-expired"); err != nil {
+		t.Fatalf("DeleteDevice after revoke: %v", err)
+	}
+	if err := store.DeleteDevice(t.Context(), "u1", "web-expired"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after device deletion, got %v", err)
+	}
+
+	devs, err := store.ListDevicesByUser(t.Context(), "u1")
+	if err != nil {
+		t.Fatalf("ListDevicesByUser: %v", err)
+	}
+	if len(devs) != 1 || devs[0].ID != "web-active" {
+		t.Fatalf("expected only web-active remaining, got %+v", devs)
+	}
+}

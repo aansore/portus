@@ -705,6 +705,23 @@ func TestClosedRegistrationAdminWorkflowAndUserRevocation(t *testing.T) {
 		t.Fatalf("expected must_change_password=false after change-password")
 	}
 
+	resp, raw = doJSON(t, srv, http.MethodGet, "/api/v1/auth/me", nil, aliceAuth.AccessToken)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 /auth/me after change-password, got %d: %s", resp.StatusCode, string(raw))
+	}
+	var refreshedMe models.UserProfileResponse
+	if err := json.Unmarshal(raw, &refreshedMe); err != nil {
+		t.Fatalf("unmarshal /auth/me: %v", err)
+	}
+	if refreshedMe.MustChangePassword {
+		t.Fatalf("expected /auth/me must_change_password=false after password change")
+	}
+
+	reloginAuth, _ := loginWithPassword(t, srv, "alice@portus.local", "AliceRotated456!", "Alice Desktop", "linux")
+	if reloginAuth.MustChangePassword {
+		t.Fatalf("expected relogin must_change_password=false after password change")
+	}
+
 	// 5. Open Alice's sync WS, then admin disables Alice -> WS disconnects immediately and JWT is rejected.
 	aliceWS, _, err := websocket.DefaultDialer.Dial(fmt.Sprintf("ws://%s/api/v1/sync/ws?token=%s", addr, aliceAuth.AccessToken), nil)
 	if err != nil {
@@ -721,8 +738,19 @@ func TestClosedRegistrationAdminWorkflowAndUserRevocation(t *testing.T) {
 	}
 
 	_ = aliceWS.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if _, _, wsErr := aliceWS.ReadMessage(); wsErr == nil {
-		t.Fatalf("expected alice WebSocket to close immediately after user disable")
+	_, wsPayload, wsErr := aliceWS.ReadMessage()
+	if wsErr != nil {
+		t.Fatalf("expected session_revoked message before WS close, got err: %v", wsErr)
+	}
+	var revokedMsg struct {
+		Type   string `json:"type"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(wsPayload, &revokedMsg); err != nil || revokedMsg.Type != "session_revoked" {
+		t.Fatalf("unexpected WS revocation payload: %s (err=%v)", string(wsPayload), err)
+	}
+	if _, _, wsErr = aliceWS.ReadMessage(); !websocket.IsCloseError(wsErr, 4001) {
+		t.Fatalf("expected alice WebSocket close code 4001 after user disable, got: %v", wsErr)
 	}
 
 	resp, _ = doJSON(t, srv, http.MethodGet, "/api/v1/auth/me", nil, aliceAuth.AccessToken)
@@ -852,6 +880,207 @@ func TestWebKeyGenerateAndStaticSPA(t *testing.T) {
 		!strings.Contains(keyResp.PrivateKey, "BEGIN OPENSSH PRIVATE KEY") ||
 		!strings.HasPrefix(keyResp.Fingerprint, "SHA256:") {
 		t.Fatalf("unexpected keygen output: %+v", keyResp)
+	}
+}
+
+func TestWebCookieSessionAndDeleteDevice(t *testing.T) {
+	srv := setupTestServerWithConfig(t, func(cfg *config.Config) {
+		cfg.RefreshTokenTTL = 30 * 24 * time.Hour
+		cfg.AllowPublicRegistration = true
+	})
+
+	if _, _, err := auth.EnsureAdminUser(t.Context(), srv.Store, "admin@portus.local", "AdminPass123!"); err != nil {
+		t.Fatalf("EnsureAdminUser: %v", err)
+	}
+
+	// Start real listener to also test single-device WS revocation frame + close code 4001.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	go func() {
+		_ = srv.App.Listener(ln)
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		_ = srv.App.Shutdown()
+	})
+	addr := ln.Addr().String()
+
+	// Derive auth verifier from KDF params and perform web login directly to inspect Set-Cookie.
+	resp, raw := doJSON(t, srv, http.MethodPost, "/api/v1/auth/kdf-params", models.KdfParamsRequest{
+		Email: "admin@portus.local",
+	}, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 kdf-params, got %d: %s", resp.StatusCode, string(raw))
+	}
+	var kdfResp struct {
+		KdfSalt   string           `json:"kdf_salt"`
+		KdfParams models.KdfParams `json:"kdf_params"`
+	}
+	if err := json.Unmarshal(raw, &kdfResp); err != nil {
+		t.Fatalf("unmarshal kdf-params: %v", err)
+	}
+	saltBytes, err := base64.StdEncoding.DecodeString(kdfResp.KdfSalt)
+	if err != nil {
+		t.Fatalf("DecodeString salt: %v", err)
+	}
+	verifier, err := auth.DeriveAuthVerifier("AdminPass123!", saltBytes, kdfResp.KdfParams)
+	if err != nil {
+		t.Fatalf("DeriveAuthVerifier: %v", err)
+	}
+
+	webLoginBody, _ := json.Marshal(models.LoginRequest{
+		Email:        "admin@portus.local",
+		AuthVerifier: verifier,
+		DeviceName:   "Chrome on macOS",
+		Platform:     "web",
+	})
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(webLoginBody))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginResp, err := srv.App.Test(loginReq, -1)
+	if err != nil {
+		t.Fatalf("App.Test web login: %v", err)
+	}
+	loginRaw, _ := io.ReadAll(loginResp.Body)
+	_ = loginResp.Body.Close()
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 web login, got %d: %s", loginResp.StatusCode, string(loginRaw))
+	}
+
+	var webAuth models.AuthResponse
+	if err := json.Unmarshal(loginRaw, &webAuth); err != nil {
+		t.Fatalf("unmarshal webAuth: %v", err)
+	}
+	if webAuth.SessionExpiresAt == nil || webAuth.SessionExpiresAt.Before(time.Now().Add(6*24*time.Hour)) {
+		t.Fatalf("expected ~7d session_expires_at for web login, got %+v", webAuth.SessionExpiresAt)
+	}
+
+	var sessionCookie *http.Cookie
+	for _, c := range loginResp.Cookies() {
+		if c.Name == auth.WebSessionCookieName {
+			sessionCookie = c
+			break
+		}
+	}
+	if sessionCookie == nil || !sessionCookie.HttpOnly || sessionCookie.Value == "" {
+		t.Fatalf("expected HttpOnly %s cookie on web login, got %+v", auth.WebSessionCookieName, loginResp.Cookies())
+	}
+
+	// Cookie-only empty-body refresh rotates cookie and returns new access token + session_expires_at.
+	refreshReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	refreshReq.AddCookie(sessionCookie)
+	refreshResp, err := srv.App.Test(refreshReq, -1)
+	if err != nil {
+		t.Fatalf("App.Test cookie refresh: %v", err)
+	}
+	refreshRaw, _ := io.ReadAll(refreshResp.Body)
+	_ = refreshResp.Body.Close()
+	if refreshResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 cookie refresh, got %d: %s", refreshResp.StatusCode, string(refreshRaw))
+	}
+	var refreshed models.RefreshResponse
+	if err := json.Unmarshal(refreshRaw, &refreshed); err != nil {
+		t.Fatalf("unmarshal refreshResp: %v", err)
+	}
+	if refreshed.AccessToken == "" || refreshed.SessionExpiresAt == nil {
+		t.Fatalf("unexpected cookie refresh response: %+v", refreshed)
+	}
+
+	var rotatedCookie *http.Cookie
+	for _, c := range refreshResp.Cookies() {
+		if c.Name == auth.WebSessionCookieName {
+			rotatedCookie = c
+			break
+		}
+	}
+	if rotatedCookie == nil || rotatedCookie.Value == "" || rotatedCookie.Value == sessionCookie.Value {
+		t.Fatalf("expected rotated %s cookie, got %+v", auth.WebSessionCookieName, rotatedCookie)
+	}
+
+	// Log in a second desktop device to test revoking + deleting the web device.
+	desktopAuth, _ := loginWithPassword(t, srv, "admin@portus.local", "AdminPass123!", "Desktop Workstation", "linux")
+
+	// Open WebSocket on web device.
+	webWS, _, err := websocket.DefaultDialer.Dial(fmt.Sprintf("ws://%s/api/v1/sync/ws?token=%s", addr, refreshed.AccessToken), nil)
+	if err != nil {
+		t.Fatalf("dial web WS: %v", err)
+	}
+	defer func() { _ = webWS.Close() }()
+
+	// Cannot permanently delete an active (non-revoked) device.
+	resp, _ = doJSON(t, srv, http.MethodDelete, fmt.Sprintf("/api/v1/devices/%s/permanent", webAuth.DeviceID), nil, desktopAuth.AccessToken)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 permanent-deleting active device, got %d", resp.StatusCode)
+	}
+
+	// Revoke web device from desktop session -> WS receives session_revoked + close code 4001.
+	resp, raw = doJSON(t, srv, http.MethodDelete, fmt.Sprintf("/api/v1/devices/%s", webAuth.DeviceID), nil, desktopAuth.AccessToken)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 revoking web device, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	_ = webWS.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, wsPayload, wsErr := webWS.ReadMessage()
+	if wsErr != nil {
+		t.Fatalf("expected session_revoked frame before WS close, got err: %v", wsErr)
+	}
+	var revokedMsg struct {
+		Type   string `json:"type"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(wsPayload, &revokedMsg); err != nil || revokedMsg.Type != "session_revoked" {
+		t.Fatalf("unexpected WS revocation frame: %s (err=%v)", string(wsPayload), err)
+	}
+	if _, _, wsErr = webWS.ReadMessage(); !websocket.IsCloseError(wsErr, 4001) {
+		t.Fatalf("expected WS close code 4001 on device revoke, got: %v", wsErr)
+	}
+
+	// Cookie refresh after revoke returns 401 and clears the cookie.
+	revokedRefreshReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	revokedRefreshReq.AddCookie(rotatedCookie)
+	revokedRefreshResp, err := srv.App.Test(revokedRefreshReq, -1)
+	if err != nil {
+		t.Fatalf("App.Test revoked refresh: %v", err)
+	}
+	_ = revokedRefreshResp.Body.Close()
+	if revokedRefreshResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on revoked web cookie refresh, got %d", revokedRefreshResp.StatusCode)
+	}
+
+	// Permanently delete the revoked device via self route -> 204 and gone from device list.
+	resp, raw = doJSON(t, srv, http.MethodDelete, fmt.Sprintf("/api/v1/devices/%s/permanent", webAuth.DeviceID), nil, desktopAuth.AccessToken)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 permanent-deleting revoked device, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(t, srv, http.MethodGet, "/api/v1/devices", nil, desktopAuth.AccessToken)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 list devices, got %d: %s", resp.StatusCode, string(raw))
+	}
+	var devList models.DevicesResponse
+	if err := json.Unmarshal(raw, &devList); err != nil {
+		t.Fatalf("unmarshal devices: %v", err)
+	}
+	for _, d := range devList.Devices {
+		if d.ID == webAuth.DeviceID {
+			t.Fatalf("deleted device %s still returned in /api/v1/devices", webAuth.DeviceID)
+		}
+	}
+
+	// Admin revoke + admin permanent delete on a third device.
+	thirdAuth, _ := loginWithPassword(t, srv, "admin@portus.local", "AdminPass123!", "Phone", "android")
+	resp, _ = doJSON(t, srv, http.MethodDelete, fmt.Sprintf("/api/v1/admin/users/%s/devices/%s/permanent", desktopAuth.UserID, thirdAuth.DeviceID), nil, desktopAuth.AccessToken)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 admin permanent-delete before revoke, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, srv, http.MethodDelete, fmt.Sprintf("/api/v1/admin/users/%s/devices/%s", desktopAuth.UserID, thirdAuth.DeviceID), nil, desktopAuth.AccessToken)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 admin revoke device, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, srv, http.MethodDelete, fmt.Sprintf("/api/v1/admin/users/%s/devices/%s/permanent", desktopAuth.UserID, thirdAuth.DeviceID), nil, desktopAuth.AccessToken)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 admin permanent-delete revoked device, got %d", resp.StatusCode)
 	}
 }
 

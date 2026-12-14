@@ -13,6 +13,7 @@ import {
 } from "./webCrypto";
 import type {
   AppSettings,
+  AuthRevokedEvent,
   ConnectionHistory,
   Host,
   HostGroup,
@@ -41,7 +42,15 @@ import type {
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.2.0";
+const APP_VERSION = "0.2.1";
+
+const WEB_SESSION_KEY = "portus_web_session_v1";
+const WEB_LOCK_TIMEOUT_KEY = "portus_web_lock_timeout_minutes_v1";
+const WEB_WK_COOKIE = "portus_web_wk";
+const WEB_CANARY_PLAINTEXT = "portus-web-canary-v1";
+const WEB_CANARY_AAD = "web-vault-canary";
+const WEB_WRAP_AAD = "web-session-wrap-v1";
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 const DEFAULT_VIRTUAL_KEYS = [
   "Esc",
@@ -120,12 +129,14 @@ interface AuthResponseWire {
   access_token: string;
   refresh_token: string;
   expires_in: number;
+  session_expires_at?: string | null;
 }
 
 interface RefreshResponseWire {
   access_token: string;
   refresh_token: string;
   expires_in: number;
+  session_expires_at?: string | null;
 }
 
 interface ServerDeviceWire {
@@ -138,6 +149,28 @@ interface ServerDeviceWire {
   created_at: string;
   revoked: boolean;
   is_current: boolean;
+}
+
+interface WrappedWebKey {
+  nonceB64: string;
+  ciphertextB64: string;
+}
+
+interface PersistedWebSession {
+  email: string;
+  userId: string;
+  deviceId: string;
+  deviceName: string;
+  role: string;
+  displayName: string;
+  mustChangePassword: boolean;
+  kdfSalt: string;
+  kdfParams: KdfParams;
+  canaryNonce: string;
+  canaryCiphertext: string;
+  sessionExpiresAt: string;
+  lastActivityAt: string;
+  wrappedSyncKey?: WrappedWebKey | null;
 }
 
 export interface WebSshTarget {
@@ -181,6 +214,9 @@ interface WebSessionState {
   accessToken: string | null;
   refreshToken: string | null;
   tokenExpiresAtMs: number;
+  sessionExpiresAt: string | null;
+  reloginRequired: boolean;
+  reloginReason: string | null;
   kdfSalt: string | null;
   kdfParams: KdfParams | null;
   syncEncKey: Uint8Array | null;
@@ -211,6 +247,9 @@ const state: WebSessionState = {
   accessToken: null,
   refreshToken: null,
   tokenExpiresAtMs: 0,
+  sessionExpiresAt: null,
+  reloginRequired: false,
+  reloginReason: null,
   kdfSalt: null,
   kdfParams: null,
   syncEncKey: null,
@@ -264,7 +303,7 @@ export function listenWebEvent<T>(
 }
 
 // ============================================================================
-// Helpers & Token Management
+// Helpers, Persistent Web Session Storage & Token Management
 // ============================================================================
 
 const sshSessions = new Map<string, ActiveSshSession>();
@@ -290,11 +329,141 @@ function getWsOrigin(): string {
   return origin.replace(/^http/i, "ws");
 }
 
-function defaultDeviceName(): string {
-  if (typeof navigator !== "undefined" && navigator.platform) {
-    return `Portus Web (${navigator.platform})`;
+function getLockTimeoutMinutes(): number | null {
+  try {
+    const raw = localStorage.getItem(WEB_LOCK_TIMEOUT_KEY);
+    if (!raw || raw === "never") return null;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return null;
+    return parsed <= 0 ? 0 : Math.floor(parsed);
+  } catch {
+    return null;
   }
-  return "Portus Web";
+}
+
+function saveLockTimeoutMinutes(minutes: number | null): void {
+  try {
+    if (minutes === null || minutes === undefined) {
+      localStorage.setItem(WEB_LOCK_TIMEOUT_KEY, "never");
+    } else {
+      const val = minutes <= 0 ? 0 : Math.floor(minutes);
+      localStorage.setItem(WEB_LOCK_TIMEOUT_KEY, String(val));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getCookie(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const prefix = `${name}=`;
+  const parts = document.cookie.split(";");
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      try {
+        return decodeURIComponent(trimmed.slice(prefix.length));
+      } catch {
+        return trimmed.slice(prefix.length);
+      }
+    }
+  }
+  return null;
+}
+
+function setWrapKeyCookie(b64Key: string, expiresIso: string): void {
+  if (typeof document === "undefined") return;
+  const expMs = Date.parse(expiresIso);
+  const expiresUtc = Number.isFinite(expMs)
+    ? new Date(expMs).toUTCString()
+    : new Date(Date.now() + SEVEN_DAYS_MS).toUTCString();
+  const secure =
+    typeof window !== "undefined" && window.location.protocol === "https:"
+      ? "; Secure"
+      : "";
+  document.cookie = `${WEB_WK_COOKIE}=${encodeURIComponent(
+    b64Key
+  )}; Path=/; Expires=${expiresUtc}; SameSite=Lax${secure}`;
+}
+
+function clearWrapKeyCookie(): void {
+  if (typeof document === "undefined") return;
+  const secure =
+    typeof window !== "undefined" && window.location.protocol === "https:"
+      ? "; Secure"
+      : "";
+  document.cookie = `${WEB_WK_COOKIE}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax${secure}`;
+}
+
+function readPersistedWebSession(): PersistedWebSession | null {
+  try {
+    const raw = localStorage.getItem(WEB_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistedWebSession;
+    if (!parsed || !parsed.email || !parsed.kdfSalt || !parsed.sessionExpiresAt) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedWebSession(sess: PersistedWebSession): void {
+  try {
+    localStorage.setItem(WEB_SESSION_KEY, JSON.stringify(sess));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearPersistedWebSession(): void {
+  clearWrapKeyCookie();
+  try {
+    localStorage.removeItem(WEB_SESSION_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function wrapSyncKeyForReload(
+  syncEncKey: Uint8Array,
+  sessionExpiresAt: string
+): WrappedWebKey | null {
+  if (getLockTimeoutMinutes() === 0) {
+    clearWrapKeyCookie();
+    return null;
+  }
+  const wk = randomBytes(32);
+  const { ciphertext, nonce } = encryptB64(
+    wk,
+    syncEncKey,
+    utf8ToBytes(WEB_WRAP_AAD)
+  );
+  setWrapKeyCookie(bytesToBase64(wk), sessionExpiresAt);
+  wk.fill(0);
+  return { nonceB64: nonce, ciphertextB64: ciphertext };
+}
+
+function defaultDeviceName(): string {
+  if (typeof navigator === "undefined") return "Web Browser";
+  const ua = navigator.userAgent || "";
+  let browser = "Browser";
+  if (/Edg\//i.test(ua)) browser = "Edge";
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browser = "Opera";
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = "Chrome";
+  else if (/Firefox\//i.test(ua)) browser = "Firefox";
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = "Safari";
+
+  let os = "";
+  if (/iPhone|iPad|iPod/i.test(ua)) os = "iOS";
+  else if (/Android/i.test(ua)) os = "Android";
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = "macOS";
+  else if (/Windows/i.test(ua)) os = "Windows";
+  else if (/Linux/i.test(ua)) os = "Linux";
+  else if (navigator.platform) os = navigator.platform;
+
+  return os ? `${browser} on ${os}` : `Portus Web (${browser})`;
 }
 
 function clearSessionData(): void {
@@ -327,6 +496,7 @@ function clearSessionData(): void {
   state.accessToken = null;
   state.refreshToken = null;
   state.tokenExpiresAtMs = 0;
+  state.sessionExpiresAt = null;
   state.kdfSalt = null;
   state.kdfParams = null;
   state.syncEncKey = null;
@@ -342,6 +512,15 @@ function clearSessionData(): void {
   state.tunnels.clear();
   state.setting = null;
   state.history = [];
+}
+
+function forceWebRelogin(reason: string): void {
+  clearPersistedWebSession();
+  clearSessionData();
+  state.reloginRequired = true;
+  state.reloginReason = reason;
+  state.lastError = reason;
+  emitWebEvent<AuthRevokedEvent>("auth:revoked", { reason });
 }
 
 async function parseErrorMessage(resp: Response, context: string): Promise<string> {
@@ -365,18 +544,18 @@ async function refreshAccessToken(): Promise<string> {
 
   refreshInFlight = (async () => {
     const rt = state.refreshToken;
-    if (!rt) {
-      throw new Error("Session expired; please sign in again.");
-    }
     const resp = await fetch("/api/v1/auth/refresh", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: rt }),
+      credentials: "same-origin",
+      headers: rt ? { "Content-Type": "application/json" } : undefined,
+      body: rt ? JSON.stringify({ refresh_token: rt }) : undefined,
     });
     if (!resp.ok) {
       const msg = await parseErrorMessage(resp, "Session refresh");
       if (resp.status === 401 || resp.status === 403) {
-        clearSessionData();
+        forceWebRelogin(
+          "This device session was revoked or expired. Please sign in with your email and master password."
+        );
       }
       throw new Error(msg);
     }
@@ -384,6 +563,17 @@ async function refreshAccessToken(): Promise<string> {
     state.accessToken = data.access_token;
     state.refreshToken = data.refresh_token;
     state.tokenExpiresAtMs = Date.now() + Math.max(30, data.expires_in) * 1000;
+    if (data.session_expires_at) {
+      state.sessionExpiresAt = data.session_expires_at;
+    }
+    const persisted = readPersistedWebSession();
+    if (persisted) {
+      if (data.session_expires_at) {
+        persisted.sessionExpiresAt = data.session_expires_at;
+      }
+      persisted.lastActivityAt = nowIso();
+      writePersistedWebSession(persisted);
+    }
     return data.access_token;
   })();
 
@@ -396,7 +586,7 @@ async function refreshAccessToken(): Promise<string> {
 
 export async function ensureFreshAccessToken(): Promise<string> {
   if (!state.accessToken) {
-    throw new Error("Not signed in.");
+    return refreshAccessToken();
   }
   if (state.tokenExpiresAtMs > 0 && Date.now() >= state.tokenExpiresAtMs - 30_000) {
     return refreshAccessToken();
@@ -428,17 +618,32 @@ export async function webApiRequest<T>(
     }
     const resp = await fetch(path, {
       method: method.toUpperCase(),
+      credentials: "same-origin",
       headers,
       body: payload,
     });
 
-    if (resp.status === 401 && attempt === 0 && state.refreshToken) {
-      token = await refreshAccessToken();
-      continue;
+    if (resp.status === 401) {
+      if (attempt === 0) {
+        token = await refreshAccessToken();
+        continue;
+      }
+      forceWebRelogin(
+        "Session expired or device revoked. Please sign in with your email and master password."
+      );
+      throw new Error("Session revoked or expired.");
     }
 
     if (!resp.ok) {
-      throw new Error(await parseErrorMessage(resp, `${method} ${path}`));
+      const msg = await parseErrorMessage(resp, `${method} ${path}`);
+      if (
+        resp.status === 403 &&
+        !path.startsWith("/api/v1/admin") &&
+        msg.toLowerCase().includes("account is disabled")
+      ) {
+        forceWebRelogin("Your account has been disabled by an administrator.");
+      }
+      throw new Error(msg);
     }
 
     if (resp.status === 204) {
@@ -476,7 +681,14 @@ function stopSyncWs(): void {
 }
 
 function scheduleSyncWsReconnect(gen: number): void {
-  if (gen !== syncWsGeneration || !state.unlocked || !state.accessToken) return;
+  if (
+    gen !== syncWsGeneration ||
+    !state.unlocked ||
+    !state.accessToken ||
+    state.reloginRequired
+  ) {
+    return;
+  }
   if (syncWsReconnectTimer !== null) {
     window.clearTimeout(syncWsReconnectTimer);
   }
@@ -484,7 +696,12 @@ function scheduleSyncWsReconnect(gen: number): void {
   syncWsBackoffMs = Math.min(60_000, syncWsBackoffMs * 2);
   syncWsReconnectTimer = window.setTimeout(() => {
     syncWsReconnectTimer = null;
-    if (gen === syncWsGeneration && state.unlocked && state.accessToken) {
+    if (
+      gen === syncWsGeneration &&
+      state.unlocked &&
+      state.accessToken &&
+      !state.reloginRequired
+    ) {
       void startSyncWs();
     }
   }, delay);
@@ -492,7 +709,7 @@ function scheduleSyncWsReconnect(gen: number): void {
 
 async function startSyncWs(): Promise<void> {
   stopSyncWs();
-  if (!state.unlocked || !state.accessToken) return;
+  if (!state.unlocked || !state.accessToken || state.reloginRequired) return;
 
   const gen = syncWsGeneration;
   let token: string;
@@ -502,7 +719,7 @@ async function startSyncWs(): Promise<void> {
     scheduleSyncWsReconnect(gen);
     return;
   }
-  if (gen !== syncWsGeneration || !state.unlocked) return;
+  if (gen !== syncWsGeneration || !state.unlocked || state.reloginRequired) return;
 
   const wsUrl = `${getWsOrigin()}/api/v1/sync/ws?token=${encodeURIComponent(token)}`;
   const ws = new WebSocket(wsUrl);
@@ -522,9 +739,18 @@ async function startSyncWs(): Promise<void> {
     try {
       const msg = JSON.parse(String(evt.data)) as {
         type?: string;
+        reason?: string;
         server_cursor?: number;
         from_device_id?: string;
       };
+      if (msg.type === "session_revoked") {
+        const human =
+          msg.reason === "account_revoked"
+            ? "Your account was disabled or revoked. Please sign in again."
+            : "This device was revoked. Please sign in with your email and master password.";
+        forceWebRelogin(human);
+        return;
+      }
       if (
         msg.type === "sync_available" &&
         msg.from_device_id &&
@@ -537,10 +763,17 @@ async function startSyncWs(): Promise<void> {
     }
   };
 
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
     if (gen !== syncWsGeneration) return;
     state.wsConnected = false;
     syncWs = null;
+    if (ev.code === 4001) {
+      const human = ev.reason
+        ? `Session revoked (${ev.reason}). Please sign in with your email and master password.`
+        : "This device was revoked. Please sign in with your email and master password.";
+      forceWebRelogin(human);
+      return;
+    }
     scheduleSyncWsReconnect(gen);
   };
 
@@ -889,16 +1122,275 @@ function enqueueSync<T>(fn: () => Promise<T>): Promise<T> {
 // ============================================================================
 
 export async function webVaultStatus(): Promise<VaultStatus> {
+  const persisted = readPersistedWebSession();
+  const exp = state.sessionExpiresAt ?? persisted?.sessionExpiresAt ?? null;
+  const validSession = Boolean(
+    persisted &&
+      (!exp || Number.isNaN(Date.parse(exp)) || Date.parse(exp) > Date.now())
+  );
   return {
-    initialized: true,
+    initialized: (state.unlocked || validSession) && !state.reloginRequired,
     unlocked: state.unlocked,
-    biometricEnabled: false,
-    biometricAvailable: false,
+    savedServerUrl: getOriginUrl(),
+    lockTimeoutMinutes: getLockTimeoutMinutes(),
+    reloginRequired: state.reloginRequired,
+    reloginReason: state.reloginReason,
+    sessionExpiresAt: exp,
   };
 }
 
+export async function webVaultTouchActivity(): Promise<void> {
+  const persisted = readPersistedWebSession();
+  if (!persisted) return;
+  persisted.lastActivityAt = nowIso();
+  writePersistedWebSession(persisted);
+}
+
+export async function webVaultSetLockTimeout(
+  minutes: number | null
+): Promise<VaultStatus> {
+  const normalized =
+    minutes === null || minutes === undefined
+      ? null
+      : minutes <= 0
+      ? 0
+      : Math.floor(minutes);
+  saveLockTimeoutMinutes(normalized);
+  const persisted = readPersistedWebSession();
+  if (persisted) {
+    if (normalized === 0) {
+      clearWrapKeyCookie();
+      persisted.wrappedSyncKey = null;
+    } else if (state.unlocked && state.syncEncKey) {
+      persisted.wrappedSyncKey = wrapSyncKeyForReload(
+        state.syncEncKey,
+        persisted.sessionExpiresAt
+      );
+    }
+    persisted.lastActivityAt = nowIso();
+    writePersistedWebSession(persisted);
+  }
+  return webVaultStatus();
+}
+
 export async function webVaultLock(): Promise<VaultStatus> {
-  await webSyncLogout();
+  const persisted = readPersistedWebSession();
+  if (persisted) {
+    clearWrapKeyCookie();
+    persisted.wrappedSyncKey = null;
+    writePersistedWebSession(persisted);
+  }
+  clearSessionData();
+  return webVaultStatus();
+}
+
+export async function webVaultTryAutoUnlock(): Promise<VaultStatus> {
+  const persisted = readPersistedWebSession();
+  const activeExp = state.sessionExpiresAt ?? persisted?.sessionExpiresAt ?? null;
+  if (activeExp) {
+    const activeExpMs = Date.parse(activeExp);
+    if (Number.isFinite(activeExpMs) && activeExpMs <= Date.now()) {
+      forceWebRelogin("Your 7-day web session has expired. Please sign in again.");
+      return webVaultStatus();
+    }
+  }
+  if (state.unlocked) {
+    await webVaultTouchActivity();
+    return webVaultStatus();
+  }
+  if (!persisted) {
+    return webVaultStatus();
+  }
+  const expMs = Date.parse(persisted.sessionExpiresAt);
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+    forceWebRelogin("Your 7-day web session has expired. Please sign in again.");
+    return webVaultStatus();
+  }
+
+  const timeout = getLockTimeoutMinutes();
+  if (timeout === 0) {
+    clearWrapKeyCookie();
+    persisted.wrappedSyncKey = null;
+    writePersistedWebSession(persisted);
+    return webVaultStatus();
+  }
+  if (typeof timeout === "number" && timeout > 0) {
+    const lastMs = Date.parse(persisted.lastActivityAt);
+    if (!Number.isFinite(lastMs) || Date.now() - lastMs >= timeout * 60_000) {
+      clearWrapKeyCookie();
+      persisted.wrappedSyncKey = null;
+      writePersistedWebSession(persisted);
+      return webVaultStatus();
+    }
+  }
+
+  const wkB64 = getCookie(WEB_WK_COOKIE);
+  const wrapped = persisted.wrappedSyncKey;
+  if (!wkB64 || !wrapped) {
+    return webVaultStatus();
+  }
+
+  let syncEncKey: Uint8Array;
+  try {
+    const wk = base64ToBytes(wkB64);
+    if (wk.length !== 32) {
+      throw new Error("Invalid wrap key length");
+    }
+    syncEncKey = decryptB64(
+      wk,
+      wrapped.nonceB64,
+      wrapped.ciphertextB64,
+      utf8ToBytes(WEB_WRAP_AAD)
+    );
+    wk.fill(0);
+  } catch {
+    clearWrapKeyCookie();
+    persisted.wrappedSyncKey = null;
+    writePersistedWebSession(persisted);
+    return webVaultStatus();
+  }
+
+  let refResp: Response;
+  try {
+    refResp = await fetch("/api/v1/auth/refresh", {
+      method: "POST",
+      credentials: "same-origin",
+    });
+  } catch (err) {
+    syncEncKey.fill(0);
+    state.lastError =
+      err instanceof Error ? err.message : "Failed to reach Portus server.";
+    return webVaultStatus();
+  }
+
+  if (refResp.status === 401 || refResp.status === 403 || refResp.status === 400) {
+    syncEncKey.fill(0);
+    forceWebRelogin(
+      "This device session was revoked or expired. Please sign in with your email and master password."
+    );
+    return webVaultStatus();
+  }
+  if (!refResp.ok) {
+    syncEncKey.fill(0);
+    state.lastError = await parseErrorMessage(refResp, "Session restore");
+    return webVaultStatus();
+  }
+
+  const refData = (await refResp.json()) as RefreshResponseWire;
+  const sessionExp = refData.session_expires_at || persisted.sessionExpiresAt;
+
+  clearSessionData();
+  state.unlocked = true;
+  state.reloginRequired = false;
+  state.reloginReason = null;
+  state.email = persisted.email;
+  state.userId = persisted.userId;
+  state.deviceId = persisted.deviceId;
+  state.deviceName = persisted.deviceName;
+  state.role = persisted.role;
+  state.displayName = persisted.displayName;
+  state.mustChangePassword = Boolean(persisted.mustChangePassword);
+  state.accessToken = refData.access_token;
+  state.refreshToken = refData.refresh_token;
+  state.tokenExpiresAtMs = Date.now() + Math.max(30, refData.expires_in) * 1000;
+  state.sessionExpiresAt = sessionExp;
+  state.kdfSalt = persisted.kdfSalt;
+  state.kdfParams = persisted.kdfParams;
+  state.syncEncKey = syncEncKey;
+
+  persisted.sessionExpiresAt = sessionExp;
+  persisted.lastActivityAt = nowIso();
+  writePersistedWebSession(persisted);
+
+  await webSyncRefreshProfile().catch(() => {});
+  if (state.unlocked) {
+    await webSyncNow().catch(() => {});
+    void startSyncWs();
+  }
+  return webVaultStatus();
+}
+
+export async function webVaultUnlock(masterPassword: string): Promise<VaultStatus> {
+  const persisted = readPersistedWebSession();
+  if (!persisted || state.reloginRequired) {
+    throw new Error("Please sign in with your email and master password.");
+  }
+  const expMs = Date.parse(persisted.sessionExpiresAt);
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+    forceWebRelogin("Your 7-day web session has expired. Please sign in again.");
+    throw new Error("Your 7-day web session has expired. Please sign in again.");
+  }
+
+  const keys = await deriveVaultKeysAsync(
+    masterPassword,
+    base64ToBytes(persisted.kdfSalt),
+    persisted.kdfParams
+  );
+  try {
+    const pt = bytesToUtf8(
+      decryptB64(
+        keys.syncEncKey,
+        persisted.canaryNonce,
+        persisted.canaryCiphertext,
+        utf8ToBytes(WEB_CANARY_AAD)
+      )
+    );
+    if (pt !== WEB_CANARY_PLAINTEXT) {
+      throw new Error("Canary mismatch");
+    }
+  } catch {
+    keys.syncEncKey.fill(0);
+    keys.masterKey.fill(0);
+    keys.authVerifier.fill(0);
+    throw new Error("Invalid master password.");
+  }
+
+  const refResp = await fetch("/api/v1/auth/refresh", {
+    method: "POST",
+    credentials: "same-origin",
+  });
+  if (!refResp.ok) {
+    keys.syncEncKey.fill(0);
+    if (refResp.status === 401 || refResp.status === 403 || refResp.status === 400) {
+      forceWebRelogin(
+        "This device session was revoked or expired. Please sign in with your email and master password."
+      );
+    }
+    throw new Error(await parseErrorMessage(refResp, "Session unlock"));
+  }
+
+  const refData = (await refResp.json()) as RefreshResponseWire;
+  const sessionExp = refData.session_expires_at || persisted.sessionExpiresAt;
+
+  clearSessionData();
+  state.unlocked = true;
+  state.reloginRequired = false;
+  state.reloginReason = null;
+  state.email = persisted.email;
+  state.userId = persisted.userId;
+  state.deviceId = persisted.deviceId;
+  state.deviceName = persisted.deviceName;
+  state.role = persisted.role;
+  state.displayName = persisted.displayName;
+  state.mustChangePassword = Boolean(persisted.mustChangePassword);
+  state.accessToken = refData.access_token;
+  state.refreshToken = refData.refresh_token;
+  state.tokenExpiresAtMs = Date.now() + Math.max(30, refData.expires_in) * 1000;
+  state.sessionExpiresAt = sessionExp;
+  state.kdfSalt = persisted.kdfSalt;
+  state.kdfParams = persisted.kdfParams;
+  state.syncEncKey = keys.syncEncKey;
+
+  persisted.sessionExpiresAt = sessionExp;
+  persisted.lastActivityAt = nowIso();
+  persisted.wrappedSyncKey = wrapSyncKeyForReload(keys.syncEncKey, sessionExp);
+  writePersistedWebSession(persisted);
+
+  await webSyncRefreshProfile().catch(() => {});
+  if (state.unlocked) {
+    await webSyncNow();
+    void startSyncWs();
+  }
   return webVaultStatus();
 }
 
@@ -923,7 +1415,7 @@ export async function webSyncCheckHealth(serverUrl = ""): Promise<ServerHealth> 
 export async function webSyncLogin(
   email: string,
   masterPassword: string,
-  deviceName: string
+  deviceName = ""
 ): Promise<SyncStatus> {
   const normEmail = email.trim().toLowerCase();
   if (!normEmail || !masterPassword) {
@@ -934,6 +1426,7 @@ export async function webSyncLogin(
   // 1. Fetch KDF params
   const kdfResp = await fetch("/api/v1/auth/kdf-params", {
     method: "POST",
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email: normEmail }),
   });
@@ -949,6 +1442,7 @@ export async function webSyncLogin(
   // 3. Authenticate with server using authVerifierB64
   const loginResp = await fetch("/api/v1/auth/login", {
     method: "POST",
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       email: normEmail,
@@ -967,7 +1461,14 @@ export async function webSyncLogin(
 
   clearSessionData();
 
+  const kdfSalt = auth.kdf_salt || kdf.kdf_salt;
+  const kdfParams = auth.kdf_params || kdf.kdf_params;
+  const sessionExpiresAt =
+    auth.session_expires_at || new Date(Date.now() + SEVEN_DAYS_MS).toISOString();
+
   state.unlocked = true;
+  state.reloginRequired = false;
+  state.reloginReason = null;
   state.email = auth.email || normEmail;
   state.userId = auth.user_id;
   state.deviceId = auth.device_id;
@@ -978,9 +1479,32 @@ export async function webSyncLogin(
   state.accessToken = auth.access_token;
   state.refreshToken = auth.refresh_token;
   state.tokenExpiresAtMs = Date.now() + Math.max(30, auth.expires_in) * 1000;
-  state.kdfSalt = auth.kdf_salt || kdf.kdf_salt;
-  state.kdfParams = auth.kdf_params || kdf.kdf_params;
+  state.sessionExpiresAt = sessionExpiresAt;
+  state.kdfSalt = kdfSalt;
+  state.kdfParams = kdfParams;
   state.syncEncKey = keys.syncEncKey;
+
+  const canary = encryptB64(
+    keys.syncEncKey,
+    utf8ToBytes(WEB_CANARY_PLAINTEXT),
+    utf8ToBytes(WEB_CANARY_AAD)
+  );
+  writePersistedWebSession({
+    email: state.email,
+    userId: state.userId,
+    deviceId: state.deviceId,
+    deviceName: devName,
+    role: state.role,
+    displayName: state.displayName,
+    mustChangePassword: state.mustChangePassword,
+    kdfSalt,
+    kdfParams,
+    canaryNonce: canary.nonce,
+    canaryCiphertext: canary.ciphertext,
+    sessionExpiresAt,
+    lastActivityAt: nowIso(),
+    wrappedSyncKey: wrapSyncKeyForReload(keys.syncEncKey, sessionExpiresAt),
+  });
 
   // 4. Pull & decrypt encrypted vault
   await webSyncNow();
@@ -993,13 +1517,15 @@ export async function webSyncLogin(
 
 export async function webSyncLogout(): Promise<SyncStatus> {
   const token = state.accessToken;
-  if (token) {
-    await fetch("/api/v1/auth/logout", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    }).catch(() => {});
-  }
+  await fetch("/api/v1/auth/logout", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  }).catch(() => {});
+  clearPersistedWebSession();
   clearSessionData();
+  state.reloginRequired = false;
+  state.reloginReason = null;
   return webSyncStatus();
 }
 
@@ -1008,22 +1534,56 @@ export async function webSyncNow(): Promise<SyncResult> {
 }
 
 export async function webSyncStatus(): Promise<SyncStatus> {
+  const persisted = readPersistedWebSession();
   return {
-    configured: state.unlocked,
+    configured: state.unlocked || Boolean(persisted),
     loggedIn: state.unlocked && Boolean(state.accessToken),
-    serverUrl: state.unlocked ? getOriginUrl() : null,
-    email: state.email,
-    deviceId: state.deviceId,
-    deviceName: state.deviceName,
-    role: state.role,
-    displayName: state.displayName,
-    mustChangePassword: state.mustChangePassword,
+    serverUrl: getOriginUrl(),
+    email: state.email ?? persisted?.email ?? null,
+    deviceId: state.deviceId ?? persisted?.deviceId ?? null,
+    deviceName: state.deviceName ?? persisted?.deviceName ?? null,
+    role: state.role ?? persisted?.role ?? null,
+    displayName: state.displayName ?? persisted?.displayName ?? null,
+    mustChangePassword: state.unlocked
+      ? state.mustChangePassword
+      : Boolean(persisted?.mustChangePassword),
     lastSyncedAt: state.lastSyncedAt,
     serverCursor: state.serverCursor,
     syncing: state.syncing,
     wsConnected: state.wsConnected,
     lastError: state.lastError,
   };
+}
+
+export async function webSyncRefreshProfile(): Promise<SyncStatus> {
+  if (!state.unlocked || !state.accessToken) {
+    return webSyncStatus();
+  }
+  const me = await webApiRequest<{
+    email?: string;
+    display_name?: string;
+    role?: string;
+    must_change_password?: boolean;
+  }>("GET", "/api/v1/auth/me");
+  if (me) {
+    if (me.role) state.role = me.role;
+    if (typeof me.display_name === "string") state.displayName = me.display_name;
+    if (typeof me.must_change_password === "boolean") {
+      state.mustChangePassword = me.must_change_password;
+    }
+    const persisted = readPersistedWebSession();
+    if (persisted) {
+      if (me.role) persisted.role = me.role;
+      if (typeof me.display_name === "string") {
+        persisted.displayName = me.display_name;
+      }
+      if (typeof me.must_change_password === "boolean") {
+        persisted.mustChangePassword = me.must_change_password;
+      }
+      writePersistedWebSession(persisted);
+    }
+  }
+  return webSyncStatus();
 }
 
 export async function webSyncListDevices(): Promise<SyncDevice[]> {
@@ -1048,6 +1608,13 @@ export async function webSyncRevokeDevice(deviceId: string): Promise<void> {
   await webApiRequest<null>(
     "DELETE",
     `/api/v1/devices/${encodeURIComponent(deviceId)}`
+  );
+}
+
+export async function webSyncDeleteDevice(deviceId: string): Promise<void> {
+  await webApiRequest<null>(
+    "DELETE",
+    `/api/v1/devices/${encodeURIComponent(deviceId)}/permanent`
   );
 }
 
@@ -1129,17 +1696,16 @@ export async function webAuthChangePassword(
     });
   }
 
-  const resp = await webApiRequest<{ sync_cursor?: number } | null>(
-    "POST",
-    "/api/v1/auth/change-password",
-    {
-      current_auth_verifier: currentKeys.authVerifierB64,
-      new_auth_verifier: newKeys.authVerifierB64,
-      new_kdf_salt: newKdfSalt,
-      new_kdf_params: newKdfParams,
-      items,
-    }
-  );
+  const resp = await webApiRequest<{
+    sync_cursor?: number;
+    must_change_password?: boolean;
+  } | null>("POST", "/api/v1/auth/change-password", {
+    current_auth_verifier: currentKeys.authVerifierB64,
+    new_auth_verifier: newKeys.authVerifierB64,
+    new_kdf_salt: newKdfSalt,
+    new_kdf_params: newKdfParams,
+    items,
+  });
 
   if (state.syncEncKey) {
     state.syncEncKey.fill(0);
@@ -1147,7 +1713,7 @@ export async function webAuthChangePassword(
   state.syncEncKey = newKeys.syncEncKey;
   state.kdfSalt = newKdfSalt;
   state.kdfParams = newKdfParams;
-  state.mustChangePassword = false;
+  state.mustChangePassword = Boolean(resp?.must_change_password ?? false);
   if (resp && typeof resp.sync_cursor === "number") {
     state.serverCursor = resp.sync_cursor;
   }
@@ -1167,6 +1733,26 @@ export async function webAuthChangePassword(
   if (state.setting) {
     state.setting.version += 1;
     state.setting.dirty = false;
+  }
+
+  const persisted = readPersistedWebSession();
+  if (persisted) {
+    const canary = encryptB64(
+      newKeys.syncEncKey,
+      utf8ToBytes(WEB_CANARY_PLAINTEXT),
+      utf8ToBytes(WEB_CANARY_AAD)
+    );
+    persisted.kdfSalt = newKdfSalt;
+    persisted.kdfParams = newKdfParams;
+    persisted.mustChangePassword = state.mustChangePassword;
+    persisted.canaryNonce = canary.nonce;
+    persisted.canaryCiphertext = canary.ciphertext;
+    persisted.lastActivityAt = nowIso();
+    persisted.wrappedSyncKey = wrapSyncKeyForReload(
+      newKeys.syncEncKey,
+      persisted.sessionExpiresAt
+    );
+    writePersistedWebSession(persisted);
   }
 }
 

@@ -1,41 +1,56 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   CloudDownload,
   Eye,
   EyeOff,
-  Fingerprint,
   KeyRound,
   Lock,
+  LogOut,
   Mail,
   RefreshCw,
   Server,
   ShieldCheck,
 } from "lucide-react";
-import { isTauriRuntime, syncCheckHealth, syncLogin } from "../lib/tauri";
+import {
+  appSaveServerUrl,
+  isTauriRuntime,
+  syncCheckHealth,
+  syncLogin,
+  syncLogout,
+} from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 
 export const VaultGate: React.FC = () => {
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
+  const syncStatus = usePortusStore((s) => s.syncStatus);
+  const settings = usePortusStore((s) => s.settings);
   const setupVault = usePortusStore((s) => s.setupVault);
   const unlockVault = usePortusStore((s) => s.unlockVault);
-  const unlockVaultBiometric = usePortusStore((s) => s.unlockVaultBiometric);
   const refreshVaultStatus = usePortusStore((s) => s.refreshVaultStatus);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
   const pushToast = usePortusStore((s) => s.pushToast);
 
   const isTauri = isTauriRuntime();
-  const [mode, setMode] = useState<"local" | "sync">(isTauri ? "local" : "sync");
+  const reloginRequired = Boolean(vaultStatus.reloginRequired);
+  const isWebSessionLocked =
+    !isTauri && vaultStatus.initialized && !vaultStatus.unlocked && !reloginRequired;
+
+  const [mode, setMode] = useState<"local" | "sync">(
+    !isTauri || reloginRequired ? "sync" : "local"
+  );
   const [masterPassword, setMasterPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
-  const [serverUrl, setServerUrl] = useState("");
-  const [email, setEmail] = useState("");
-  const [deviceName, setDeviceName] = useState(() =>
-    typeof navigator !== "undefined" && navigator.platform
-      ? `Portus (${navigator.platform})`
-      : "Portus Workstation"
+  const [serverUrl, setServerUrl] = useState(
+    () =>
+      vaultStatus.savedServerUrl ||
+      syncStatus.serverUrl ||
+      settings.customServerUrl ||
+      ""
   );
+  const [email, setEmail] = useState(() => syncStatus.email || "");
 
   const [busy, setBusy] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
@@ -44,6 +59,28 @@ export const VaultGate: React.FC = () => {
     text: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const saved =
+      vaultStatus.savedServerUrl ||
+      syncStatus.serverUrl ||
+      settings.customServerUrl ||
+      "";
+    if (saved && !serverUrl) {
+      setServerUrl(saved);
+    }
+  }, [
+    vaultStatus.savedServerUrl,
+    syncStatus.serverUrl,
+    settings.customServerUrl,
+    serverUrl,
+  ]);
+
+  useEffect(() => {
+    if (reloginRequired) {
+      setMode("sync");
+    }
+  }, [reloginRequired]);
 
   const isSetup = !vaultStatus.initialized;
 
@@ -68,7 +105,7 @@ export const VaultGate: React.FC = () => {
       setError("Please enter your master password.");
       return;
     }
-    if (isSetup) {
+    if (isTauri && isSetup) {
       if (masterPassword.length < 8) {
         setError("Master password should be at least 8 characters.");
         return;
@@ -80,7 +117,7 @@ export const VaultGate: React.FC = () => {
     }
     setBusy(true);
     try {
-      if (isSetup) {
+      if (isTauri && isSetup) {
         await setupVault(masterPassword);
       } else {
         await unlockVault(masterPassword);
@@ -94,11 +131,13 @@ export const VaultGate: React.FC = () => {
     }
   };
 
-  const handleBiometric = async () => {
+  const handleWebSwitchAccount = async () => {
     setError(null);
     setBusy(true);
     try {
-      await unlockVaultBiometric();
+      await syncLogout();
+      setMasterPassword("");
+      await refreshVaultStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -119,6 +158,7 @@ export const VaultGate: React.FC = () => {
     try {
       const res = await syncCheckHealth(serverUrl.trim());
       setServerUrl(res.serverUrl);
+      await appSaveServerUrl(res.serverUrl).catch(() => {});
       setConnStatus({
         ok: true,
         text: `Connected (${res.serverUrl} • status: ${res.status}, db: ${res.db})`,
@@ -146,12 +186,11 @@ export const VaultGate: React.FC = () => {
     }
     setBusy(true);
     try {
-      await syncLogin(
-        isTauri ? serverUrl.trim() : "",
-        email.trim(),
-        masterPassword,
-        deviceName.trim() || (isTauri ? "Portus Device" : "Portus Web")
-      );
+      const trimmedServer = serverUrl.trim();
+      if (isTauri && trimmedServer) {
+        await appSaveServerUrl(trimmedServer).catch(() => {});
+      }
+      await syncLogin(isTauri ? trimmedServer : "", email.trim(), masterPassword);
       setMasterPassword("");
       await refreshVaultStatus();
       const latestSync = usePortusStore.getState().syncStatus;
@@ -196,8 +235,21 @@ export const VaultGate: React.FC = () => {
           </p>
         </div>
 
-        {/* Mode Switcher (Native Tauri builds only) */}
-        {isTauri && (
+        {reloginRequired && (
+          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div>
+              <div className="font-semibold">Re-authentication Required</div>
+              <p className="mt-0.5 text-[11px] text-amber-200/90">
+                {vaultStatus.reloginReason ||
+                  "This device session was revoked or expired. Please sign in again with your email and master password."}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Mode Switcher (Native Tauri builds only when re-login isn't forced) */}
+        {isTauri && !reloginRequired && (
           <div className="mt-6 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-[#0b0e14] p-1">
             <button
               type="button"
@@ -234,8 +286,22 @@ export const VaultGate: React.FC = () => {
           </div>
         )}
 
-        {isTauri && mode === "local" ? (
+        {(isTauri && !reloginRequired && mode === "local") || isWebSessionLocked ? (
           <form onSubmit={handleLocalSubmit} className="mt-5 space-y-4">
+            {isWebSessionLocked && (
+              <div className="rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2.5 text-xs">
+                <div className="font-medium text-slate-200">
+                  Signed in as {syncStatus.email || "Web Operator"}
+                </div>
+                {vaultStatus.sessionExpiresAt && (
+                  <div className="mt-0.5 text-[11px] text-slate-400">
+                    Session cookie valid until{" "}
+                    {new Date(vaultStatus.sessionExpiresAt).toLocaleString()}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-300">
                 Master Password
@@ -248,7 +314,7 @@ export const VaultGate: React.FC = () => {
                   value={masterPassword}
                   onChange={(e) => setMasterPassword(e.target.value)}
                   placeholder={
-                    isSetup
+                    isTauri && isSetup
                       ? "Choose a strong master passphrase"
                       : "Enter your master password"
                   }
@@ -267,7 +333,7 @@ export const VaultGate: React.FC = () => {
                   )}
                 </button>
               </div>
-              {isSetup && masterPassword && (
+              {isTauri && isSetup && masterPassword && (
                 <div className="mt-2">
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
                     <div
@@ -283,7 +349,7 @@ export const VaultGate: React.FC = () => {
               )}
             </div>
 
-            {isSetup && (
+            {isTauri && isSetup && (
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
                   Confirm Master Password
@@ -314,22 +380,22 @@ export const VaultGate: React.FC = () => {
               ) : (
                 <Lock className="h-4 w-4" />
               )}
-              {isSetup ? "Initialize Encrypted Vault" : "Unlock Vault"}
+              {isTauri && isSetup
+                ? "Initialize Encrypted Vault"
+                : "Unlock Vault"}
             </button>
 
-            {!isSetup &&
-              vaultStatus.biometricAvailable &&
-              vaultStatus.biometricEnabled && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleBiometric()}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#161c2c] px-4 py-2.5 text-sm font-medium text-slate-200 transition hover:bg-[#1d2538] disabled:opacity-60"
-                >
-                  <Fingerprint className="h-4 w-4 text-sky-400" />
-                  Unlock with Biometrics
-                </button>
-              )}
+            {isWebSessionLocked && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleWebSwitchAccount()}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#161c2c] px-4 py-2 text-xs font-medium text-slate-300 transition hover:bg-[#1e263b] disabled:opacity-60"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign in with a different account
+              </button>
+            )}
           </form>
         ) : (
           <form onSubmit={handleSyncSubmit} className="mt-5 space-y-3.5">
@@ -362,8 +428,8 @@ export const VaultGate: React.FC = () => {
                   </button>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Enter the base server URL only (do not append /health or
-                  /api/v1).
+                  Enter the base server URL only (saved permanently across lock &amp;
+                  logout).
                 </p>
                 {connStatus && (
                   <div
@@ -424,19 +490,6 @@ export const VaultGate: React.FC = () => {
               </div>
             </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-300">
-                Device Name
-              </label>
-              <input
-                type="text"
-                value={deviceName}
-                onChange={(e) => setDeviceName(e.target.value)}
-                placeholder="Workstation Browser"
-                className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
-              />
-            </div>
-
             {error && (
               <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
                 {error}
@@ -459,7 +512,8 @@ export const VaultGate: React.FC = () => {
             </button>
 
             <p className="pt-1 text-center text-[11px] text-slate-500">
-              Accounts are created by your administrator.
+              Accounts are created by your administrator. Device name is detected
+              automatically.
             </p>
           </form>
         )}

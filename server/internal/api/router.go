@@ -141,11 +141,13 @@ func NewServer(cfg *config.Config, store storage.Store, opts ...Options) *Server
 	adminGroup.Delete("/users/:id", authSvc.AdminDeleteUser)
 	adminGroup.Get("/users/:id/devices", authSvc.AdminListUserDevices)
 	adminGroup.Delete("/users/:id/devices/:deviceId", authSvc.AdminRevokeUserDevice)
+	adminGroup.Delete("/users/:id/devices/:deviceId/permanent", authSvc.AdminDeleteUserDevice)
 
 	// Device management routes
 	devicesGroup := v1.Group("/devices", authSvc.RequireAuth(false))
 	devicesGroup.Get("/", authSvc.ListDevices)
 	devicesGroup.Delete("/:id", authSvc.RevokeDevice)
+	devicesGroup.Delete("/:id/permanent", authSvc.DeleteDevice)
 
 	// E2EE Sync routes
 	syncGroup := v1.Group("/sync")

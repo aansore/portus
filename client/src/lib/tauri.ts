@@ -45,10 +45,12 @@ import {
   webSshConfigImport,
   webSshConnect,
   webSyncCheckHealth,
+  webSyncDeleteDevice,
   webSyncListDevices,
   webSyncLogin,
   webSyncLogout,
   webSyncNow,
+  webSyncRefreshProfile,
   webSyncRevokeDevice,
   webSyncStatus,
   webTerminalBroadcastWrite,
@@ -63,7 +65,11 @@ import {
   webTunnelStop,
   webUpdaterCheck,
   webVaultLock,
+  webVaultSetLockTimeout,
   webVaultStatus,
+  webVaultTouchActivity,
+  webVaultTryAutoUnlock,
+  webVaultUnlock,
 } from "./webBackend";
 import type {
   AdminCreateUserInput,
@@ -71,6 +77,7 @@ import type {
   AdminUpdateUserInput,
   AdminUserSummary,
   AppSettings,
+  AuthRevokedEvent,
   ConnectionHistory,
   Host,
   HostGroup,
@@ -162,26 +169,36 @@ export function vaultStatus(): Promise<VaultStatus> {
 
 export function vaultSetup(masterPassword: string): Promise<VaultStatus> {
   return invokeCmd("vault_setup", { masterPassword }, () => {
-    throw new Error("Local vault setup is only available in native desktop/mobile builds.");
+    throw new Error(
+      "Local vault setup is only available in native desktop/mobile builds."
+    );
   });
 }
 
 export function vaultUnlock(masterPassword: string): Promise<VaultStatus> {
-  return invokeCmd("vault_unlock", { masterPassword }, () => {
-    throw new Error("Use Sign In to unlock your Portus Web session.");
-  });
+  return invokeCmd("vault_unlock", { masterPassword }, () =>
+    webVaultUnlock(masterPassword)
+  );
 }
 
-export function vaultUnlockBiometric(): Promise<VaultStatus> {
-  return invokeCmd("vault_unlock_biometric", undefined, () => {
-    throw new Error("Biometric unlock is only available in native desktop/mobile builds.");
-  });
+export function vaultTryAutoUnlock(): Promise<VaultStatus> {
+  return invokeCmd("vault_try_auto_unlock", undefined, () =>
+    webVaultTryAutoUnlock()
+  );
 }
 
-export function vaultSetBiometric(enabled: boolean): Promise<VaultStatus> {
-  return invokeCmd("vault_set_biometric", { enabled }, () => {
-    throw new Error("Biometric unlock is only available in native desktop/mobile builds.");
-  });
+export function vaultSetLockTimeout(
+  minutes: number | null
+): Promise<VaultStatus> {
+  return invokeCmd("vault_set_lock_timeout", { minutes }, () =>
+    webVaultSetLockTimeout(minutes)
+  );
+}
+
+export function vaultTouchActivity(): Promise<void> {
+  return invokeCmd("vault_touch_activity", undefined, () =>
+    webVaultTouchActivity()
+  );
 }
 
 export function vaultLock(): Promise<VaultStatus> {
@@ -549,11 +566,11 @@ export function syncRegister(
   serverUrl: string,
   email: string,
   masterPassword: string,
-  deviceName: string
+  deviceName?: string
 ): Promise<SyncStatus> {
   return invokeCmd(
     "sync_register",
-    { serverUrl, email, masterPassword, deviceName },
+    { serverUrl, email, masterPassword, deviceName: deviceName ?? null },
     () => {
       throw new Error(
         "Public registration is disabled. Accounts are created by your administrator."
@@ -566,12 +583,12 @@ export function syncLogin(
   serverUrl: string,
   email: string,
   masterPassword: string,
-  deviceName: string
+  deviceName?: string
 ): Promise<SyncStatus> {
   return invokeCmd(
     "sync_login",
-    { serverUrl, email, masterPassword, deviceName },
-    () => webSyncLogin(email, masterPassword, deviceName)
+    { serverUrl, email, masterPassword, deviceName: deviceName ?? null },
+    () => webSyncLogin(email, masterPassword, deviceName ?? "")
   );
 }
 
@@ -587,6 +604,12 @@ export function syncStatus(): Promise<SyncStatus> {
   return invokeCmd("sync_status", undefined, () => webSyncStatus());
 }
 
+export function syncRefreshProfile(): Promise<SyncStatus> {
+  return invokeCmd("sync_refresh_profile", undefined, () =>
+    webSyncRefreshProfile()
+  );
+}
+
 export function syncListDevices(): Promise<SyncDevice[]> {
   return invokeCmd("sync_list_devices", undefined, () => webSyncListDevices());
 }
@@ -594,6 +617,12 @@ export function syncListDevices(): Promise<SyncDevice[]> {
 export function syncRevokeDevice(deviceId: string): Promise<void> {
   return invokeCmd("sync_revoke_device", { deviceId }, () =>
     webSyncRevokeDevice(deviceId)
+  );
+}
+
+export function syncDeleteDevice(deviceId: string): Promise<void> {
+  return invokeCmd("sync_delete_device", { deviceId }, () =>
+    webSyncDeleteDevice(deviceId)
   );
 }
 
@@ -775,6 +804,18 @@ export async function adminRevokeUserDevice(
   );
 }
 
+export async function adminDeleteUserDevice(
+  userId: string,
+  deviceId: string
+): Promise<void> {
+  await syncApiRequest(
+    "DELETE",
+    `/api/v1/admin/users/${encodeURIComponent(userId)}/devices/${encodeURIComponent(
+      deviceId
+    )}/permanent`
+  );
+}
+
 // ============================================================================
 // Settings / Updater / Platform Commands
 // ============================================================================
@@ -787,6 +828,10 @@ export function settingsSave(settings: AppSettings): Promise<AppSettings> {
   return invokeCmd("settings_save", { settings }, () =>
     webSettingsSave(settings)
   );
+}
+
+export function appSaveServerUrl(serverUrl: string): Promise<void> {
+  return invokeCmd("app_save_server_url", { serverUrl }, () => undefined);
 }
 
 export function updaterCheck(
@@ -844,3 +889,6 @@ export const onSyncUpdated = (cb: (payload: SyncUpdatedEvent) => void) =>
 export const onUpdaterProgress = (
   cb: (payload: UpdaterProgressEvent) => void
 ) => listenEvent<UpdaterProgressEvent>("updater:progress", cb);
+
+export const onAuthRevoked = (cb: (payload: AuthRevokedEvent) => void) =>
+  listenEvent<AuthRevokedEvent>("auth:revoked", cb);

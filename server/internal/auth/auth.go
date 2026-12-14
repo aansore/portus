@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -25,6 +26,9 @@ const (
 	LocalUserID   = "user_id"
 	LocalDeviceID = "device_id"
 	LocalUserRole = "user_role"
+
+	WebSessionCookieName = "portus_web_session"
+	WebSessionMaxTTL     = 7 * 24 * time.Hour
 
 	argonMemoryKiB   uint32 = 19456 // 19 MiB (OWASP recommended baseline)
 	argonIterations  uint32 = 2
@@ -432,12 +436,21 @@ func (s *Service) Login(c *fiber.Ctx) error {
 		Revoked:    false,
 	}
 
+	rtExpiresAt := now.Add(s.refreshTokenTTL)
+	isWeb := strings.EqualFold(device.Platform, "web")
+	if isWeb {
+		webCap := now.Add(WebSessionMaxTTL)
+		if rtExpiresAt.After(webCap) {
+			rtExpiresAt = webCap
+		}
+	}
+
 	rt := models.RefreshToken{
 		ID:        uuid.NewString(),
 		UserID:    user.ID,
 		DeviceID:  deviceID,
 		TokenHash: refreshHash,
-		ExpiresAt: now.Add(s.refreshTokenTTL),
+		ExpiresAt: rtExpiresAt,
 		Revoked:   false,
 		CreatedAt: now,
 	}
@@ -456,6 +469,13 @@ func (s *Service) Login(c *fiber.Ctx) error {
 		role = models.RoleUser
 	}
 
+	var sessionExpiresAt *time.Time
+	if isWeb {
+		setWebSessionCookie(c, rawRefresh, rtExpiresAt)
+		exp := rtExpiresAt
+		sessionExpiresAt = &exp
+	}
+
 	return c.Status(fiber.StatusOK).JSON(models.AuthResponse{
 		UserID:             user.ID,
 		DeviceID:           deviceID,
@@ -468,17 +488,26 @@ func (s *Service) Login(c *fiber.Ctx) error {
 		AccessToken:        accessToken,
 		RefreshToken:       rawRefresh,
 		ExpiresIn:          int64(s.accessTokenTTL.Seconds()),
+		SessionExpiresAt:   sessionExpiresAt,
 	})
 }
 
 // Refresh handles POST /api/v1/auth/refresh with single-use opaque refresh token rotation.
 func (s *Service) Refresh(c *fiber.Ctx) error {
 	var req models.RefreshRequest
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "invalid request body"})
+	if len(bytes.TrimSpace(c.Body())) > 0 {
+		if err := c.BodyParser(&req); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "invalid request body"})
+		}
 	}
 
 	rawOld := strings.TrimSpace(req.RefreshToken)
+	cookieToken := strings.TrimSpace(c.Cookies(WebSessionCookieName))
+	usedCookie := false
+	if rawOld == "" && cookieToken != "" {
+		rawOld = cookieToken
+		usedCookie = true
+	}
 	if rawOld == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "refresh_token is required"})
 	}
@@ -500,6 +529,9 @@ func (s *Service) Refresh(c *fiber.Ctx) error {
 
 	userID, deviceID, err := s.store.RotateRefreshToken(c.UserContext(), oldHash, newRT)
 	if err != nil {
+		if usedCookie || cookieToken != "" {
+			clearWebSessionCookie(c)
+		}
 		switch {
 		case errors.Is(err, storage.ErrUserDisabled):
 			return c.Status(fiber.StatusForbidden).JSON(models.ErrorResponse{Error: "account is disabled"})
@@ -518,10 +550,30 @@ func (s *Service) Refresh(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to sign access token"})
 	}
 
+	var sessionExpiresAt *time.Time
+	dev, devErr := s.store.GetDevice(c.UserContext(), deviceID)
+	if usedCookie || (devErr == nil && dev != nil && strings.EqualFold(dev.Platform, "web")) {
+		exp := now.Add(s.refreshTokenTTL)
+		if dev != nil {
+			hardCap := dev.CreatedAt.UTC().Add(WebSessionMaxTTL)
+			if exp.After(hardCap) {
+				exp = hardCap
+			}
+		} else {
+			webCap := now.Add(WebSessionMaxTTL)
+			if exp.After(webCap) {
+				exp = webCap
+			}
+		}
+		setWebSessionCookie(c, newRaw, exp)
+		sessionExpiresAt = &exp
+	}
+
 	return c.Status(fiber.StatusOK).JSON(models.RefreshResponse{
-		AccessToken:  accessToken,
-		RefreshToken: newRaw,
-		ExpiresIn:    int64(s.accessTokenTTL.Seconds()),
+		AccessToken:      accessToken,
+		RefreshToken:     newRaw,
+		ExpiresIn:        int64(s.accessTokenTTL.Seconds()),
+		SessionExpiresAt: sessionExpiresAt,
 	})
 }
 
@@ -666,6 +718,8 @@ func (s *Service) Logout(c *fiber.Ctx) error {
 	userID, _ := c.Locals(LocalUserID).(string)
 	deviceID, _ := c.Locals(LocalDeviceID).(string)
 
+	clearWebSessionCookie(c)
+
 	if err := s.store.LogoutDevice(c.UserContext(), userID, deviceID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			return c.SendStatus(fiber.StatusNoContent)
@@ -728,6 +782,65 @@ func (s *Service) RevokeDevice(c *fiber.Ctx) error {
 	}
 
 	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// DeleteDevice handles DELETE /api/v1/devices/:id/permanent.
+func (s *Service) DeleteDevice(c *fiber.Ctx) error {
+	userID, _ := c.Locals(LocalUserID).(string)
+	targetID := strings.TrimSpace(c.Params("id"))
+	if targetID == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "device id is required"})
+	}
+
+	if err := s.store.DeleteDevice(c.UserContext(), userID, targetID); err != nil {
+		switch {
+		case errors.Is(err, storage.ErrNotFound):
+			return c.Status(fiber.StatusNotFound).JSON(models.ErrorResponse{Error: "device not found"})
+		case errors.Is(err, storage.ErrDeviceNotRevoked):
+			return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "device must be revoked before deleting"})
+		default:
+			return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to delete device"})
+		}
+	}
+
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
+func isHTTPSRequest(c *fiber.Ctx) bool {
+	return c.Protocol() == "https" || strings.EqualFold(c.Get("X-Forwarded-Proto"), "https")
+}
+
+func setWebSessionCookie(c *fiber.Ctx, rawToken string, expiresAt time.Time) {
+	maxAge := int(time.Until(expiresAt).Seconds())
+	maxCap := int(WebSessionMaxTTL.Seconds())
+	if maxAge < 0 {
+		maxAge = 0
+	} else if maxAge > maxCap {
+		maxAge = maxCap
+	}
+	c.Cookie(&fiber.Cookie{
+		Name:     WebSessionCookieName,
+		Value:    rawToken,
+		Path:     "/",
+		Expires:  expiresAt.UTC(),
+		MaxAge:   maxAge,
+		HTTPOnly: true,
+		Secure:   isHTTPSRequest(c),
+		SameSite: fiber.CookieSameSiteLaxMode,
+	})
+}
+
+func clearWebSessionCookie(c *fiber.Ctx) {
+	c.Cookie(&fiber.Cookie{
+		Name:     WebSessionCookieName,
+		Value:    "",
+		Path:     "/",
+		Expires:  time.Unix(0, 0).UTC(),
+		MaxAge:   -1,
+		HTTPOnly: true,
+		Secure:   isHTTPSRequest(c),
+		SameSite: fiber.CookieSameSiteLaxMode,
+	})
 }
 
 func generateRefreshToken() (raw string, hash string, err error) {

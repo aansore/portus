@@ -16,18 +16,23 @@ const (
 	wsPingPeriod = 30 * time.Second
 )
 
+type connState struct {
+	wmu    *sync.Mutex
+	closed bool
+}
+
 // Hub tracks active WebSocket connections keyed by userID -> deviceID -> *websocket.Conn.
 type Hub struct {
-	mu      sync.RWMutex
-	conns   map[string]map[string]*websocket.Conn
-	writeMu map[*websocket.Conn]*sync.Mutex
+	mu     sync.RWMutex
+	conns  map[string]map[string]*websocket.Conn
+	states map[*websocket.Conn]*connState
 }
 
 // NewHub constructs an empty WebSocket Hub.
 func NewHub() *Hub {
 	return &Hub{
-		conns:   make(map[string]map[string]*websocket.Conn),
-		writeMu: make(map[*websocket.Conn]*sync.Mutex),
+		conns:  make(map[string]map[string]*websocket.Conn),
+		states: make(map[*websocket.Conn]*connState),
 	}
 }
 
@@ -42,8 +47,8 @@ func UpgradeRequired() fiber.Handler {
 }
 
 // Register adds or replaces the active connection for a user's device.
-func (h *Hub) Register(userID, deviceID string, conn *websocket.Conn) *sync.Mutex {
-	wmu := &sync.Mutex{}
+func (h *Hub) Register(userID, deviceID string, conn *websocket.Conn) *connState {
+	cs := &connState{wmu: &sync.Mutex{}}
 
 	h.mu.Lock()
 	userConns, ok := h.conns[userID]
@@ -52,20 +57,20 @@ func (h *Hub) Register(userID, deviceID string, conn *websocket.Conn) *sync.Mute
 		h.conns[userID] = userConns
 	}
 	var oldConn *websocket.Conn
-	var oldMu *sync.Mutex
+	var oldState *connState
 	if prev, exists := userConns[deviceID]; exists && prev != conn {
 		oldConn = prev
-		oldMu = h.writeMu[prev]
-		delete(h.writeMu, prev)
+		oldState = h.states[prev]
+		delete(h.states, prev)
 	}
 	userConns[deviceID] = conn
-	h.writeMu[conn] = wmu
+	h.states[conn] = cs
 	h.mu.Unlock()
 
 	if oldConn != nil {
-		closeConnSafely(oldConn, oldMu)
+		closeConnSafely(oldConn, oldState)
 	}
-	return wmu
+	return cs
 }
 
 // Unregister removes conn only if it is still the registered connection for (userID, deviceID).
@@ -75,7 +80,7 @@ func (h *Hub) Unregister(userID, deviceID string, conn *websocket.Conn) {
 
 	userConns, ok := h.conns[userID]
 	if !ok {
-		delete(h.writeMu, conn)
+		delete(h.states, conn)
 		return
 	}
 	if cur, exists := userConns[deviceID]; exists && cur == conn {
@@ -84,7 +89,7 @@ func (h *Hub) Unregister(userID, deviceID string, conn *websocket.Conn) {
 			delete(h.conns, userID)
 		}
 	}
-	delete(h.writeMu, conn)
+	delete(h.states, conn)
 }
 
 // CloseDevice immediately closes any active WebSocket session for a revoked or logged-out device.
@@ -100,22 +105,22 @@ func (h *Hub) CloseDevice(userID, deviceID string) {
 		h.mu.Unlock()
 		return
 	}
-	wmu := h.writeMu[conn]
+	cs := h.states[conn]
 	delete(userConns, deviceID)
 	if len(userConns) == 0 {
 		delete(h.conns, userID)
 	}
-	delete(h.writeMu, conn)
+	delete(h.states, conn)
 	h.mu.Unlock()
 
-	closeConnSafely(conn, wmu)
+	closeConnRevoked(conn, cs, "device_revoked")
 }
 
 // CloseUser immediately closes all active WebSocket connections for userID.
 func (h *Hub) CloseUser(userID string) {
 	type entry struct {
 		conn *websocket.Conn
-		wmu  *sync.Mutex
+		cs   *connState
 	}
 
 	h.mu.Lock()
@@ -126,14 +131,14 @@ func (h *Hub) CloseUser(userID string) {
 	}
 	entries := make([]entry, 0, len(userConns))
 	for _, conn := range userConns {
-		entries = append(entries, entry{conn: conn, wmu: h.writeMu[conn]})
-		delete(h.writeMu, conn)
+		entries = append(entries, entry{conn: conn, cs: h.states[conn]})
+		delete(h.states, conn)
 	}
 	delete(h.conns, userID)
 	h.mu.Unlock()
 
 	for _, e := range entries {
-		closeConnSafely(e.conn, e.wmu)
+		closeConnRevoked(e.conn, e.cs, "account_revoked")
 	}
 }
 
@@ -142,7 +147,7 @@ func (h *Hub) BroadcastSyncAvailable(userID, fromDeviceID string, serverCursor i
 	type target struct {
 		deviceID string
 		conn     *websocket.Conn
-		wmu      *sync.Mutex
+		cs       *connState
 	}
 
 	h.mu.RLock()
@@ -152,8 +157,8 @@ func (h *Hub) BroadcastSyncAvailable(userID, fromDeviceID string, serverCursor i
 		if dID == fromDeviceID {
 			continue
 		}
-		if wmu := h.writeMu[conn]; wmu != nil {
-			targets = append(targets, target{deviceID: dID, conn: conn, wmu: wmu})
+		if cs := h.states[conn]; cs != nil {
+			targets = append(targets, target{deviceID: dID, conn: conn, cs: cs})
 		}
 	}
 	h.mu.RUnlock()
@@ -169,13 +174,20 @@ func (h *Hub) BroadcastSyncAvailable(userID, fromDeviceID string, serverCursor i
 	}
 
 	for _, t := range targets {
-		t.wmu.Lock()
+		t.cs.wmu.Lock()
+		if t.cs.closed {
+			t.cs.wmu.Unlock()
+			continue
+		}
 		_ = t.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 		err := t.conn.WriteJSON(msg)
-		t.wmu.Unlock()
+		if err != nil {
+			t.cs.closed = true
+			_ = t.conn.Close()
+		}
+		t.cs.wmu.Unlock()
 		if err != nil {
 			h.Unregister(userID, t.deviceID, t.conn)
-			_ = t.conn.Close()
 		}
 	}
 }
@@ -184,20 +196,20 @@ func (h *Hub) BroadcastSyncAvailable(userID, fromDeviceID string, serverCursor i
 func (h *Hub) CloseAll() {
 	type entry struct {
 		conn *websocket.Conn
-		wmu  *sync.Mutex
+		cs   *connState
 	}
 
 	h.mu.Lock()
-	all := make([]entry, 0, len(h.writeMu))
-	for conn, wmu := range h.writeMu {
-		all = append(all, entry{conn: conn, wmu: wmu})
+	all := make([]entry, 0, len(h.states))
+	for conn, cs := range h.states {
+		all = append(all, entry{conn: conn, cs: cs})
 	}
 	h.conns = make(map[string]map[string]*websocket.Conn)
-	h.writeMu = make(map[*websocket.Conn]*sync.Mutex)
+	h.states = make(map[*websocket.Conn]*connState)
 	h.mu.Unlock()
 
 	for _, e := range all {
-		closeConnSafely(e.conn, e.wmu)
+		closeConnSafely(e.conn, e.cs)
 	}
 }
 
@@ -211,7 +223,7 @@ func (h *Hub) HandleWS() fiber.Handler {
 			return
 		}
 
-		wmu := h.Register(userID, deviceID, c)
+		cs := h.Register(userID, deviceID, c)
 		stopPing := make(chan struct{})
 		pingDone := make(chan struct{})
 
@@ -219,9 +231,12 @@ func (h *Hub) HandleWS() fiber.Handler {
 			close(stopPing)
 			<-pingDone
 			h.Unregister(userID, deviceID, c)
-			wmu.Lock()
-			_ = c.Close()
-			wmu.Unlock()
+			cs.wmu.Lock()
+			if !cs.closed {
+				cs.closed = true
+				_ = c.Close()
+			}
+			cs.wmu.Unlock()
 		}()
 
 		_ = c.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -239,10 +254,14 @@ func (h *Hub) HandleWS() fiber.Handler {
 				case <-stopPing:
 					return
 				case <-ticker.C:
-					wmu.Lock()
+					cs.wmu.Lock()
+					if cs.closed {
+						cs.wmu.Unlock()
+						return
+					}
 					deadline := time.Now().Add(wsWriteWait)
 					err := c.WriteControl(websocket.PingMessage, nil, deadline)
-					wmu.Unlock()
+					cs.wmu.Unlock()
 					if err != nil {
 						return
 					}
@@ -258,17 +277,47 @@ func (h *Hub) HandleWS() fiber.Handler {
 	})
 }
 
-func closeConnSafely(conn *websocket.Conn, wmu *sync.Mutex) {
+func closeConnSafely(conn *websocket.Conn, cs *connState) {
 	if conn == nil {
 		return
 	}
-	if wmu != nil {
-		wmu.Lock()
-		defer wmu.Unlock()
+	if cs != nil {
+		cs.wmu.Lock()
+		defer cs.wmu.Unlock()
+		if cs.closed {
+			return
+		}
+		cs.closed = true
 	}
 	_ = conn.WriteControl(
 		websocket.CloseMessage,
 		websocket.FormatCloseMessage(websocket.CloseNormalClosure, "session closed"),
+		time.Now().Add(time.Second),
+	)
+	_ = conn.Close()
+}
+
+func closeConnRevoked(conn *websocket.Conn, cs *connState, reason string) {
+	if conn == nil {
+		return
+	}
+	if cs != nil {
+		cs.wmu.Lock()
+		defer cs.wmu.Unlock()
+		if cs.closed {
+			return
+		}
+		cs.closed = true
+	}
+	deadline := time.Now().Add(time.Second)
+	_ = conn.SetWriteDeadline(deadline)
+	_ = conn.WriteJSON(models.WsSessionRevokedMessage{
+		Type:   "session_revoked",
+		Reason: reason,
+	})
+	_ = conn.WriteControl(
+		websocket.CloseMessage,
+		websocket.FormatCloseMessage(4001, reason),
 		time.Now().Add(time.Second),
 	)
 	_ = conn.Close()

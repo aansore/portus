@@ -30,6 +30,7 @@ import {
   sshConnect,
   syncListDevices,
   syncNow,
+  syncRefreshProfile,
   syncStatus as fetchSyncStatus,
   terminalClose,
   tunnelRuleDelete,
@@ -39,10 +40,11 @@ import {
   tunnelStatusList,
   tunnelStop,
   vaultLock,
+  vaultSetLockTimeout,
   vaultSetup,
   vaultStatus,
+  vaultTryAutoUnlock,
   vaultUnlock,
-  vaultUnlockBiometric,
 } from "../lib/tauri";
 import { randomUuid } from "../lib/webCrypto";
 import { terminalStreamHub } from "../lib/terminalStreamHub";
@@ -253,8 +255,9 @@ interface PortusStore {
   refreshVaultStatus: () => Promise<void>;
   setupVault: (masterPassword: string) => Promise<void>;
   unlockVault: (masterPassword: string) => Promise<void>;
-  unlockVaultBiometric: () => Promise<void>;
   lockVault: () => Promise<void>;
+  setLockTimeout: (minutes: number | null) => Promise<void>;
+  handleAuthRevoked: (reason?: string) => Promise<void>;
   setActiveSection: (section: ActiveSection) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   pushToast: (toast: Omit<ToastNotice, "id">) => void;
@@ -493,8 +496,11 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     vaultStatus: {
       initialized: false,
       unlocked: false,
-      biometricEnabled: false,
-      biometricAvailable: false,
+      savedServerUrl: null,
+      lockTimeoutMinutes: null,
+      reloginRequired: false,
+      reloginReason: null,
+      sessionExpiresAt: null,
     },
     activeSection: "hosts",
     commandPaletteOpen: false,
@@ -529,13 +535,15 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     bootstrap: async () => {
       await registerEventListeners();
       try {
-        const [platform, vStatus] = await Promise.all([
+        const [platform, vStatus, sStatus] = await Promise.all([
           appPlatformInfo(),
-          vaultStatus(),
+          vaultTryAutoUnlock(),
+          fetchSyncStatus().catch(() => get().syncStatus),
         ]);
         set({
           platform,
           vaultStatus: vStatus,
+          syncStatus: sStatus,
           bootstrapped: true,
         });
         if (vStatus.unlocked) {
@@ -552,8 +560,27 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     },
 
     refreshVaultStatus: async () => {
-      const vStatus = await vaultStatus();
-      set({ vaultStatus: vStatus });
+      const [vStatus, sStatus] = await Promise.all([
+        vaultStatus(),
+        fetchSyncStatus().catch(() => get().syncStatus),
+      ]);
+      set((state) => ({
+        vaultStatus: vStatus,
+        syncStatus: sStatus,
+        ...(!vStatus.unlocked
+          ? {
+              hosts: [],
+              groups: [],
+              keys: [],
+              snippets: [],
+              tunnels: [],
+              tunnelStats: {},
+              history: [],
+              devices: [],
+              settingsLoaded: false,
+            }
+          : { hosts: state.hosts }),
+      }));
       if (vStatus.unlocked) {
         await get().refreshAllData();
       }
@@ -571,7 +598,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           tunnelStatsArr,
           history,
           settings,
-          sStatus,
+          rawSyncStatus,
         ] = await Promise.all([
           hostList(),
           groupList(),
@@ -583,6 +610,10 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           settingsGet().catch(() => DEFAULT_SETTINGS),
           fetchSyncStatus().catch(() => get().syncStatus),
         ]);
+
+        const sStatus = rawSyncStatus.loggedIn
+          ? await syncRefreshProfile().catch(() => rawSyncStatus)
+          : rawSyncStatus;
 
         const tunnelStatsMap: Record<string, TunnelStats> = {};
         for (const st of tunnelStatsArr) {
@@ -645,12 +676,53 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       }
     },
 
-    unlockVaultBiometric: async () => {
-      const vStatus = await vaultUnlockBiometric();
+    setLockTimeout: async (minutes: number | null) => {
+      const vStatus = await vaultSetLockTimeout(minutes);
       set({ vaultStatus: vStatus });
-      if (vStatus.unlocked) {
-        await get().refreshAllData();
-      }
+    },
+
+    handleAuthRevoked: async (reason?: string) => {
+      const activeIds = Object.keys(get().sessions);
+      await Promise.allSettled(activeIds.map((id) => terminalClose(id)));
+      activeIds.forEach((id) => terminalStreamHub.clearSession(id));
+      const [vStatus, sStatus] = await Promise.all([
+        vaultStatus().catch(() => get().vaultStatus),
+        fetchSyncStatus().catch(() => ({
+          configured: false,
+          loggedIn: false,
+          serverCursor: 0,
+          syncing: false,
+          wsConnected: false,
+        })),
+      ]);
+      set({
+        vaultStatus: vStatus,
+        syncStatus: sStatus,
+        activeSection: "hosts",
+        settingsLoaded: false,
+        hosts: [],
+        groups: [],
+        keys: [],
+        snippets: [],
+        tunnels: [],
+        tunnelStats: {},
+        history: [],
+        devices: [],
+        sessions: {},
+        tabs: [],
+        activeTabId: null,
+        activeSftpHostId: null,
+        transfers: [],
+        broadcastEnabled: false,
+        broadcastSessionIds: [],
+      });
+      get().pushToast({
+        kind: "warning",
+        title: "Session revoked",
+        message:
+          reason ||
+          "This device session was revoked. Please sign in with your email and master password.",
+      });
     },
 
     lockVault: async () => {
@@ -865,7 +937,10 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     },
 
     refreshSyncState: async () => {
-      const sStatus = await fetchSyncStatus();
+      const raw = await fetchSyncStatus();
+      const sStatus = raw.loggedIn
+        ? await syncRefreshProfile().catch(() => raw)
+        : raw;
       let devices: SyncDevice[] = [];
       if (sStatus.loggedIn) {
         devices = await syncListDevices().catch(() => []);

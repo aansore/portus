@@ -1,4 +1,3 @@
-pub mod biometry;
 pub mod commands;
 pub mod crypto;
 pub mod error;
@@ -56,8 +55,9 @@ pub fn run() {
             commands::vault_status,
             commands::vault_setup,
             commands::vault_unlock,
-            commands::vault_unlock_biometric,
-            commands::vault_set_biometric,
+            commands::vault_try_auto_unlock,
+            commands::vault_set_lock_timeout,
+            commands::vault_touch_activity,
             commands::vault_lock,
             // Hosts / Groups / History / SSH Config
             commands::host_list,
@@ -115,13 +115,16 @@ pub fn run() {
             commands::sync_logout,
             commands::sync_now,
             commands::sync_status,
+            commands::sync_refresh_profile,
             commands::sync_list_devices,
             commands::sync_revoke_device,
+            commands::sync_delete_device,
             commands::sync_api_request,
             commands::sync_change_password,
             // Settings / Updater / Platform
             commands::settings_get,
             commands::settings_save,
+            commands::app_save_server_url,
             commands::updater_check,
             commands::updater_download_and_install,
             commands::app_platform_info,

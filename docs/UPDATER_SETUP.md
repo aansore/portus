@@ -90,8 +90,8 @@ Ensure the default capability permits both update checks/downloads and applicati
 2. Push a SemVer tag to trigger `.github/workflows/release.yml`:
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.1
+git push origin v0.2.1
 ```
 
 3. Confirm the resulting GitHub Release contains both the desktop installers, `.sig` files, and `latest.json`.
@@ -146,14 +146,14 @@ When `UPDATER_PROXY_DOWNLOAD=true`, the server exposes `GET /api/v1/updates/down
 
 ## Step 5: Verify `GET /api/v1/updates/:target/:arch/:current_version`
 
-Once a signed release (e.g. `v0.2.0`) is published and the server is running:
+Once a signed release (e.g. `v0.2.1`) is published and the server is running:
 
 ### 1. Test an Upgrade Available Response (`200 OK`)
 
-Simulate an older client (`0.1.0`) requesting an update for `linux/x86_64`:
+Simulate an older client (`0.2.0`) requesting an update for `linux/x86_64`:
 
 ```bash
-curl -i "https://portus.example.com/api/v1/updates/linux/x86_64/0.1.0"
+curl -i "https://portus.example.com/api/v1/updates/linux/x86_64/0.2.0"
 ```
 
 Expected response:
@@ -163,10 +163,10 @@ HTTP/2 200
 content-type: application/json
 
 {
-  "version": "0.2.0",
-  "notes": "Portus v0.2.0 release...",
-  "pub_date": "2026-12-13T05:30:00Z",
-  "url": "https://github.com/aansore/portus/releases/download/v0.2.0/Portus_0.2.0_amd64.AppImage",
+  "version": "0.2.1",
+  "notes": "Portus v0.2.1 release...",
+  "pub_date": "2026-12-14T03:00:00Z",
+  "url": "https://github.com/aansore/portus/releases/download/v0.2.1/Portus_0.2.1_amd64.AppImage",
   "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkK..."
 }
 ```
@@ -174,18 +174,18 @@ content-type: application/json
 Test other desktop targets/architectures (`windows/x86_64`, `darwin/aarch64`, `darwin/x86_64`):
 
 ```bash
-curl -i "https://portus.example.com/api/v1/updates/darwin/aarch64/0.1.0"
-curl -i "https://portus.example.com/api/v1/updates/windows/x86_64/0.1.0"
+curl -i "https://portus.example.com/api/v1/updates/darwin/aarch64/0.2.0"
+curl -i "https://portus.example.com/api/v1/updates/windows/x86_64/0.2.0"
 ```
 
 ### 2. Test Up-to-Date / Unsupported Platform (`204 No Content`)
 
 ```bash
 # Same or newer version -> 204 No Content
-curl -i "https://portus.example.com/api/v1/updates/linux/x86_64/0.2.0"
+curl -i "https://portus.example.com/api/v1/updates/linux/x86_64/0.2.1"
 
 # Unsupported platform -> 204 No Content
-curl -i "https://portus.example.com/api/v1/updates/android/aarch64/0.1.0"
+curl -i "https://portus.example.com/api/v1/updates/android/aarch64/0.2.0"
 ```
 
 Expected response:
@@ -196,6 +196,6 @@ HTTP/2 204
 
 ### 3. Test Proxy Download Mode (when `UPDATER_PROXY_DOWNLOAD=true`)
 
-1. Confirm the `url` field returned by `GET /api/v1/updates/linux/x86_64/0.1.0` points to `https://portus.example.com/api/v1/updates/download?asset_id=<id>`.
+1. Confirm the `url` field returned by `GET /api/v1/updates/linux/x86_64/0.2.0` points to `https://portus.example.com/api/v1/updates/download?asset_id=<id>`.
 2. Test downloading that URL (`curl -fL -o /tmp/portus-update.bin "<returned_url>"`) and confirm HTTP `200 OK` with non-zero bytes.
 3. Verify SSRF protection rejects an invalid or unknown `asset_id` (`curl -i "https://portus.example.com/api/v1/updates/download?asset_id=999999999"` -> `403 Forbidden` or `404 Not Found`).

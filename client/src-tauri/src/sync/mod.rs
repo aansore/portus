@@ -60,7 +60,7 @@ impl SyncManager {
             return Ok(SyncStatus {
                 configured: false,
                 logged_in: false,
-                server_url: None,
+                server_url: self.storage.saved_server_url(),
                 email: None,
                 device_id: None,
                 device_name: None,
@@ -78,11 +78,15 @@ impl SyncManager {
         let creds = self.storage.load_sync_credentials()?;
         let configured = creds.server_url.as_deref().is_some_and(|s| !s.is_empty());
         let logged_in = configured && creds.access_token.as_deref().is_some_and(|s| !s.is_empty());
+        let server_url = creds
+            .server_url
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.storage.saved_server_url());
 
         Ok(SyncStatus {
             configured,
             logged_in,
-            server_url: creds.server_url,
+            server_url,
             email: creds.email,
             device_id: creds.device_id,
             device_name: creds.device_name,
@@ -114,6 +118,7 @@ impl SyncManager {
                 health.status, health.db
             )));
         }
+        let _ = self.storage.save_server_url(&base_url);
         Ok(ServerHealth {
             status: health.status,
             db: health.db,
@@ -127,15 +132,12 @@ impl SyncManager {
         server_url: String,
         email: String,
         master_password: String,
-        device_name: String,
+        device_name: Option<String>,
     ) -> Result<SyncStatus> {
         let base_url = normalize_server_url(&server_url)?;
+        let _ = self.storage.save_server_url(&base_url);
         let email = email.trim().to_lowercase();
-        let dev_name = if device_name.trim().is_empty() {
-            default_device_name()
-        } else {
-            device_name.trim().to_string()
-        };
+        let dev_name = resolve_device_name(device_name.as_deref());
 
         // Ensure local vault is initialized and matches master_password.
         let (kdf_salt, kdf_params, keys) = if self.storage.is_initialized() {
@@ -188,6 +190,8 @@ impl SyncManager {
             }
         };
 
+        let _ = self.storage.set_relogin_required(false, None);
+        let _ = self.storage.cache_unlocked_master_key();
         let sync_enc_key_b64 = Zeroizing::new(B64.encode(keys.sync_enc_key));
         self.persist_auth_session(&base_url, &email, &dev_name, &auth, Some(&sync_enc_key_b64))?;
         self.set_last_error(None).await;
@@ -203,15 +207,12 @@ impl SyncManager {
         server_url: String,
         email: String,
         master_password: String,
-        device_name: String,
+        device_name: Option<String>,
     ) -> Result<SyncStatus> {
         let base_url = normalize_server_url(&server_url)?;
+        let _ = self.storage.save_server_url(&base_url);
         let email = email.trim().to_lowercase();
-        let dev_name = if device_name.trim().is_empty() {
-            default_device_name()
-        } else {
-            device_name.trim().to_string()
-        };
+        let dev_name = resolve_device_name(device_name.as_deref());
 
         // 1. Fetch server KDF params
         let kdf_url = format!("{base_url}/api/v1/auth/kdf-params");
@@ -273,7 +274,7 @@ impl SyncManager {
             }
         };
 
-        // 4. Initialize or unlock local vault
+        // 4. Initialize or unlock local vault (recovering cleanly if server password was rotated/reset)
         if !self.storage.is_initialized() {
             self.storage.setup_with_server_kdf(
                 auth.kdf_salt.clone(),
@@ -281,9 +282,21 @@ impl SyncManager {
                 keys.clone(),
             )?;
         } else if !self.storage.is_unlocked() {
-            self.storage.unlock_vault(&master_password)?;
+            match self.storage.unlock_vault(&master_password) {
+                Ok(_) => {}
+                Err(PortusError::InvalidMasterPassword) => {
+                    self.storage.reset_vault_and_setup_with_server_kdf(
+                        auth.kdf_salt.clone(),
+                        auth.kdf_params.clone(),
+                        keys.clone(),
+                    )?;
+                }
+                Err(e) => return Err(e),
+            }
         }
 
+        let _ = self.storage.set_relogin_required(false, None);
+        let _ = self.storage.cache_unlocked_master_key();
         let sync_enc_key_b64 = Zeroizing::new(B64.encode(keys.sync_enc_key));
         self.persist_auth_session(&base_url, &email, &dev_name, &auth, Some(&sync_enc_key_b64))?;
         self.set_last_error(None).await;
@@ -307,6 +320,7 @@ impl SyncManager {
             }
             self.storage.clear_sync_credentials()?;
         }
+        let _ = self.storage.set_relogin_required(false, None);
         self.set_last_error(None).await;
         self.status().await
     }
@@ -509,6 +523,36 @@ impl SyncManager {
         .await
     }
 
+    pub async fn delete_device(&self, device_id: &str) -> Result<()> {
+        let creds = self.storage.load_sync_credentials()?;
+        let base_url = creds
+            .server_url
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| PortusError::Sync("Not logged into sync server".into()))?;
+        self.authed_empty(
+            Method::DELETE,
+            &base_url,
+            &format!("/api/v1/devices/{device_id}/permanent"),
+        )
+        .await
+    }
+
+    pub async fn refresh_profile(&self) -> Result<SyncStatus> {
+        if !self.storage.is_unlocked() {
+            return self.status().await;
+        }
+        let creds = self.storage.load_sync_credentials()?;
+        let has_session = creds.server_url.as_deref().is_some_and(|s| !s.is_empty())
+            && creds.access_token.as_deref().is_some_and(|s| !s.is_empty());
+        if !has_session {
+            return self.status().await;
+        }
+        let _ = self
+            .api_request("GET".to_string(), "/api/v1/auth/me".to_string(), None)
+            .await?;
+        self.status().await
+    }
+
     pub async fn api_request(
         &self,
         method: String,
@@ -559,9 +603,34 @@ impl SyncManager {
                 .send()
                 .await
                 .map_err(|e| format_reqwest_error(&context, &url, e))?;
-            if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
-                token = self.refresh_tokens(&base_url).await?;
-                continue;
+            if resp.status() == StatusCode::UNAUTHORIZED {
+                if attempt == 0 {
+                    token = self.refresh_tokens(&base_url).await?;
+                    continue;
+                }
+                return Err(PortusError::SessionRevoked(
+                    "Session expired or device revoked. Please sign in with your email and master password.".into(),
+                ));
+            }
+            if resp.status() == StatusCode::FORBIDDEN && !trimmed_path.starts_with("/api/v1/admin")
+            {
+                let status = resp.status();
+                let final_url = resp.url().to_string();
+                let txt = resp.text().await.unwrap_or_default();
+                let preview = collapse_preview(txt.as_bytes(), 240);
+                if txt.to_ascii_lowercase().contains("account is disabled") {
+                    return Err(PortusError::SessionRevoked(
+                        "Your account has been disabled by an administrator.".to_string(),
+                    ));
+                }
+                let detail = if preview.is_empty() {
+                    "<empty body>".to_string()
+                } else {
+                    preview
+                };
+                return Err(PortusError::Sync(format!(
+                    "{context} failed ({status}) from {final_url}: {detail}"
+                )));
             }
             let val = decode_optional_json_response(resp, &context).await?;
             self.sync_metadata_after_api_request(&http_method, trimmed_path, &val);
@@ -798,6 +867,7 @@ impl SyncManager {
                             let mut rt = manager.runtime.write().await;
                             rt.ws_connected = true;
                         }
+                        let mut session_revoked = false;
                         loop {
                             tokio::select! {
                                 _ = rx.changed() => {
@@ -806,20 +876,84 @@ impl SyncManager {
                                 frame = ws_stream.next() => {
                                     match frame {
                                         Some(Ok(Message::Text(text))) => {
+                                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                                                let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                                                if msg_type == "session_revoked" {
+                                                    let reason = val
+                                                        .get("reason")
+                                                        .and_then(|v| v.as_str())
+                                                        .unwrap_or("This device session was revoked.")
+                                                        .to_string();
+                                                    let human = if reason == "account_revoked" {
+                                                        "Your account was disabled or revoked. Please sign in again.".to_string()
+                                                    } else if reason == "device_revoked" {
+                                                        "This device was revoked. Please sign in with your email and master password.".to_string()
+                                                    } else {
+                                                        format!("Session revoked ({reason}). Please sign in again.")
+                                                    };
+                                                    manager.handle_session_revoked(&app, human).await;
+                                                    session_revoked = true;
+                                                    break;
+                                                }
+                                            }
                                             if let Ok(msg) = serde_json::from_str::<WsSyncAvailableMessage>(&text) {
                                                 if msg.msg_type == "sync_available" && msg.from_device_id != own_device_id {
                                                     let _ = manager.sync_now(app.clone()).await;
                                                 }
                                             }
                                         }
-                                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                                        Some(Ok(Message::Close(Some(cf)))) => {
+                                            if u16::from(cf.code) == 4001 {
+                                                let reason = if cf.reason.is_empty() {
+                                                    "This device was revoked. Please sign in with your email and master password.".to_string()
+                                                } else {
+                                                    format!("Session revoked ({}). Please sign in again.", cf.reason)
+                                                };
+                                                manager.handle_session_revoked(&app, reason).await;
+                                                session_revoked = true;
+                                            }
+                                            break;
+                                        }
+                                        Some(Ok(Message::Close(None))) | Some(Err(_)) | None => break,
                                         _ => {}
                                     }
                                 }
                             }
                         }
-                        let mut rt = manager.runtime.write().await;
-                        rt.ws_connected = false;
+                        {
+                            let mut rt = manager.runtime.write().await;
+                            rt.ws_connected = false;
+                        }
+                        if session_revoked {
+                            break;
+                        }
+                    }
+                    Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+                        {
+                            let mut rt = manager.runtime.write().await;
+                            rt.ws_connected = false;
+                        }
+                        if resp.status() == StatusCode::UNAUTHORIZED {
+                            match manager.refresh_tokens(&base_url).await {
+                                Ok(_) => {
+                                    backoff_secs = 2;
+                                    continue;
+                                }
+                                Err(PortusError::SessionRevoked(reason)) => {
+                                    manager.handle_session_revoked(&app, reason).await;
+                                    break;
+                                }
+                                Err(_) => {}
+                            }
+                        } else if resp.status() == StatusCode::FORBIDDEN {
+                            manager
+                                .handle_session_revoked(
+                                    &app,
+                                    "Your account or device access was revoked. Please sign in again.".to_string(),
+                                )
+                                .await;
+                            break;
+                        }
                     }
                     Err(_) => {
                         let mut rt = manager.runtime.write().await;
@@ -894,13 +1028,29 @@ impl SyncManager {
         Ok(())
     }
 
+    pub async fn handle_session_revoked(&self, app: &AppHandle, reason: String) {
+        self.stop_ws_listener().await;
+        if self.storage.is_unlocked() {
+            let _ = self.storage.clear_sync_credentials();
+        }
+        let _ = self
+            .storage
+            .set_relogin_required(true, Some(reason.clone()));
+        let _ = self.storage.lock_vault();
+        self.set_last_error(Some(reason.clone())).await;
+        let _ = app.emit("auth:revoked", serde_json::json!({ "reason": reason }));
+    }
+
     async fn refresh_tokens(&self, base_url: &str) -> Result<String> {
         let creds = self.storage.load_sync_credentials()?;
         let refresh_token = creds
             .refresh_token
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                PortusError::Sync("Refresh token missing; please sign in again".into())
+                PortusError::SessionRevoked(
+                    "Refresh token missing; please sign in with your email and master password."
+                        .into(),
+                )
             })?;
 
         let url = format!("{base_url}/api/v1/auth/refresh");
@@ -911,6 +1061,22 @@ impl SyncManager {
             .send()
             .await
             .map_err(|e| format_reqwest_error("Session refresh", &url, e))?;
+
+        let status = resp.status();
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            let preview = resp
+                .text()
+                .await
+                .ok()
+                .map(|t| collapse_preview(t.as_bytes(), 200))
+                .unwrap_or_default();
+            let msg = if preview.is_empty() {
+                "This device session was revoked or expired. Please sign in with your email and master password.".to_string()
+            } else {
+                format!("Session revoked or expired ({preview}). Please sign in again.")
+            };
+            return Err(PortusError::SessionRevoked(msg));
+        }
 
         let refreshed: RefreshResponse =
             decode_json_response(resp, "Session expired or device revoked").await?;
@@ -947,9 +1113,33 @@ impl SyncManager {
                 .send()
                 .await
                 .map_err(|e| format_reqwest_error(&context, &url, e))?;
-            if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
-                token = self.refresh_tokens(base_url).await?;
-                continue;
+            if resp.status() == StatusCode::UNAUTHORIZED {
+                if attempt == 0 {
+                    token = self.refresh_tokens(base_url).await?;
+                    continue;
+                }
+                return Err(PortusError::SessionRevoked(
+                    "Session expired or device revoked. Please sign in with your email and master password.".into(),
+                ));
+            }
+            if resp.status() == StatusCode::FORBIDDEN && !path.starts_with("/api/v1/admin") {
+                let status = resp.status();
+                let final_url = resp.url().to_string();
+                let txt = resp.text().await.unwrap_or_default();
+                let preview = collapse_preview(txt.as_bytes(), 240);
+                if txt.to_ascii_lowercase().contains("account is disabled") {
+                    return Err(PortusError::SessionRevoked(
+                        "Your account has been disabled by an administrator.".to_string(),
+                    ));
+                }
+                let detail = if preview.is_empty() {
+                    "<empty body>".to_string()
+                } else {
+                    preview
+                };
+                return Err(PortusError::Sync(format!(
+                    "{context} failed ({status}) from {final_url}: {detail}"
+                )));
             }
             return decode_json_response(resp, &context).await;
         }
@@ -978,14 +1168,27 @@ impl SyncManager {
                 .send()
                 .await
                 .map_err(|e| format_reqwest_error(&context, &url, e))?;
-            if resp.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
-                token = self.refresh_tokens(base_url).await?;
-                continue;
+            if resp.status() == StatusCode::UNAUTHORIZED {
+                if attempt == 0 {
+                    token = self.refresh_tokens(base_url).await?;
+                    continue;
+                }
+                return Err(PortusError::SessionRevoked(
+                    "Session expired or device revoked. Please sign in with your email and master password.".into(),
+                ));
             }
             if !resp.status().is_success() {
                 let status = resp.status();
                 let final_url = resp.url().to_string();
                 let txt = resp.text().await.unwrap_or_default();
+                if status == StatusCode::FORBIDDEN
+                    && !path.starts_with("/api/v1/admin")
+                    && txt.to_ascii_lowercase().contains("account is disabled")
+                {
+                    return Err(PortusError::SessionRevoked(
+                        "Your account has been disabled by an administrator.".to_string(),
+                    ));
+                }
                 let preview = collapse_preview(txt.as_bytes(), 240);
                 return Err(PortusError::Sync(format!(
                     "{context} failed ({status}) from {final_url}: {preview}"
@@ -1197,10 +1400,90 @@ fn to_ws_url(http_url: &str) -> String {
     }
 }
 
+fn resolve_device_name(provided: Option<&str>) -> String {
+    if let Some(trimmed) = provided.map(str::trim).filter(|s| !s.is_empty()) {
+        return trimmed.chars().take(64).collect();
+    }
+    default_device_name()
+}
+
 fn default_device_name() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| format!("Portus-{}", std::env::consts::OS))
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("scutil")
+            .args(["--get", "ComputerName"])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return s.chars().take(64).collect();
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let getprop = |prop: &str| -> String {
+            std::process::Command::new("getprop")
+                .arg(prop)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
+        };
+        let mfg = getprop("ro.product.manufacturer");
+        let model = getprop("ro.product.model");
+        let combined = match (mfg.is_empty(), model.is_empty()) {
+            (false, false)
+                if !model
+                    .to_ascii_lowercase()
+                    .starts_with(&mfg.to_ascii_lowercase()) =>
+            {
+                format!("{mfg} {model}")
+            }
+            (_, false) => model,
+            _ => String::new(),
+        };
+        if !combined.is_empty() {
+            return combined.chars().take(64).collect();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string("/etc/hostname") {
+            let s = raw.trim().to_string();
+            if !s.is_empty() {
+                return s.chars().take(64).collect();
+            }
+        }
+    }
+    let env_or_cmd = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                std::process::Command::new("hostname")
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty())
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                None
+            }
+        });
+    env_or_cmd
+        .unwrap_or_else(|| format!("Portus-{}", std::env::consts::OS))
+        .chars()
+        .take(64)
+        .collect()
 }
 
 fn os_version_string() -> String {
@@ -1594,6 +1877,103 @@ mod tests {
 
         assert!(req_count.load(Ordering::SeqCst) >= 6);
         server_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_revoked_vs_sync_errors_and_device_name_detection() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dev_name = default_device_name();
+        assert!(!dev_name.trim().is_empty());
+        assert_eq!(
+            resolve_device_name(Some("  My Custom Laptop  ")),
+            "My Custom Laptop"
+        );
+        assert_eq!(resolve_device_name(None), dev_name);
+
+        let dir =
+            std::env::temp_dir().join(format!("portus_revoked_test_{}", uuid::Uuid::new_v4()));
+        let storage = Arc::new(VaultStorage::new(dir.clone()).unwrap());
+        storage.setup_vault("test-master-password").unwrap();
+        let manager = SyncManager::new(storage.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req_text = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req_text.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+                    let response = match (method, path) {
+                        ("GET", "/api/v1/devices") => {
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"error\":\"device revoked\"}"
+                        }
+                        ("POST", "/api/v1/auth/refresh") => {
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"error\":\"device revoked\"}"
+                        }
+                        ("GET", "/api/v1/admin/users") => {
+                            "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 37\r\nConnection: close\r\n\r\n{\"error\":\"admin privileges required\"}"
+                        }
+                        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        storage.save_sync_kv("server_url", Some(&base_url)).unwrap();
+        storage
+            .save_sync_kv("access_token", Some("stale-jwt"))
+            .unwrap();
+        storage
+            .save_sync_kv("refresh_token", Some("revoked-rt"))
+            .unwrap();
+
+        // 401 + 401 refresh returns SessionRevoked (not plain Sync).
+        let err = manager.list_devices().await.unwrap_err();
+        assert!(
+            matches!(err, PortusError::SessionRevoked(_)),
+            "expected SessionRevoked, got: {err:?}"
+        );
+
+        // Admin 403 does not trigger SessionRevoked.
+        let admin_err = manager
+            .api_request("GET".into(), "/api/v1/admin/users".into(), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(admin_err, PortusError::Sync(_)),
+            "expected plain Sync error for admin 403, got: {admin_err:?}"
+        );
+
+        server_task.abort();
+
+        // Offline/network refused returns Sync, never SessionRevoked.
+        storage
+            .save_sync_kv("server_url", Some("http://127.0.0.1:9"))
+            .unwrap();
+        let net_err = manager.list_devices().await.unwrap_err();
+        assert!(
+            matches!(net_err, PortusError::Sync(_)),
+            "expected Sync error when offline, got: {net_err:?}"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -2,12 +2,13 @@ import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpCircle,
+  Clock,
   Cloud,
   Eye,
   EyeOff,
-  Fingerprint,
   KeyRound,
   Laptop,
+  Lock,
   LogOut,
   Palette,
   RefreshCw,
@@ -17,13 +18,14 @@ import {
 } from "lucide-react";
 import type { UpdaterController } from "../hooks/useUpdater";
 import {
+  appSaveServerUrl,
   authChangePassword,
   isTauriRuntime,
   syncCheckHealth,
+  syncDeleteDevice,
   syncLogin,
   syncLogout,
   syncRevokeDevice,
-  vaultSetBiometric,
 } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import {
@@ -40,7 +42,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const settings = usePortusStore((s) => s.settings);
   const saveSettings = usePortusStore((s) => s.saveSettings);
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
-  const refreshVaultStatus = usePortusStore((s) => s.refreshVaultStatus);
+  const lockVault = usePortusStore((s) => s.lockVault);
+  const setLockTimeout = usePortusStore((s) => s.setLockTimeout);
   const syncStatus = usePortusStore((s) => s.syncStatus);
   const devices = usePortusStore((s) => s.devices);
   const triggerSyncNow = usePortusStore((s) => s.triggerSyncNow);
@@ -51,13 +54,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const isTauri = isTauriRuntime();
 
   const [serverUrl, setServerUrl] = useState(
-    syncStatus.serverUrl || settings.customServerUrl || ""
+    syncStatus.serverUrl ||
+      vaultStatus.savedServerUrl ||
+      settings.customServerUrl ||
+      ""
   );
   const [email, setEmail] = useState(syncStatus.email || "");
   const [masterPassword, setMasterPassword] = useState("");
-  const [deviceName, setDeviceName] = useState(
-    syncStatus.deviceName || "Portus Workstation"
-  );
   const [syncBusy, setSyncBusy] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [connStatus, setConnStatus] = useState<{
@@ -79,6 +82,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   useEffect(() => {
     void refreshSyncState();
   }, [refreshSyncState]);
+
+  useEffect(() => {
+    const saved =
+      syncStatus.serverUrl ||
+      vaultStatus.savedServerUrl ||
+      settings.customServerUrl ||
+      "";
+    if (saved && !serverUrl) {
+      setServerUrl(saved);
+    }
+  }, [
+    syncStatus.serverUrl,
+    vaultStatus.savedServerUrl,
+    settings.customServerUrl,
+    serverUrl,
+  ]);
 
   const newPwStrength = (() => {
     if (!newPw) return { label: "", pct: 0, color: "bg-slate-700" };
@@ -105,20 +124,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     }
   };
 
-  const handleToggleBiometric = async (enabled: boolean) => {
+  const handleLockTimeoutChange = async (rawValue: string) => {
+    const minutes = rawValue === "never" ? null : Number(rawValue);
     try {
-      await vaultSetBiometric(enabled);
-      await refreshVaultStatus();
+      await setLockTimeout(minutes);
       pushToast({
         kind: "success",
-        title: enabled
-          ? "Biometric unlock enabled"
-          : "Biometric unlock disabled",
+        title: "Auto-lock preference updated",
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Biometric toggle failed",
+        title: "Failed to update auto-lock",
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -137,6 +154,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     try {
       const res = await syncCheckHealth(serverUrl.trim());
       setServerUrl(res.serverUrl);
+      await appSaveServerUrl(res.serverUrl).catch(() => {});
       setConnStatus({
         ok: true,
         text: `Connected to ${res.serverUrl} (status: ${res.status}, db: ${res.db})`,
@@ -158,16 +176,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     }
     setSyncBusy(true);
     try {
+      const trimmedServer = serverUrl.trim();
+      if (isTauri && trimmedServer) {
+        await appSaveServerUrl(trimmedServer).catch(() => {});
+      }
       await syncLogin(
-        isTauri ? serverUrl.trim() : "",
+        isTauri ? trimmedServer : "",
         email.trim(),
-        masterPassword,
-        deviceName.trim() || "Portus Device"
+        masterPassword
       );
       if (isTauri) {
         await saveSettings({
           ...settings,
-          customServerUrl: serverUrl.trim(),
+          customServerUrl: trimmedServer,
         });
       }
       await refreshSyncState();
@@ -225,6 +246,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const handleLogout = async () => {
     await syncLogout();
     await refreshSyncState();
+    await usePortusStore.getState().refreshVaultStatus();
     pushToast({ kind: "info", title: "Disconnected from Sync Server" });
   };
 
@@ -245,6 +267,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     }
   };
 
+  const handleDeleteDevice = async (deviceId: string) => {
+    try {
+      await syncDeleteDevice(deviceId);
+      await refreshSyncState();
+      pushToast({
+        kind: "info",
+        title: "Revoked device deleted",
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: "Delete failed",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
   return (
     <div className="h-full overflow-y-auto p-4 sm:p-6">
       <div className="mx-auto max-w-4xl space-y-6">
@@ -252,8 +291,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
           <h1 className="text-base font-semibold text-slate-100">Settings</h1>
           <p className="mt-0.5 text-xs text-slate-400">
             {isTauri
-              ? "Terminal appearance, E2EE self-hosted sync, device revocation, biometric vault unlock, and self-hosted updater."
-              : "Terminal appearance, E2EE vault account security, and authorized device revocation."}
+              ? "Terminal appearance, session auto-lock, E2EE self-hosted sync, authorized devices, and self-hosted updater."
+              : "Terminal appearance, session lock timeout, E2EE vault security, and authorized device management."}
           </p>
         </div>
 
@@ -425,41 +464,68 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
           </label>
         </section>
 
-        {/* Security / Biometrics (Native Tauri only) */}
-        {isTauri && (
-          <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-start gap-3">
-                <Fingerprint className="mt-0.5 h-5 w-5 text-sky-400" />
-                <div>
-                  <div className="text-sm font-semibold text-slate-100">
-                    Biometric Vault Unlock
-                  </div>
-                  <p className="mt-0.5 text-xs text-slate-400">
-                    {vaultStatus.biometricAvailable
-                      ? "Use Touch ID / Face ID / Biometric prompt to unlock your local vault."
-                      : "Biometric hardware unlock is unavailable in this environment."}
-                  </p>
+        {/* Session & Auto-Lock */}
+        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Clock className="mt-0.5 h-5 w-5 text-sky-400" />
+              <div>
+                <div className="text-sm font-semibold text-slate-100">
+                  Session &amp; Auto-Lock
                 </div>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {isTauri
+                    ? "Control when the local vault locks after inactivity or app exit."
+                    : "Control page-refresh and inactivity lock timeout. Browser cookie login remains valid up to 7 days max before requiring full sign-in."}
+                </p>
+                {!isTauri && vaultStatus.sessionExpiresAt && (
+                  <p className="mt-1 font-mono text-[11px] text-sky-300/90">
+                    Cookie login valid until{" "}
+                    {new Date(vaultStatus.sessionExpiresAt).toLocaleString()} (7-day
+                    max cap)
+                  </p>
+                )}
               </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={
+                  vaultStatus.lockTimeoutMinutes === null ||
+                  vaultStatus.lockTimeoutMinutes === undefined
+                    ? "never"
+                    : String(vaultStatus.lockTimeoutMinutes)
+                }
+                onChange={(e) => void handleLockTimeoutChange(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-sky-500"
+              >
+                <option value="never">
+                  {isTauri
+                    ? "Never lock (stay unlocked across restarts)"
+                    : "Never timeout (up to 7-day cookie max)"}
+                </option>
+                <option value="0">
+                  {isTauri ? "Lock on app exit" : "Lock on page reload"}
+                </option>
+                <option value="5">5 minutes</option>
+                <option value="15">15 minutes</option>
+                <option value="30">30 minutes</option>
+                <option value="60">1 hour</option>
+                <option value="240">4 hours</option>
+                <option value="1440">24 hours</option>
+              </select>
 
               <button
                 type="button"
-                disabled={!vaultStatus.biometricAvailable}
-                onClick={() =>
-                  void handleToggleBiometric(!vaultStatus.biometricEnabled)
-                }
-                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-                  vaultStatus.biometricEnabled
-                    ? "bg-emerald-600/20 text-emerald-300 ring-1 ring-emerald-500/40"
-                    : "border border-slate-700 bg-[#0b0e14] text-slate-300"
-                } disabled:opacity-40`}
+                onClick={() => void lockVault()}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
               >
-                {vaultStatus.biometricEnabled ? "Enabled" : "Disabled"}
+                <Lock className="h-3.5 w-3.5 text-sky-400" />
+                Lock Now
               </button>
             </div>
-          </section>
-        )}
+          </div>
+        </section>
 
         {/* Change Master Password (Sync Account) */}
         {syncStatus.loggedIn && (
@@ -713,6 +779,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                           Revoke
                         </button>
                       )}
+                      {dev.revoked && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteDevice(dev.id)}
+                          className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-200"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -756,7 +832,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 </div>
               )}
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <input
                   type="email"
                   value={email}
@@ -771,21 +847,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                   placeholder="Master password for E2EE derivation"
                   className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                 />
-                <input
-                  type="text"
-                  value={deviceName}
-                  onChange={(e) => setDeviceName(e.target.value)}
-                  placeholder="Device Name"
-                  className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
-                />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-[11px] text-slate-500">
                   <ShieldAlert className="h-3.5 w-3.5 text-emerald-400" />
                   {isTauri
-                    ? "Enter base server URL (do not append /health or /api/v1). Accounts are created by your administrator."
-                    : "Accounts are created by your administrator."}
+                    ? "Enter base server URL (saved permanently). Accounts are created by your administrator."
+                    : "Accounts are created by your administrator. Device name is detected automatically."}
                 </span>
                 <button
                   type="submit"
@@ -808,7 +877,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 Updates &amp; About Portus
               </div>
               <div className="rounded-md border border-slate-800 bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-slate-300">
-                v{platform?.appVersion ?? "0.2.0"} • {platform?.os ?? "desktop"}{" "}
+                v{platform?.appVersion ?? "0.2.1"} • {platform?.os ?? "desktop"}{" "}
                 ({platform?.arch ?? "x86_64"})
               </div>
             </div>

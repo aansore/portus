@@ -339,6 +339,28 @@ func (s *Service) AdminRevokeUserDevice(c *fiber.Ctx) error {
 	return c.SendStatus(fiber.StatusNoContent)
 }
 
+// AdminDeleteUserDevice handles DELETE /api/v1/admin/users/:id/devices/:deviceId/permanent.
+func (s *Service) AdminDeleteUserDevice(c *fiber.Ctx) error {
+	targetID := extractUserIDParam(c)
+	deviceID := extractDeviceIDParam(c)
+	if targetID == "" || deviceID == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "user id and device id are required"})
+	}
+
+	if err := s.store.DeleteDevice(c.UserContext(), targetID, deviceID); err != nil {
+		switch {
+		case errors.Is(err, storage.ErrNotFound):
+			return c.Status(fiber.StatusNotFound).JSON(models.ErrorResponse{Error: "device not found"})
+		case errors.Is(err, storage.ErrDeviceNotRevoked):
+			return c.Status(fiber.StatusBadRequest).JSON(models.ErrorResponse{Error: "device must be revoked before deleting"})
+		default:
+			return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to delete device"})
+		}
+	}
+
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
 func (s *Service) resolveCredentials(password, authVerifier, kdfSalt string, kdfParams *models.KdfParams) (verifierHash string, outSalt string, outParams models.KdfParams, errMsg string, statusCode int) {
 	if strings.TrimSpace(authVerifier) != "" {
 		if strings.TrimSpace(kdfSalt) == "" {

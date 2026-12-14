@@ -716,3 +716,179 @@ func TestAdminHandlersCRUDAndProtections(t *testing.T) {
 		t.Fatalf("expected 2 users remaining, got %d", len(listResp.Users))
 	}
 }
+
+func TestWebCookieSessionAndPermanentDeviceDeletion(t *testing.T) {
+	store, err := storage.NewSQLiteStore(t.Context(), ":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	defer store.Close()
+	svc := auth.NewService(
+		store,
+		"test-secret-0123456789abcdef",
+		15*time.Minute,
+		30*24*time.Hour,
+		nil,
+		auth.WithAllowPublicRegistration(false),
+	)
+
+	app := fiber.New()
+	app.Post("/api/v1/auth/kdf-params", svc.GetKdfParams)
+	app.Post("/api/v1/auth/login", svc.Login)
+	app.Post("/api/v1/auth/refresh", svc.Refresh)
+	app.Post("/api/v1/auth/logout", svc.RequireAuth(false), svc.Logout)
+	app.Get("/api/v1/devices", svc.RequireAuth(false), svc.ListDevices)
+	app.Delete("/api/v1/devices/:id", svc.RequireAuth(false), svc.RevokeDevice)
+	app.Delete("/api/v1/devices/:id/permanent", svc.RequireAuth(false), svc.DeleteDevice)
+	app.Get("/api/v1/admin/users/:id/devices", svc.RequireAuth(false), svc.RequireAdmin(), svc.AdminListUserDevices)
+	app.Delete("/api/v1/admin/users/:id/devices/:deviceId", svc.RequireAuth(false), svc.RequireAdmin(), svc.AdminRevokeUserDevice)
+	app.Delete("/api/v1/admin/users/:id/devices/:deviceId/permanent", svc.RequireAuth(false), svc.RequireAdmin(), svc.AdminDeleteUserDevice)
+
+	if _, _, err := auth.EnsureAdminUser(t.Context(), store, "admin@portus.local", "AdminSecret123!"); err != nil {
+		t.Fatalf("EnsureAdminUser: %v", err)
+	}
+	kdfResp, kdfRaw := doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/kdf-params", models.KdfParamsRequest{Email: "admin@portus.local"}, "")
+	if kdfResp.StatusCode != http.StatusOK {
+		t.Fatalf("kdf-params failed: %s", string(kdfRaw))
+	}
+	var kdf models.KdfParamsResponse
+	_ = json.Unmarshal(kdfRaw, &kdf)
+	saltBytes, _ := base64.StdEncoding.DecodeString(kdf.KdfSalt)
+	verifier, _ := auth.DeriveAuthVerifier("AdminSecret123!", saltBytes, kdf.KdfParams)
+
+	// 1. Web login sets HttpOnly 7-day cookie.
+	loginResp, loginRaw := doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/login", models.LoginRequest{
+		Email:        "admin@portus.local",
+		AuthVerifier: verifier,
+		DeviceName:   "Chrome on Linux",
+		Platform:     "web",
+	}, "")
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("web login failed: %s", string(loginRaw))
+	}
+	var webAuth1 models.AuthResponse
+	_ = json.Unmarshal(loginRaw, &webAuth1)
+	if webAuth1.SessionExpiresAt == nil {
+		t.Fatalf("expected session_expires_at in web login response")
+	}
+	if time.Until(*webAuth1.SessionExpiresAt) > auth.WebSessionMaxTTL+time.Minute {
+		t.Fatalf("expected web session expiry <= 7d, got %v", webAuth1.SessionExpiresAt)
+	}
+
+	var sessionCookie *http.Cookie
+	for _, ck := range loginResp.Cookies() {
+		if ck.Name == auth.WebSessionCookieName {
+			sessionCookie = ck
+		}
+	}
+	if sessionCookie == nil || !sessionCookie.HttpOnly || sessionCookie.Value == "" || sessionCookie.MaxAge > 7*86400 {
+		t.Fatalf("unexpected web session cookie: %+v", sessionCookie)
+	}
+
+	// 2. Cookie-only refresh (empty JSON body) rotates cookie & access token.
+	refReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	refReq.AddCookie(sessionCookie)
+	refResp, err := app.Test(refReq, -1)
+	if err != nil {
+		t.Fatalf("cookie refresh App.Test: %v", err)
+	}
+	refRaw, _ := io.ReadAll(refResp.Body)
+	refResp.Body.Close()
+	if refResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 cookie-only refresh, got %d: %s", refResp.StatusCode, string(refRaw))
+	}
+	var refBody models.RefreshResponse
+	_ = json.Unmarshal(refRaw, &refBody)
+	if refBody.AccessToken == "" || refBody.SessionExpiresAt == nil {
+		t.Fatalf("unexpected cookie refresh body: %+v", refBody)
+	}
+	var rotatedCookie *http.Cookie
+	for _, ck := range refResp.Cookies() {
+		if ck.Name == auth.WebSessionCookieName {
+			rotatedCookie = ck
+		}
+	}
+	if rotatedCookie == nil || rotatedCookie.Value == "" || rotatedCookie.Value == sessionCookie.Value {
+		t.Fatalf("expected rotated web session cookie, got %+v", rotatedCookie)
+	}
+
+	// 3. Login second session, revoke first, reject permanent delete on active, allow delete after revoke.
+	login2Resp, login2Raw := doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/login", models.LoginRequest{
+		Email:        "admin@portus.local",
+		AuthVerifier: verifier,
+		DeviceName:   "Portus-linux",
+		Platform:     "linux",
+	}, "")
+	if login2Resp.StatusCode != http.StatusOK {
+		t.Fatalf("login2 failed: %s", string(login2Raw))
+	}
+	var nativeAuth2 models.AuthResponse
+	_ = json.Unmarshal(login2Raw, &nativeAuth2)
+
+	// Cannot delete active device.
+	delActiveResp, _ := doAuthJSON(t, app, http.MethodDelete, "/api/v1/devices/"+webAuth1.DeviceID+"/permanent", nil, nativeAuth2.AccessToken)
+	if delActiveResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 deleting active device, got %d", delActiveResp.StatusCode)
+	}
+
+	// Revoke first device -> its cookie refresh returns 401 and clears cookie.
+	revResp, _ := doAuthJSON(t, app, http.MethodDelete, "/api/v1/devices/"+webAuth1.DeviceID, nil, nativeAuth2.AccessToken)
+	if revResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 revoking device1, got %d", revResp.StatusCode)
+	}
+
+	badRefReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	badRefReq.AddCookie(rotatedCookie)
+	badRefResp, err := app.Test(badRefReq, -1)
+	if err != nil {
+		t.Fatalf("revoked cookie refresh App.Test: %v", err)
+	}
+	badRefResp.Body.Close()
+	if badRefResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 refreshing revoked cookie, got %d", badRefResp.StatusCode)
+	}
+	var clearedCookie *http.Cookie
+	for _, ck := range badRefResp.Cookies() {
+		if ck.Name == auth.WebSessionCookieName {
+			clearedCookie = ck
+		}
+	}
+	if clearedCookie == nil || clearedCookie.Value != "" || (!clearedCookie.Expires.IsZero() && clearedCookie.Expires.After(time.Now())) || clearedCookie.MaxAge > 0 {
+		t.Fatalf("expected cleared cookie on 401 refresh, got %+v", clearedCookie)
+	}
+
+	// Delete revoked device -> 204 and removed from devices list.
+	delRevResp, _ := doAuthJSON(t, app, http.MethodDelete, "/api/v1/devices/"+webAuth1.DeviceID+"/permanent", nil, nativeAuth2.AccessToken)
+	if delRevResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 deleting revoked device, got %d", delRevResp.StatusCode)
+	}
+	listResp, listRaw := doAuthJSON(t, app, http.MethodGet, "/api/v1/devices", nil, nativeAuth2.AccessToken)
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("list devices failed: %s", string(listRaw))
+	}
+	var devList models.DevicesResponse
+	_ = json.Unmarshal(listRaw, &devList)
+	if len(devList.Devices) != 1 || devList.Devices[0].ID != nativeAuth2.DeviceID {
+		t.Fatalf("expected only nativeAuth2 remaining after permanent delete, got %+v", devList.Devices)
+	}
+
+	// Admin revoke & permanent delete on a 3rd device.
+	_, login3Raw := doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/login", models.LoginRequest{
+		Email:        "admin@portus.local",
+		AuthVerifier: verifier,
+		DeviceName:   "Device 3",
+		Platform:     "windows",
+	}, "")
+	var dev3 models.AuthResponse
+	_ = json.Unmarshal(login3Raw, &dev3)
+
+	admDelActive, _ := doAuthJSON(t, app, http.MethodDelete, "/api/v1/admin/users/"+nativeAuth2.UserID+"/devices/"+dev3.DeviceID+"/permanent", nil, nativeAuth2.AccessToken)
+	if admDelActive.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 admin deleting active device, got %d", admDelActive.StatusCode)
+	}
+	_, _ = doAuthJSON(t, app, http.MethodDelete, "/api/v1/admin/users/"+nativeAuth2.UserID+"/devices/"+dev3.DeviceID, nil, nativeAuth2.AccessToken)
+	admDelRev, _ := doAuthJSON(t, app, http.MethodDelete, "/api/v1/admin/users/"+nativeAuth2.UserID+"/devices/"+dev3.DeviceID+"/permanent", nil, nativeAuth2.AccessToken)
+	if admDelRev.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 admin deleting revoked device, got %d", admDelRev.StatusCode)
+	}
+}

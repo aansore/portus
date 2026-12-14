@@ -213,8 +213,8 @@ export const CommandPalette: React.FC = () => {
         id: "act-settings",
         category: "Action",
         title: "Open Settings",
-        subtitle: "Theme, font, sync, biometrics & updates",
-        keywords: "settings preferences theme font update",
+        subtitle: "Theme, font, session lock, sync & updates",
+        keywords: "settings preferences theme font lock sync update",
         icon: Settings,
         onSelect: () => {
           setOpen(false);

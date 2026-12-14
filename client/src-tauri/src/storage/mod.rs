@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    biometry::{self, BiometricWrappedKey},
     crypto::{
         decrypt_b64, derive_subkeys, derive_vault_keys, encrypt_b64, generate_random_bytes,
         inspect_private_key, DerivedVaultKeys,
@@ -27,8 +26,11 @@ use crate::{
 
 const VAULT_META_FILE: &str = "vault_meta.json";
 const VAULT_DB_FILE: &str = "vault.db";
+const CLIENT_PREFS_FILE: &str = "client_prefs.json";
+const SESSION_WRAP_KEY_FILE: &str = ".session_wrap_key";
 const CANARY_PLAINTEXT: &[u8] = b"portus-vault-canary-v1";
 const CANARY_AAD: &[u8] = b"vault-canary";
+const SESSION_WRAP_AAD: &[u8] = b"portus-session-wrap-v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,10 +39,31 @@ struct VaultMeta {
     kdf_params: KdfParams,
     canary_nonce_b64: String,
     canary_ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WrappedSessionKey {
+    nonce_b64: String,
+    ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ClientPrefs {
     #[serde(default)]
-    biometric_enabled: bool,
+    saved_server_url: Option<String>,
+    /// None = Never lock (stay unlocked across restarts); Some(0) = Lock on exit; Some(n) = idle timeout in minutes.
     #[serde(default)]
-    biometric_wrapped_key: Option<BiometricWrappedKey>,
+    lock_timeout_minutes: Option<i64>,
+    #[serde(default)]
+    last_activity_at: Option<String>,
+    #[serde(default)]
+    relogin_required: bool,
+    #[serde(default)]
+    relogin_reason: Option<String>,
+    #[serde(default)]
+    wrapped_master_key: Option<WrappedSessionKey>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +101,7 @@ struct VaultInner {
 pub struct VaultStorage {
     data_dir: PathBuf,
     inner: Mutex<VaultInner>,
+    prefs_lock: Mutex<()>,
 }
 
 impl VaultStorage {
@@ -89,6 +113,7 @@ impl VaultStorage {
                 keys: None,
                 conn: None,
             }),
+            prefs_lock: Mutex::new(()),
         })
     }
 
@@ -98,6 +123,14 @@ impl VaultStorage {
 
     fn db_path(&self) -> PathBuf {
         self.data_dir.join(VAULT_DB_FILE)
+    }
+
+    fn prefs_path(&self) -> PathBuf {
+        self.data_dir.join(CLIENT_PREFS_FILE)
+    }
+
+    fn session_wrap_key_path(&self) -> PathBuf {
+        self.data_dir.join(SESSION_WRAP_KEY_FILE)
     }
 
     fn read_meta(&self) -> Result<Option<VaultMeta>> {
@@ -116,6 +149,59 @@ impl VaultStorage {
         Ok(())
     }
 
+    fn read_prefs_unlocked(&self) -> ClientPrefs {
+        let p = self.prefs_path();
+        if !p.exists() {
+            return ClientPrefs::default();
+        }
+        match fs::read_to_string(&p) {
+            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            Err(_) => ClientPrefs::default(),
+        }
+    }
+
+    fn write_prefs_unlocked(&self, prefs: &ClientPrefs) -> Result<()> {
+        let raw = serde_json::to_string_pretty(prefs)?;
+        let target = self.prefs_path();
+        let tmp = self.data_dir.join(format!("{CLIENT_PREFS_FILE}.tmp"));
+        fs::write(&tmp, raw)?;
+        set_restrictive_permissions(&tmp);
+        fs::rename(&tmp, &target)?;
+        set_restrictive_permissions(&target);
+        Ok(())
+    }
+
+    fn get_or_create_session_wrap_key_unlocked(&self) -> Result<[u8; 32]> {
+        if let Some(existing) = self.read_session_wrap_key_unlocked() {
+            return Ok(existing);
+        }
+        let key = generate_random_bytes::<32>();
+        let path = self.session_wrap_key_path();
+        let tmp = self.data_dir.join(format!("{SESSION_WRAP_KEY_FILE}.tmp"));
+        fs::write(&tmp, key)?;
+        set_restrictive_permissions(&tmp);
+        fs::rename(&tmp, &path)?;
+        set_restrictive_permissions(&path);
+        Ok(key)
+    }
+
+    fn read_session_wrap_key_unlocked(&self) -> Option<[u8; 32]> {
+        let bytes = fs::read(self.session_wrap_key_path()).ok()?;
+        if bytes.len() != 32 {
+            return None;
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&bytes);
+        Some(key)
+    }
+
+    fn delete_session_wrap_key_unlocked(&self) {
+        let p = self.session_wrap_key_path();
+        if p.exists() {
+            let _ = fs::remove_file(p);
+        }
+    }
+
     pub fn is_initialized(&self) -> bool {
         self.meta_path().exists()
     }
@@ -128,12 +214,193 @@ impl VaultStorage {
     pub fn vault_status(&self) -> Result<VaultStatus> {
         let meta = self.read_meta()?;
         let unlocked = self.is_unlocked();
+        let prefs = {
+            let _guard = self.prefs_lock.lock().expect("prefs mutex poisoned");
+            self.read_prefs_unlocked()
+        };
         Ok(VaultStatus {
             initialized: meta.is_some(),
             unlocked,
-            biometric_enabled: meta.as_ref().map(|m| m.biometric_enabled).unwrap_or(false),
-            biometric_available: biometry::is_biometric_available(),
+            saved_server_url: prefs.saved_server_url,
+            lock_timeout_minutes: prefs.lock_timeout_minutes,
+            relogin_required: prefs.relogin_required,
+            relogin_reason: prefs.relogin_reason,
+            session_expires_at: None,
         })
+    }
+
+    pub fn saved_server_url(&self) -> Option<String> {
+        let _guard = self.prefs_lock.lock().expect("prefs mutex poisoned");
+        self.read_prefs_unlocked()
+            .saved_server_url
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn save_server_url(&self, url: &str) -> Result<()> {
+        let trimmed = url.trim().trim_end_matches('/').to_string();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.prefs_lock.lock().expect("prefs mutex poisoned");
+        let mut prefs = self.read_prefs_unlocked();
+        prefs.saved_server_url = Some(trimmed);
+        self.write_prefs_unlocked(&prefs)
+    }
+
+    pub fn set_lock_timeout_minutes(&self, minutes: Option<i64>) -> Result<VaultStatus> {
+        let normalized = minutes.map(|m| if m <= 0 { 0 } else { m });
+        {
+            let _guard = self.prefs_lock.lock().expect("prefs mutex poisoned");
+            let mut prefs = self.read_prefs_unlocked();
+            prefs.lock_timeout_minutes = normalized;
+            if normalized == Some(0) {
+                prefs.wrapped_master_key = None;
+                self.delete_session_wrap_key_unlocked();
+            } else {
+                prefs.last_activity_at = Some(Utc::now().to_rfc3339());
+            }
+            self.write_prefs_unlocked(&prefs)?;
+        }
+        if normalized != Some(0) && self.is_unlocked() {
+            self.cache_unlocked_master_key()?;
+        }
+        self.vault_status()
+    }
+
+    pub fn touch_activity(&self) -> Result<()> {
+        let _guard = self.prefs_lock.lock().expect("prefs mutex poisoned");
+        let mut prefs = self.read_prefs_unlocked();
+        prefs.last_activity_at = Some(Utc::now().to_rfc3339());
+        self.write_prefs_unlocked(&prefs)
+    }
+
+    pub fn set_relogin_required(&self, required: bool, reason: Option<String>) -> Result<()> {
+        let _guard = self.prefs_lock.lock().expect("prefs mutex poisoned");
+        let mut prefs = self.read_prefs_unlocked();
+        prefs.relogin_required = required;
+        prefs.relogin_reason = if required { reason } else { None };
+        if required {
+            prefs.wrapped_master_key = None;
+            self.delete_session_wrap_key_unlocked();
+        }
+        self.write_prefs_unlocked(&prefs)
+    }
+
+    pub fn cache_unlocked_master_key(&self) -> Result<()> {
+        let master_key = {
+            let guard = self.inner.lock().expect("vault mutex poisoned");
+            match guard.keys.as_ref() {
+                Some(k) if guard.conn.is_some() => Some(k.master_key),
+                _ => None,
+            }
+        };
+        let Some(master_key) = master_key else {
+            return Ok(());
+        };
+
+        let _guard = self.prefs_lock.lock().expect("prefs mutex poisoned");
+        let mut prefs = self.read_prefs_unlocked();
+        if prefs.relogin_required || prefs.lock_timeout_minutes == Some(0) {
+            return Ok(());
+        }
+        let wrap_key = self.get_or_create_session_wrap_key_unlocked()?;
+        let (ciphertext_b64, nonce_b64) = encrypt_b64(&wrap_key, &master_key, SESSION_WRAP_AAD)?;
+        prefs.wrapped_master_key = Some(WrappedSessionKey {
+            nonce_b64,
+            ciphertext_b64,
+        });
+        prefs.last_activity_at = Some(Utc::now().to_rfc3339());
+        self.write_prefs_unlocked(&prefs)
+    }
+
+    pub fn clear_cached_session_key(&self) -> Result<()> {
+        let _guard = self.prefs_lock.lock().expect("prefs mutex poisoned");
+        let mut prefs = self.read_prefs_unlocked();
+        prefs.wrapped_master_key = None;
+        self.delete_session_wrap_key_unlocked();
+        self.write_prefs_unlocked(&prefs)
+    }
+
+    pub fn try_auto_unlock(&self) -> Result<VaultStatus> {
+        if self.is_unlocked() {
+            let _ = self.touch_activity();
+            return self.vault_status();
+        }
+        let Some(meta) = self.read_meta()? else {
+            return self.vault_status();
+        };
+
+        let master_key_opt: Option<[u8; 32]> = {
+            let _guard = self.prefs_lock.lock().expect("prefs mutex poisoned");
+            let mut prefs = self.read_prefs_unlocked();
+            if prefs.relogin_required || prefs.lock_timeout_minutes == Some(0) {
+                if prefs.wrapped_master_key.is_some() {
+                    prefs.wrapped_master_key = None;
+                    self.delete_session_wrap_key_unlocked();
+                    let _ = self.write_prefs_unlocked(&prefs);
+                }
+                None
+            } else {
+                let expired = match prefs.lock_timeout_minutes {
+                    None => false,
+                    Some(mins) if mins <= 0 => true,
+                    Some(mins) => match prefs.last_activity_at.as_deref() {
+                        None => true,
+                        Some(ts) => match DateTime::parse_from_rfc3339(ts) {
+                            Ok(dt) => {
+                                Utc::now().signed_duration_since(dt.with_timezone(&Utc))
+                                    >= chrono::Duration::minutes(mins)
+                            }
+                            Err(_) => true,
+                        },
+                    },
+                };
+
+                if expired {
+                    prefs.wrapped_master_key = None;
+                    self.delete_session_wrap_key_unlocked();
+                    let _ = self.write_prefs_unlocked(&prefs);
+                    None
+                } else if let (Some(wrapped), Some(wrap_key)) = (
+                    prefs.wrapped_master_key.clone(),
+                    self.read_session_wrap_key_unlocked(),
+                ) {
+                    match decrypt_b64(
+                        &wrap_key,
+                        &wrapped.nonce_b64,
+                        &wrapped.ciphertext_b64,
+                        SESSION_WRAP_AAD,
+                    ) {
+                        Ok(pt) if pt.len() == 32 => {
+                            let mut arr = [0u8; 32];
+                            arr.copy_from_slice(&pt);
+                            Some(arr)
+                        }
+                        _ => {
+                            prefs.wrapped_master_key = None;
+                            self.delete_session_wrap_key_unlocked();
+                            let _ = self.write_prefs_unlocked(&prefs);
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
+        };
+
+        let Some(master_key) = master_key_opt else {
+            return self.vault_status();
+        };
+
+        let keys = derive_subkeys(&master_key)?;
+        if self.verify_and_open(meta, keys).is_err() {
+            let _ = self.clear_cached_session_key();
+            return self.vault_status();
+        }
+        let _ = self.touch_activity();
+        self.vault_status()
     }
 
     pub fn setup_vault(&self, master_password: &str) -> Result<VaultStatus> {
@@ -164,6 +431,31 @@ impl VaultStorage {
         self.initialize_with_keys(kdf_salt_b64, kdf_params, keys)
     }
 
+    pub fn reset_vault_and_setup_with_server_kdf(
+        &self,
+        kdf_salt_b64: String,
+        kdf_params: KdfParams,
+        keys: DerivedVaultKeys,
+    ) -> Result<VaultStatus> {
+        {
+            let mut guard = self.inner.lock().expect("vault mutex poisoned");
+            guard.keys = None;
+            guard.conn = None;
+        }
+        for p in [
+            self.db_path(),
+            self.data_dir.join(format!("{VAULT_DB_FILE}-wal")),
+            self.data_dir.join(format!("{VAULT_DB_FILE}-shm")),
+            self.meta_path(),
+        ] {
+            if p.exists() {
+                let _ = fs::remove_file(p);
+            }
+        }
+        let _ = self.clear_cached_session_key();
+        self.initialize_with_keys(kdf_salt_b64, kdf_params, keys)
+    }
+
     fn initialize_with_keys(
         &self,
         kdf_salt_b64: String,
@@ -177,8 +469,6 @@ impl VaultStorage {
             kdf_params,
             canary_nonce_b64,
             canary_ciphertext_b64,
-            biometric_enabled: false,
-            biometric_wrapped_key: None,
         };
 
         let conn = open_sqlcipher_db(&self.db_path(), &keys)?;
@@ -190,6 +480,7 @@ impl VaultStorage {
             guard.conn = Some(conn);
         }
 
+        let _ = self.cache_unlocked_master_key();
         self.vault_status()
     }
 
@@ -201,6 +492,7 @@ impl VaultStorage {
 
         let keys = derive_vault_keys(master_password, &salt, &meta.kdf_params)?;
         self.verify_and_open(meta, keys)?;
+        let _ = self.cache_unlocked_master_key();
         self.vault_status()
     }
 
@@ -245,59 +537,13 @@ impl VaultStorage {
         Ok(())
     }
 
-    pub fn set_biometric(&self, enabled: bool) -> Result<VaultStatus> {
-        let mut meta = self.read_meta()?.ok_or(PortusError::VaultNotInitialized)?;
-        if enabled {
-            if !biometry::is_biometric_available() {
-                return Err(PortusError::BiometryUnavailable(
-                    "Biometric hardware or OS keystore is unavailable on this device.".to_string(),
-                ));
-            }
-            let master_key = {
-                let guard = self.inner.lock().expect("vault mutex poisoned");
-                guard
-                    .keys
-                    .as_ref()
-                    .ok_or(PortusError::VaultLocked)?
-                    .master_key
-            };
-            let wrap_secret = biometry::generate_wrapping_secret();
-            let wrapped = biometry::wrap_master_key_for_biometry(&master_key, &wrap_secret)?;
-            biometry::store_wrapping_secret(&wrap_secret)?;
-            meta.biometric_enabled = true;
-            meta.biometric_wrapped_key = Some(wrapped);
-        } else {
-            biometry::clear_wrapping_secret();
-            meta.biometric_enabled = false;
-            meta.biometric_wrapped_key = None;
-        }
-        self.write_meta(&meta)?;
-        self.vault_status()
-    }
-
-    pub fn unlock_biometric(&self) -> Result<VaultStatus> {
-        let meta = self.read_meta()?.ok_or(PortusError::VaultNotInitialized)?;
-        if !meta.biometric_enabled {
-            return Err(PortusError::BiometryUnavailable(
-                "Biometric unlock is not enabled for this vault.".to_string(),
-            ));
-        }
-        let wrapped = meta.biometric_wrapped_key.clone().ok_or_else(|| {
-            PortusError::BiometryUnavailable("No wrapped biometric key stored.".to_string())
-        })?;
-        let wrap_secret = biometry::load_wrapping_secret_with_prompt()?;
-        let master_key = biometry::unwrap_master_key_for_biometry(&wrapped, &wrap_secret)?;
-        let keys = derive_subkeys(&master_key)?;
-        self.verify_and_open(meta, keys)?;
-        self.vault_status()
-    }
-
     pub fn lock_vault(&self) -> Result<VaultStatus> {
         {
             let mut guard = self.inner.lock().expect("vault mutex poisoned");
             guard.keys = None;
             guard.conn = None;
         }
+        let _ = self.clear_cached_session_key();
         self.vault_status()
     }
 
@@ -322,25 +568,11 @@ impl VaultStorage {
             meta.canary_nonce_b64 = canary_nonce_b64;
             meta.canary_ciphertext_b64 = canary_ciphertext_b64;
 
-            if meta.biometric_enabled {
-                let wrap_secret = biometry::generate_wrapping_secret();
-                if let Ok(wrapped) =
-                    biometry::wrap_master_key_for_biometry(&keys.master_key, &wrap_secret)
-                {
-                    if biometry::store_wrapping_secret(&wrap_secret).is_ok() {
-                        meta.biometric_wrapped_key = Some(wrapped);
-                    } else {
-                        biometry::clear_wrapping_secret();
-                        meta.biometric_enabled = false;
-                        meta.biometric_wrapped_key = None;
-                    }
-                }
-            }
-
             self.write_meta(&meta)?;
             guard.keys = Some(keys);
         }
 
+        let _ = self.cache_unlocked_master_key();
         Ok(())
     }
 
@@ -1808,6 +2040,16 @@ fn upsert_settings_row(
     Ok(())
 }
 
+fn set_restrictive_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2023,6 +2265,100 @@ mod tests {
         assert!(storage.unlock_vault("initial-password").is_err());
         storage.unlock_vault("rotated-password").unwrap();
         assert_eq!(storage.host_get(&host.id).unwrap().hostname, "10.1.2.3");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn client_prefs_auto_unlock_server_url_and_reset_recovery() {
+        let dir = temp_vault_dir("prefs");
+        let storage = VaultStorage::new(dir.clone()).unwrap();
+        storage.setup_vault("alpha-password").unwrap();
+        storage
+            .save_server_url("https://portus.example.com/")
+            .unwrap();
+
+        let status = storage.vault_status().unwrap();
+        assert_eq!(
+            status.saved_server_url.as_deref(),
+            Some("https://portus.example.com")
+        );
+        assert_eq!(status.lock_timeout_minutes, None);
+
+        // Simulated restart with Never lock (default None) auto-unlocks.
+        let restarted = VaultStorage::new(dir.clone()).unwrap();
+        let auto_status = restarted.try_auto_unlock().unwrap();
+        assert!(auto_status.unlocked);
+        assert_eq!(
+            auto_status.saved_server_url.as_deref(),
+            Some("https://portus.example.com")
+        );
+
+        // Explicit lock clears cached session key so restart remains locked until password entry.
+        restarted.lock_vault().unwrap();
+        let after_explicit_lock = VaultStorage::new(dir.clone()).unwrap();
+        assert!(!after_explicit_lock.try_auto_unlock().unwrap().unlocked);
+
+        // Lock on exit (Some(0)) does not auto-unlock after restart.
+        after_explicit_lock.unlock_vault("alpha-password").unwrap();
+        after_explicit_lock
+            .set_lock_timeout_minutes(Some(0))
+            .unwrap();
+        let restarted_on_exit = VaultStorage::new(dir.clone()).unwrap();
+        assert!(!restarted_on_exit.try_auto_unlock().unwrap().unlocked);
+
+        // Timed timeout (Some(5)) auto-unlocks while fresh, then locks once stale.
+        restarted_on_exit.unlock_vault("alpha-password").unwrap();
+        restarted_on_exit.set_lock_timeout_minutes(Some(5)).unwrap();
+        let restarted_fresh = VaultStorage::new(dir.clone()).unwrap();
+        assert!(restarted_fresh.try_auto_unlock().unwrap().unlocked);
+
+        // Simulate 10 minutes of inactivity.
+        {
+            let _guard = restarted_fresh.prefs_lock.lock().unwrap();
+            let mut prefs = restarted_fresh.read_prefs_unlocked();
+            prefs.last_activity_at =
+                Some((Utc::now() - chrono::Duration::minutes(10)).to_rfc3339());
+            restarted_fresh.write_prefs_unlocked(&prefs).unwrap();
+        }
+        let restarted_stale = VaultStorage::new(dir.clone()).unwrap();
+        assert!(!restarted_stale.try_auto_unlock().unwrap().unlocked);
+
+        // Relogin required clears cached session key while preserving saved_server_url.
+        restarted_stale.unlock_vault("alpha-password").unwrap();
+        restarted_stale.set_lock_timeout_minutes(None).unwrap();
+        restarted_stale
+            .set_relogin_required(true, Some("Device was revoked".to_string()))
+            .unwrap();
+        let after_revoke = VaultStorage::new(dir.clone()).unwrap();
+        let revoke_status = after_revoke.try_auto_unlock().unwrap();
+        assert!(!revoke_status.unlocked);
+        assert!(revoke_status.relogin_required);
+        assert_eq!(
+            revoke_status.relogin_reason.as_deref(),
+            Some("Device was revoked")
+        );
+        assert_eq!(
+            revoke_status.saved_server_url.as_deref(),
+            Some("https://portus.example.com")
+        );
+
+        // Resetting vault with new server KDF recovers cleanly and keeps saved_server_url.
+        let new_salt = generate_random_bytes::<16>();
+        let new_params = KdfParams {
+            memory_kib: 8192,
+            iterations: 1,
+            parallelism: 1,
+        };
+        let new_keys = derive_vault_keys("server-reset-password", &new_salt, &new_params).unwrap();
+        let recovered = after_revoke
+            .reset_vault_and_setup_with_server_kdf(B64.encode(new_salt), new_params, new_keys)
+            .unwrap();
+        assert!(recovered.unlocked);
+        assert_eq!(
+            recovered.saved_server_url.as_deref(),
+            Some("https://portus.example.com")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

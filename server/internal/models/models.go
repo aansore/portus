@@ -39,17 +39,18 @@ const (
 
 // AuthResponse represents register (201) and login (200) responses.
 type AuthResponse struct {
-	UserID             string    `json:"user_id"`
-	DeviceID           string    `json:"device_id"`
-	Email              string    `json:"email"`
-	DisplayName        string    `json:"display_name"`
-	Role               string    `json:"role"`
-	MustChangePassword bool      `json:"must_change_password"`
-	KdfSalt            string    `json:"kdf_salt"`
-	KdfParams          KdfParams `json:"kdf_params"`
-	AccessToken        string    `json:"access_token"`
-	RefreshToken       string    `json:"refresh_token"`
-	ExpiresIn          int64     `json:"expires_in"`
+	UserID             string     `json:"user_id"`
+	DeviceID           string     `json:"device_id"`
+	Email              string     `json:"email"`
+	DisplayName        string     `json:"display_name"`
+	Role               string     `json:"role"`
+	MustChangePassword bool       `json:"must_change_password"`
+	KdfSalt            string     `json:"kdf_salt"`
+	KdfParams          KdfParams  `json:"kdf_params"`
+	AccessToken        string     `json:"access_token"`
+	RefreshToken       string     `json:"refresh_token"`
+	ExpiresIn          int64      `json:"expires_in"`
+	SessionExpiresAt   *time.Time `json:"session_expires_at,omitempty"`
 }
 
 // KdfParamsRequest represents POST /api/v1/auth/kdf-params payload.
@@ -80,9 +81,16 @@ type RefreshRequest struct {
 
 // RefreshResponse represents POST /api/v1/auth/refresh response.
 type RefreshResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
+	AccessToken      string     `json:"access_token"`
+	RefreshToken     string     `json:"refresh_token"`
+	ExpiresIn        int64      `json:"expires_in"`
+	SessionExpiresAt *time.Time `json:"session_expires_at,omitempty"`
+}
+
+// WsSessionRevokedMessage notifies a WebSocket client that its device or account was revoked.
+type WsSessionRevokedMessage struct {
+	Type   string `json:"type"`
+	Reason string `json:"reason"`
 }
 
 // UserProfileResponse represents GET /api/v1/auth/me response.

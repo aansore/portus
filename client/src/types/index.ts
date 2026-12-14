@@ -126,8 +126,15 @@ export interface AppSettings {
 export interface VaultStatus {
   initialized: boolean;
   unlocked: boolean;
-  biometricEnabled: boolean;
-  biometricAvailable: boolean;
+  savedServerUrl?: string | null;
+  lockTimeoutMinutes?: number | null;
+  reloginRequired?: boolean;
+  reloginReason?: string | null;
+  sessionExpiresAt?: string | null;
+}
+
+export interface AuthRevokedEvent {
+  reason: string;
 }
 
 export interface SshConfigImportResult {

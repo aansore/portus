@@ -60,18 +60,28 @@ pub async fn vault_unlock(
 }
 
 #[tauri::command]
-pub async fn vault_unlock_biometric(
+pub async fn vault_try_auto_unlock(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<VaultStatus> {
-    let status = state.storage.unlock_biometric()?;
-    state.sync.ensure_ws_listener(app).await;
+    let status = state.storage.try_auto_unlock()?;
+    if status.unlocked {
+        state.sync.ensure_ws_listener(app).await;
+    }
     Ok(status)
 }
 
 #[tauri::command]
-pub async fn vault_set_biometric(state: State<'_, AppState>, enabled: bool) -> Result<VaultStatus> {
-    state.storage.set_biometric(enabled)
+pub async fn vault_set_lock_timeout(
+    state: State<'_, AppState>,
+    minutes: Option<i64>,
+) -> Result<VaultStatus> {
+    state.storage.set_lock_timeout_minutes(minutes)
+}
+
+#[tauri::command]
+pub async fn vault_touch_activity(state: State<'_, AppState>) -> Result<()> {
+    state.storage.touch_activity()
 }
 
 #[tauri::command]
@@ -512,7 +522,7 @@ pub async fn sync_register(
     server_url: String,
     email: String,
     master_password: String,
-    device_name: String,
+    device_name: Option<String>,
 ) -> Result<SyncStatus> {
     state
         .sync
@@ -527,7 +537,7 @@ pub async fn sync_login(
     server_url: String,
     email: String,
     master_password: String,
-    device_name: String,
+    device_name: Option<String>,
 ) -> Result<SyncStatus> {
     state
         .sync
@@ -540,9 +550,17 @@ pub async fn sync_logout(state: State<'_, AppState>) -> Result<SyncStatus> {
     state.sync.logout().await
 }
 
+async fn map_revoked<T>(app: &AppHandle, state: &State<'_, AppState>, res: Result<T>) -> Result<T> {
+    if let Err(crate::error::PortusError::SessionRevoked(ref reason)) = res {
+        state.sync.handle_session_revoked(app, reason.clone()).await;
+    }
+    res
+}
+
 #[tauri::command]
 pub async fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<SyncResult> {
-    state.sync.sync_now(app).await
+    let res = state.sync.sync_now(app.clone()).await;
+    map_revoked(&app, &state, res).await
 }
 
 #[tauri::command]
@@ -551,23 +569,53 @@ pub async fn sync_status(state: State<'_, AppState>) -> Result<SyncStatus> {
 }
 
 #[tauri::command]
-pub async fn sync_list_devices(state: State<'_, AppState>) -> Result<Vec<SyncDevice>> {
-    state.sync.list_devices().await
+pub async fn sync_refresh_profile(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SyncStatus> {
+    let res = state.sync.refresh_profile().await;
+    map_revoked(&app, &state, res).await
 }
 
 #[tauri::command]
-pub async fn sync_revoke_device(state: State<'_, AppState>, device_id: String) -> Result<()> {
-    state.sync.revoke_device(&device_id).await
+pub async fn sync_list_devices(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<SyncDevice>> {
+    let res = state.sync.list_devices().await;
+    map_revoked(&app, &state, res).await
+}
+
+#[tauri::command]
+pub async fn sync_revoke_device(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<()> {
+    let res = state.sync.revoke_device(&device_id).await;
+    map_revoked(&app, &state, res).await
+}
+
+#[tauri::command]
+pub async fn sync_delete_device(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<()> {
+    let res = state.sync.delete_device(&device_id).await;
+    map_revoked(&app, &state, res).await
 }
 
 #[tauri::command]
 pub async fn sync_api_request(
+    app: AppHandle,
     state: State<'_, AppState>,
     method: String,
     path: String,
     body: Option<serde_json::Value>,
 ) -> Result<serde_json::Value> {
-    state.sync.api_request(method, path, body).await
+    let res = state.sync.api_request(method, path, body).await;
+    map_revoked(&app, &state, res).await
 }
 
 #[tauri::command]
@@ -577,10 +625,11 @@ pub async fn sync_change_password(
     current_password: String,
     new_password: String,
 ) -> Result<SyncStatus> {
-    state
+    let res = state
         .sync
-        .change_password(app, current_password, new_password)
-        .await
+        .change_password(app.clone(), current_password, new_password)
+        .await;
+    map_revoked(&app, &state, res).await
 }
 
 // ============================================================================
@@ -597,7 +646,15 @@ pub async fn settings_save(
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings> {
+    if !settings.custom_server_url.trim().is_empty() {
+        let _ = state.storage.save_server_url(&settings.custom_server_url);
+    }
     state.storage.settings_save(settings)
+}
+
+#[tauri::command]
+pub async fn app_save_server_url(state: State<'_, AppState>, server_url: String) -> Result<()> {
+    state.storage.save_server_url(&server_url)
 }
 
 #[tauri::command]
