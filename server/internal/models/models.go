@@ -279,15 +279,16 @@ type User struct {
 
 // Device is the stored device session domain model.
 type Device struct {
-	ID         string
-	UserID     string
-	Name       string
-	Platform   string
-	OSVersion  string
-	AppVersion string
-	LastSeenAt time.Time
-	CreatedAt  time.Time
-	Revoked    bool
+	ID           string
+	UserID       string
+	Name         string
+	Platform     string
+	OSVersion    string
+	AppVersion   string
+	LastSeenAt   time.Time
+	CreatedAt    time.Time
+	Revoked      bool
+	TokenVersion int64
 }
 
 // RefreshToken is the stored hashed refresh token domain model.

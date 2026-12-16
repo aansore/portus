@@ -167,6 +167,25 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 				`ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;`,
 			},
 		},
+		{
+			version: 3,
+			stmts: []string{
+				`ALTER TABLE devices ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;`,
+				`DELETE FROM devices
+				WHERE id IN (
+					SELECT id FROM (
+						SELECT id,
+						       ROW_NUMBER() OVER (
+						           PARTITION BY user_id, LOWER(TRIM(name))
+						           ORDER BY revoked ASC, last_seen_at DESC, created_at DESC, id ASC
+						       ) AS rn
+						FROM devices
+					)
+					WHERE rn > 1
+				);`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_user_name_unique ON devices(user_id, LOWER(TRIM(name)));`,
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -241,10 +260,16 @@ func (s *SQLiteStore) CreateUserWithDeviceAndToken(ctx context.Context, user mod
 		return err
 	}
 
+	device.Name = normalizeDeviceName(device.Name)
+	tokenVersion := device.TokenVersion
+	if tokenVersion <= 0 {
+		tokenVersion = 1
+	}
+
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, device.ID, device.UserID, device.Name, device.Platform, device.OSVersion, device.AppVersion, formatTime(device.LastSeenAt), formatTime(device.CreatedAt), boolToInt(device.Revoked)); err != nil {
+		INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked, token_version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, device.ID, device.UserID, device.Name, device.Platform, device.OSVersion, device.AppVersion, formatTime(device.LastSeenAt), formatTime(device.CreatedAt), boolToInt(device.Revoked), tokenVersion); err != nil {
 		return err
 	}
 
@@ -485,31 +510,103 @@ func (s *SQLiteStore) DeleteUser(ctx context.Context, userID string) error {
 	return nil
 }
 
-func (s *SQLiteStore) CreateDeviceAndToken(ctx context.Context, device models.Device, token models.RefreshToken) error {
+func (s *SQLiteStore) UpsertDeviceAndToken(ctx context.Context, device models.Device, token models.RefreshToken) (models.Device, bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return models.Device{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, device.ID, device.UserID, device.Name, device.Platform, device.OSVersion, device.AppVersion, formatTime(device.LastSeenAt), formatTime(device.CreatedAt), boolToInt(device.Revoked)); err != nil {
-		return err
+	device.Name = normalizeDeviceName(device.Name)
+
+	type existingDev struct {
+		id           string
+		tokenVersion int64
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, token_version
+		FROM devices
+		WHERE user_id = ? AND LOWER(TRIM(name)) = LOWER(TRIM(?))
+		ORDER BY revoked ASC, last_seen_at DESC, created_at DESC, id ASC
+	`, device.UserID, device.Name)
+	if err != nil {
+		return models.Device{}, false, err
+	}
+	var matches []existingDev
+	for rows.Next() {
+		var m existingDev
+		if err := rows.Scan(&m.id, &m.tokenVersion); err != nil {
+			_ = rows.Close()
+			return models.Device{}, false, err
+		}
+		matches = append(matches, m)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return models.Device{}, false, err
+	}
+	_ = rows.Close()
+
+	replaced := len(matches) > 0
+	if !replaced {
+		if device.TokenVersion <= 0 {
+			device.TokenVersion = 1
+		}
+		device.Revoked = false
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked, token_version)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+		`, device.ID, device.UserID, device.Name, device.Platform, device.OSVersion, device.AppVersion, formatTime(device.LastSeenAt), formatTime(device.CreatedAt), device.TokenVersion); err != nil {
+			return models.Device{}, false, err
+		}
+	} else {
+		kept := matches[0]
+		nextVer := kept.tokenVersion + 1
+		if nextVer < 2 {
+			nextVer = 2
+		}
+		device.ID = kept.id
+		device.TokenVersion = nextVer
+		device.Revoked = false
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE devices
+			SET name = ?, platform = ?, os_version = ?, app_version = ?, last_seen_at = ?, created_at = ?, revoked = 0, token_version = ?
+			WHERE id = ? AND user_id = ?
+		`, device.Name, device.Platform, device.OSVersion, device.AppVersion, formatTime(device.LastSeenAt), formatTime(device.CreatedAt), device.TokenVersion, device.ID, device.UserID); err != nil {
+			return models.Device{}, false, err
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM refresh_tokens WHERE device_id = ? AND user_id = ?
+		`, device.ID, device.UserID); err != nil {
+			return models.Device{}, false, err
+		}
+
+		for _, extra := range matches[1:] {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND user_id = ?`, extra.id, device.UserID); err != nil {
+				return models.Device{}, false, err
+			}
+		}
 	}
 
+	token.UserID = device.UserID
+	token.DeviceID = device.ID
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO refresh_tokens (id, user_id, device_id, token_hash, expires_at, revoked, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`, token.ID, token.UserID, token.DeviceID, token.TokenHash, formatTime(token.ExpiresAt), boolToInt(token.Revoked), formatTime(token.CreatedAt)); err != nil {
-		return err
+		return models.Device{}, false, err
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return models.Device{}, false, err
+	}
+
+	return device, replaced, nil
 }
 
 func (s *SQLiteStore) GetDevice(ctx context.Context, deviceID string) (*models.Device, error) {
@@ -517,9 +614,9 @@ func (s *SQLiteStore) GetDevice(ctx context.Context, deviceID string) (*models.D
 	var lastSeen, createdAt string
 	var revokedInt int
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked
+		SELECT id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked, token_version
 		FROM devices WHERE id = ?
-	`, deviceID).Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &lastSeen, &createdAt, &revokedInt)
+	`, deviceID).Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &lastSeen, &createdAt, &revokedInt, &d.TokenVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -542,9 +639,9 @@ func (s *SQLiteStore) GetDevice(ctx context.Context, deviceID string) (*models.D
 
 func (s *SQLiteStore) ListDevicesByUser(ctx context.Context, userID string) ([]models.Device, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked
+		SELECT id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked, token_version
 		FROM devices WHERE user_id = ?
-		ORDER BY created_at DESC, id ASC
+		ORDER BY last_seen_at DESC, created_at DESC, id ASC
 	`, userID)
 	if err != nil {
 		return nil, err
@@ -556,7 +653,7 @@ func (s *SQLiteStore) ListDevicesByUser(ctx context.Context, userID string) ([]m
 		var d models.Device
 		var lastSeen, createdAt string
 		var revokedInt int
-		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &lastSeen, &createdAt, &revokedInt); err != nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &lastSeen, &createdAt, &revokedInt, &d.TokenVersion); err != nil {
 			return nil, err
 		}
 		ls, err := parseTime(lastSeen)
@@ -578,12 +675,46 @@ func (s *SQLiteStore) ListDevicesByUser(ctx context.Context, userID string) ([]m
 	return devices, nil
 }
 
-func (s *SQLiteStore) TouchDevice(ctx context.Context, deviceID string, seenAt time.Time) error {
+func (s *SQLiteStore) TouchDevice(ctx context.Context, deviceID string, seenAt time.Time, extendRefreshTTL time.Duration) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	_, err := s.db.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ? AND revoked = 0`, formatTime(seenAt), deviceID)
-	return err
+	seenUTC := seenAt.UTC()
+	seenStr := formatTime(seenUTC)
+
+	if extendRefreshTTL <= 0 {
+		_, err := s.db.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ? AND revoked = 0`, seenStr, deviceID)
+		return err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ? AND revoked = 0`, seenStr, deviceID); err != nil {
+		return err
+	}
+
+	newExpStr := formatTime(seenUTC.Add(extendRefreshTTL))
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE refresh_tokens
+		SET expires_at = ?
+		WHERE device_id = ?
+		  AND revoked = 0
+		  AND expires_at < ?
+		  AND EXISTS (
+			SELECT 1 FROM devices
+			WHERE id = refresh_tokens.device_id
+			  AND revoked = 0
+			  AND LOWER(platform) != 'web'
+		  )
+	`, newExpStr, deviceID, newExpStr); err != nil {
+		return err
+	}
+
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) RevokeDevice(ctx context.Context, userID, deviceID string) error {
@@ -596,7 +727,7 @@ func (s *SQLiteStore) RevokeDevice(ctx context.Context, userID, deviceID string)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.ExecContext(ctx, `UPDATE devices SET revoked = 1 WHERE id = ? AND user_id = ?`, deviceID, userID)
+	res, err := tx.ExecContext(ctx, `UPDATE devices SET revoked = 1, token_version = token_version + 1 WHERE id = ? AND user_id = ?`, deviceID, userID)
 	if err != nil {
 		return err
 	}
@@ -666,7 +797,7 @@ func (s *SQLiteStore) RevokeAllUserDevices(ctx context.Context, userID string) e
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, `UPDATE devices SET revoked = 1 WHERE user_id = ?`, userID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE devices SET revoked = 1, token_version = token_version + 1 WHERE user_id = ?`, userID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?`, userID); err != nil {
@@ -679,60 +810,68 @@ func (s *SQLiteStore) LogoutDevice(ctx context.Context, userID, deviceID string)
 	return s.RevokeDevice(ctx, userID, deviceID)
 }
 
-func (s *SQLiteStore) RotateRefreshToken(ctx context.Context, oldTokenHash string, newToken models.RefreshToken) (string, string, error) {
+func (s *SQLiteStore) RotateRefreshToken(ctx context.Context, oldTokenHash string, newToken models.RefreshToken, inactivityTTL time.Duration) (string, string, int64, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var tokenID, userID, deviceID, expiresAtStr, devicePlatform, deviceCreatedAtStr string
+	var tokenID, userID, deviceID, expiresAtStr, devicePlatform, deviceCreatedAtStr, deviceLastSeenAtStr string
 	var tokenRevokedInt, deviceRevokedInt, userDisabledInt int
+	var deviceTokenVersion int64
 
 	err = tx.QueryRowContext(ctx, `
-		SELECT rt.id, rt.user_id, rt.device_id, rt.expires_at, rt.revoked, d.revoked, u.disabled, d.platform, d.created_at
+		SELECT rt.id, rt.user_id, rt.device_id, rt.expires_at, rt.revoked, d.revoked, u.disabled, d.platform, d.created_at, d.last_seen_at, d.token_version
 		FROM refresh_tokens rt
 		JOIN devices d ON d.id = rt.device_id
 		JOIN users u ON u.id = rt.user_id
 		WHERE rt.token_hash = ?
-	`, oldTokenHash).Scan(&tokenID, &userID, &deviceID, &expiresAtStr, &tokenRevokedInt, &deviceRevokedInt, &userDisabledInt, &devicePlatform, &deviceCreatedAtStr)
+	`, oldTokenHash).Scan(&tokenID, &userID, &deviceID, &expiresAtStr, &tokenRevokedInt, &deviceRevokedInt, &userDisabledInt, &devicePlatform, &deviceCreatedAtStr, &deviceLastSeenAtStr, &deviceTokenVersion)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", ErrNotFound
+		return "", "", 0, ErrNotFound
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 
 	if userDisabledInt != 0 {
-		return "", "", ErrUserDisabled
+		return "", "", 0, ErrUserDisabled
 	}
 	if deviceRevokedInt != 0 {
-		return "", "", ErrDeviceRevoked
+		return "", "", 0, ErrDeviceRevoked
 	}
 	if tokenRevokedInt != 0 {
-		return "", "", ErrTokenRevoked
+		return "", "", 0, ErrTokenRevoked
 	}
 
 	expiresAt, err := parseTime(expiresAtStr)
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	now := time.Now().UTC()
 	if now.After(expiresAt) {
-		return "", "", ErrTokenExpired
+		return "", "", 0, ErrTokenExpired
+	}
+
+	if inactivityTTL > 0 && deviceLastSeenAtStr != "" {
+		deviceLastSeenAt, err := parseTime(deviceLastSeenAtStr)
+		if err == nil && !deviceLastSeenAt.IsZero() && now.Sub(deviceLastSeenAt) > inactivityTTL {
+			return "", "", 0, ErrTokenExpired
+		}
 	}
 
 	if strings.EqualFold(devicePlatform, "web") {
 		deviceCreatedAt, err := parseTime(deviceCreatedAtStr)
 		if err != nil {
-			return "", "", err
+			return "", "", 0, err
 		}
 		hardCap := deviceCreatedAt.UTC().Add(7 * 24 * time.Hour)
 		if !now.Before(hardCap) {
-			return "", "", ErrTokenExpired
+			return "", "", 0, ErrTokenExpired
 		}
 		if newToken.ExpiresAt.UTC().After(hardCap) {
 			newToken.ExpiresAt = hardCap
@@ -741,14 +880,14 @@ func (s *SQLiteStore) RotateRefreshToken(ctx context.Context, oldTokenHash strin
 
 	res, err := tx.ExecContext(ctx, `UPDATE refresh_tokens SET revoked = 1 WHERE id = ? AND revoked = 0`, tokenID)
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	if n == 0 {
-		return "", "", ErrTokenRevoked
+		return "", "", 0, ErrTokenRevoked
 	}
 
 	newToken.UserID = userID
@@ -758,18 +897,18 @@ func (s *SQLiteStore) RotateRefreshToken(ctx context.Context, oldTokenHash strin
 		INSERT INTO refresh_tokens (id, user_id, device_id, token_hash, expires_at, revoked, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`, newToken.ID, newToken.UserID, newToken.DeviceID, newToken.TokenHash, formatTime(newToken.ExpiresAt), boolToInt(newToken.Revoked), formatTime(newToken.CreatedAt)); err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 
 	if _, err := tx.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ?`, formatTime(now), deviceID); err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 
 	if err := tx.Commit(); err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 
-	return userID, deviceID, nil
+	return userID, deviceID, deviceTokenVersion, nil
 }
 
 func (s *SQLiteStore) PushSyncItems(ctx context.Context, userID string, items []models.SyncPushItem) (*models.SyncPushResponse, error) {
@@ -984,4 +1123,12 @@ func normalizeUserRole(role string) string {
 	default:
 		return models.RoleUser
 	}
+}
+
+func normalizeDeviceName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "Unknown Device"
+	}
+	return trimmed
 }

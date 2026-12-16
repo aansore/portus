@@ -164,11 +164,20 @@ impl SftpManager {
         })
     }
 
-    pub fn list_local_dir(&self, path: Option<String>) -> Result<SftpListResult> {
+    pub fn list_local_dir(
+        &self,
+        path: Option<String>,
+        default_candidates: &[PathBuf],
+    ) -> Result<SftpListResult> {
         let resolved: PathBuf = match path.as_deref().map(str::trim) {
-            None | Some("") | Some("~") => dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+            None | Some("") | Some("~") => resolve_default_local_dir(default_candidates)
+                .ok_or_else(|| {
+                    PortusError::Sftp("No readable local directory available on this device".into())
+                })?,
             Some(p) if p.starts_with("~/") => {
-                let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+                let home = resolve_default_local_dir(default_candidates).ok_or_else(|| {
+                    PortusError::Sftp("No readable local directory available on this device".into())
+                })?;
                 home.join(p.trim_start_matches("~/"))
             }
             Some(p) => PathBuf::from(p),
@@ -731,4 +740,91 @@ fn format_mode_string(is_dir: bool, is_symlink: bool, mode: u32) -> String {
         bit(0o002, 'w'),
         bit(0o001, 'x')
     )
+}
+
+fn resolve_default_local_dir(candidates: &[PathBuf]) -> Option<PathBuf> {
+    for candidate in candidates {
+        if candidate.as_os_str().is_empty() {
+            continue;
+        }
+        if candidate
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "sftp_files")
+            && !candidate.exists()
+        {
+            let _ = std::fs::create_dir_all(candidate);
+        }
+        if std::fs::read_dir(candidate).is_ok() {
+            return Some(candidate.clone());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_test_root(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "portus_sftp_test_{label}_{}_{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create test root");
+        dir
+    }
+
+    #[test]
+    fn list_local_dir_falls_back_to_auto_created_sftp_files_dir() {
+        let root = temp_test_root("fallback");
+        let missing = root.join("missing_docs");
+        let sftp_files = root.join("app_data").join("sftp_files");
+        let mgr = SftpManager::default();
+
+        let candidates = vec![missing, sftp_files.clone()];
+        let res = mgr
+            .list_local_dir(None, &candidates)
+            .expect("should resolve readable sftp_files fallback");
+        let canonical = std::fs::canonicalize(&sftp_files).unwrap_or(sftp_files);
+        assert_eq!(res.path, canonical.to_string_lossy());
+        assert_ne!(res.path, "/");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn list_local_dir_resolves_tilde_relative_to_readable_candidate() {
+        let root = temp_test_root("tilde");
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).expect("create nested");
+        std::fs::write(nested.join("hello.txt"), b"hi").expect("write sample file");
+
+        let mgr = SftpManager::default();
+        let res = mgr
+            .list_local_dir(Some("~/nested".into()), std::slice::from_ref(&root))
+            .expect("should resolve ~/nested");
+        assert!(res.entries.iter().any(|e| e.name == "hello.txt"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn list_local_dir_returns_error_when_no_candidate_is_readable() {
+        let root = temp_test_root("unreadable");
+        let missing = root.join("does_not_exist");
+        let mgr = SftpManager::default();
+
+        let err = mgr
+            .list_local_dir(None, &[missing])
+            .expect_err("should fail without falling back to '/'");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("No readable local directory"),
+            "unexpected error: {msg}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

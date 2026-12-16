@@ -23,9 +23,10 @@ type connState struct {
 
 // Hub tracks active WebSocket connections keyed by userID -> deviceID -> *websocket.Conn.
 type Hub struct {
-	mu     sync.RWMutex
-	conns  map[string]map[string]*websocket.Conn
-	states map[*websocket.Conn]*connState
+	mu         sync.RWMutex
+	conns      map[string]map[string]*websocket.Conn
+	states     map[*websocket.Conn]*connState
+	onActivity func(deviceID string)
 }
 
 // NewHub constructs an empty WebSocket Hub.
@@ -34,6 +35,13 @@ func NewHub() *Hub {
 		conns:  make(map[string]map[string]*websocket.Conn),
 		states: make(map[*websocket.Conn]*connState),
 	}
+}
+
+// SetActivityHook sets a callback invoked (throttled) when an active WebSocket connection shows heartbeat activity.
+func (h *Hub) SetActivityHook(fn func(deviceID string)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onActivity = fn
 }
 
 // UpgradeRequired ensures the incoming request is a WebSocket upgrade request.
@@ -239,8 +247,19 @@ func (h *Hub) HandleWS() fiber.Handler {
 			cs.wmu.Unlock()
 		}()
 
+		lastActivityTouch := time.Now().UTC()
 		_ = c.SetReadDeadline(time.Now().Add(wsPongWait))
 		c.SetPongHandler(func(string) error {
+			now := time.Now().UTC()
+			if now.Sub(lastActivityTouch) >= 10*time.Minute {
+				lastActivityTouch = now
+				h.mu.RLock()
+				hook := h.onActivity
+				h.mu.RUnlock()
+				if hook != nil {
+					go hook(deviceID)
+				}
+			}
 			return c.SetReadDeadline(time.Now().Add(wsPongWait))
 		})
 

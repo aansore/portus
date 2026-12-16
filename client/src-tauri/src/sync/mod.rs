@@ -40,6 +40,7 @@ pub struct SyncManager {
     storage: Arc<VaultStorage>,
     runtime: Arc<RwLock<SyncRuntime>>,
     sync_lock: Arc<Mutex<()>>,
+    refresh_lock: Arc<Mutex<()>>,
 }
 
 impl SyncManager {
@@ -53,6 +54,7 @@ impl SyncManager {
             storage,
             runtime: Arc::new(RwLock::new(SyncRuntime::default())),
             sync_lock: Arc::new(Mutex::new(())),
+            refresh_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -695,7 +697,7 @@ impl SyncManager {
                 .map_err(|e| format_reqwest_error(&context, &url, e))?;
             if resp.status() == StatusCode::UNAUTHORIZED {
                 if attempt == 0 {
-                    token = self.refresh_tokens(&base_url).await?;
+                    token = self.refresh_tokens(&base_url, &token).await?;
                     continue;
                 }
                 return Err(PortusError::SessionRevoked(
@@ -1051,7 +1053,7 @@ impl SyncManager {
                         }
                         manager.emit_status(&app).await;
                         if resp.status() == StatusCode::UNAUTHORIZED {
-                            match manager.refresh_tokens(&base_url).await {
+                            match manager.refresh_tokens(&base_url, &current_token).await {
                                 Ok(_) => {
                                     backoff_secs = 2;
                                     continue;
@@ -1161,8 +1163,14 @@ impl SyncManager {
         let _ = app.emit("auth:revoked", serde_json::json!({ "reason": reason }));
     }
 
-    async fn refresh_tokens(&self, base_url: &str) -> Result<String> {
+    async fn refresh_tokens(&self, base_url: &str, failed_access_token: &str) -> Result<String> {
+        let _guard = self.refresh_lock.lock().await;
         let creds = self.storage.load_sync_credentials()?;
+        if let Some(current_access) = creds.access_token.as_deref().filter(|s| !s.is_empty()) {
+            if !failed_access_token.is_empty() && current_access != failed_access_token {
+                return Ok(current_access.to_string());
+            }
+        }
         let refresh_token = creds
             .refresh_token
             .filter(|s| !s.is_empty())
@@ -1235,7 +1243,7 @@ impl SyncManager {
                 .map_err(|e| format_reqwest_error(&context, &url, e))?;
             if resp.status() == StatusCode::UNAUTHORIZED {
                 if attempt == 0 {
-                    token = self.refresh_tokens(base_url).await?;
+                    token = self.refresh_tokens(base_url, &token).await?;
                     continue;
                 }
                 return Err(PortusError::SessionRevoked(
@@ -1290,7 +1298,7 @@ impl SyncManager {
                 .map_err(|e| format_reqwest_error(&context, &url, e))?;
             if resp.status() == StatusCode::UNAUTHORIZED {
                 if attempt == 0 {
-                    token = self.refresh_tokens(base_url).await?;
+                    token = self.refresh_tokens(base_url, &token).await?;
                     continue;
                 }
                 return Err(PortusError::SessionRevoked(
@@ -2298,6 +2306,94 @@ mod tests {
         let hosts = storage.host_list().unwrap();
         assert_eq!(hosts.len(), 2);
         assert!(hosts.iter().any(|h| h.id == "remote-host-2"));
+
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn concurrent_refresh_tokens_uses_single_flight_lock() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!(
+            "portus_sync_refresh_lock_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let storage = Arc::new(VaultStorage::new(dir.clone()).unwrap());
+        storage.setup_vault("test-master-password").unwrap();
+        storage
+            .save_sync_kv("access_token", Some("old-jwt"))
+            .unwrap();
+        storage
+            .save_sync_kv("refresh_token", Some("single-use-rt-1"))
+            .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let refresh_calls_srv = refresh_calls.clone();
+
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let calls = refresh_calls_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let response = if first_line.starts_with("POST /api/v1/auth/refresh ") {
+                        let count = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        if count == 1 {
+                            let body = r#"{"access_token":"new-jwt-1","refresh_token":"single-use-rt-2","expires_in":2592000}"#;
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                        } else {
+                            let body = r#"{"error":"invalid or expired refresh token"}"#;
+                            format!(
+                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                        }
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let manager = Arc::new(SyncManager::new(storage.clone()));
+        let (r1, r2) = tokio::join!(
+            manager.refresh_tokens(&base_url, "old-jwt"),
+            manager.refresh_tokens(&base_url, "old-jwt")
+        );
+
+        assert_eq!(r1.unwrap(), "new-jwt-1");
+        assert_eq!(r2.unwrap(), "new-jwt-1");
+        assert_eq!(
+            refresh_calls.load(Ordering::SeqCst),
+            1,
+            "concurrent refresh callers sharing old access token must only hit /refresh once"
+        );
+
+        let creds = storage.load_sync_credentials().unwrap();
+        assert_eq!(creds.access_token.as_deref(), Some("new-jwt-1"));
+        assert_eq!(creds.refresh_token.as_deref(), Some("single-use-rt-2"));
 
         server_task.abort();
         let _ = std::fs::remove_dir_all(&dir);

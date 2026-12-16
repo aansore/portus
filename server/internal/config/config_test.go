@@ -36,7 +36,7 @@ func TestConfigLoadDefaultsAndValidation(t *testing.T) {
 	if cfg.JWTSecret == "" {
 		t.Fatalf("expected ephemeral fallback JWT_SECRET in dev")
 	}
-	if cfg.AccessTokenTTL != 15*time.Minute || cfg.RefreshTokenTTL != 720*time.Hour || cfg.UpdaterCacheTTL != 10*time.Minute {
+	if cfg.AccessTokenTTL != 720*time.Hour || cfg.RefreshTokenTTL != 720*time.Hour || cfg.UpdaterCacheTTL != 10*time.Minute {
 		t.Fatalf("unexpected TTL defaults: %+v", cfg)
 	}
 	if cfg.UpdaterGitHubAPIBase != "https://api.github.com" || cfg.UpdaterProxyDownload {

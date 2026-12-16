@@ -154,11 +154,15 @@ export const SftpView: React.FC = () => {
     [pushToast]
   );
 
+  const activeSection = usePortusStore((s) => s.activeSection);
+  const localInitializedRef = useRef(false);
+
   useEffect(() => {
-    if (!isWeb) {
+    if (!isWeb && activeSection === "sftp" && !localInitializedRef.current) {
+      localInitializedRef.current = true;
       void loadLocalDir(null);
     }
-  }, [isWeb, loadLocalDir]);
+  }, [activeSection, isWeb, loadLocalDir]);
 
   const connectSftpHost = useCallback(
     async (hostId: string) => {

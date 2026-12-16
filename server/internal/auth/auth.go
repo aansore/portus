@@ -60,10 +60,11 @@ func WithUserRevokeHook(hook UserRevokeHook) Option {
 	}
 }
 
-// Claims defines JWT payload claims including user_id and device_id.
+// Claims defines JWT payload claims including user_id, device_id, and token_version.
 type Claims struct {
-	UserID   string `json:"user_id"`
-	DeviceID string `json:"device_id"`
+	UserID       string `json:"user_id"`
+	DeviceID     string `json:"device_id"`
+	TokenVersion int64  `json:"tv,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -157,17 +158,26 @@ func VerifyVerifier(verifier, encodedHash string) (bool, error) {
 	return subtle.ConstantTimeCompare(computed, expectedHash) == 1, nil
 }
 
-// SignAccessToken creates an HS256 JWT containing user_id and device_id.
-func (s *Service) SignAccessToken(userID, deviceID string) (string, error) {
+// SignAccessToken creates an HS256 JWT containing user_id, device_id, and token_version.
+func (s *Service) SignAccessToken(userID, deviceID string, tokenVersion int64) (string, error) {
+	return s.SignAccessTokenWithTTL(userID, deviceID, tokenVersion, s.accessTokenTTL)
+}
+
+// SignAccessTokenWithTTL creates an HS256 JWT with an explicit lifetime override.
+func (s *Service) SignAccessTokenWithTTL(userID, deviceID string, tokenVersion int64, ttl time.Duration) (string, error) {
 	now := time.Now().UTC()
+	if tokenVersion <= 0 {
+		tokenVersion = 1
+	}
 	claims := Claims{
-		UserID:   userID,
-		DeviceID: deviceID,
+		UserID:       userID,
+		DeviceID:     deviceID,
+		TokenVersion: tokenVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
 			ID:        uuid.NewString(),
 			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(s.accessTokenTTL)),
+			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
 		},
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -197,7 +207,7 @@ func (s *Service) ParseAccessToken(tokenString string) (*Claims, error) {
 	return claims, nil
 }
 
-// RequireAuth returns Fiber middleware enforcing JWT validity, active account, and non-revoked device status.
+// RequireAuth returns Fiber middleware enforcing JWT validity, active account, device status/version, and inactivity limits.
 func (s *Service) RequireAuth(allowQueryToken bool) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		tokenStr := extractBearerToken(c.Get("Authorization"))
@@ -241,9 +251,21 @@ func (s *Service) RequireAuth(allowQueryToken bool) fiber.Handler {
 			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "device has been revoked"})
 		}
 
+		if device.TokenVersion != claims.TokenVersion {
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "device session superseded or revoked"})
+		}
+
 		now := time.Now().UTC()
+		if strings.EqualFold(device.Platform, "web") && !device.CreatedAt.IsZero() && !now.Before(device.CreatedAt.UTC().Add(WebSessionMaxTTL)) {
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "web session expired"})
+		}
+
+		if !device.LastSeenAt.IsZero() && s.refreshTokenTTL > 0 && now.Sub(device.LastSeenAt) > s.refreshTokenTTL {
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "session expired due to inactivity"})
+		}
+
 		if now.Sub(device.LastSeenAt) > time.Minute {
-			_ = s.store.TouchDevice(c.UserContext(), device.ID, now)
+			_ = s.store.TouchDevice(c.UserContext(), device.ID, now, s.refreshTokenTTL)
 		}
 
 		role := user.Role
@@ -314,15 +336,16 @@ func (s *Service) Register(c *fiber.Ctx) error {
 	}
 
 	device := models.Device{
-		ID:         deviceID,
-		UserID:     userID,
-		Name:       fallbackStr(req.DeviceName, "Unknown Device"),
-		Platform:   fallbackStr(req.Platform, "unknown"),
-		OSVersion:  strings.TrimSpace(req.OSVersion),
-		AppVersion: strings.TrimSpace(req.AppVersion),
-		LastSeenAt: now,
-		CreatedAt:  now,
-		Revoked:    false,
+		ID:           deviceID,
+		UserID:       userID,
+		Name:         fallbackStr(req.DeviceName, "Unknown Device"),
+		Platform:     fallbackStr(req.Platform, "unknown"),
+		OSVersion:    strings.TrimSpace(req.OSVersion),
+		AppVersion:   strings.TrimSpace(req.AppVersion),
+		LastSeenAt:   now,
+		CreatedAt:    now,
+		Revoked:      false,
+		TokenVersion: 1,
 	}
 
 	rt := models.RefreshToken{
@@ -342,7 +365,7 @@ func (s *Service) Register(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to create user"})
 	}
 
-	accessToken, err := s.SignAccessToken(userID, deviceID)
+	accessToken, err := s.SignAccessToken(userID, deviceID, device.TokenVersion)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to sign access token"})
 	}
@@ -425,23 +448,28 @@ func (s *Service) Login(c *fiber.Ctx) error {
 	now := time.Now().UTC()
 	deviceID := uuid.NewString()
 	device := models.Device{
-		ID:         deviceID,
-		UserID:     user.ID,
-		Name:       fallbackStr(req.DeviceName, "Unknown Device"),
-		Platform:   fallbackStr(req.Platform, "unknown"),
-		OSVersion:  strings.TrimSpace(req.OSVersion),
-		AppVersion: strings.TrimSpace(req.AppVersion),
-		LastSeenAt: now,
-		CreatedAt:  now,
-		Revoked:    false,
+		ID:           deviceID,
+		UserID:       user.ID,
+		Name:         fallbackStr(req.DeviceName, "Unknown Device"),
+		Platform:     fallbackStr(req.Platform, "unknown"),
+		OSVersion:    strings.TrimSpace(req.OSVersion),
+		AppVersion:   strings.TrimSpace(req.AppVersion),
+		LastSeenAt:   now,
+		CreatedAt:    now,
+		Revoked:      false,
+		TokenVersion: 1,
 	}
 
+	accessTTL := s.accessTokenTTL
 	rtExpiresAt := now.Add(s.refreshTokenTTL)
 	isWeb := strings.EqualFold(device.Platform, "web")
 	if isWeb {
 		webCap := now.Add(WebSessionMaxTTL)
 		if rtExpiresAt.After(webCap) {
 			rtExpiresAt = webCap
+		}
+		if accessTTL > WebSessionMaxTTL {
+			accessTTL = WebSessionMaxTTL
 		}
 	}
 
@@ -455,11 +483,15 @@ func (s *Service) Login(c *fiber.Ctx) error {
 		CreatedAt: now,
 	}
 
-	if err := s.store.CreateDeviceAndToken(c.UserContext(), device, rt); err != nil {
+	finalDevice, replaced, err := s.store.UpsertDeviceAndToken(c.UserContext(), device, rt)
+	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to create session"})
 	}
+	if replaced && s.onDeviceRevoked != nil {
+		s.onDeviceRevoked(user.ID, finalDevice.ID)
+	}
 
-	accessToken, err := s.SignAccessToken(user.ID, deviceID)
+	accessToken, err := s.SignAccessTokenWithTTL(user.ID, finalDevice.ID, finalDevice.TokenVersion, accessTTL)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to sign access token"})
 	}
@@ -478,7 +510,7 @@ func (s *Service) Login(c *fiber.Ctx) error {
 
 	return c.Status(fiber.StatusOK).JSON(models.AuthResponse{
 		UserID:             user.ID,
-		DeviceID:           deviceID,
+		DeviceID:           finalDevice.ID,
 		Email:              user.Email,
 		DisplayName:        user.DisplayName,
 		Role:               role,
@@ -487,7 +519,7 @@ func (s *Service) Login(c *fiber.Ctx) error {
 		KdfParams:          user.KdfParams,
 		AccessToken:        accessToken,
 		RefreshToken:       rawRefresh,
-		ExpiresIn:          int64(s.accessTokenTTL.Seconds()),
+		ExpiresIn:          int64(accessTTL.Seconds()),
 		SessionExpiresAt:   sessionExpiresAt,
 	})
 }
@@ -527,7 +559,7 @@ func (s *Service) Refresh(c *fiber.Ctx) error {
 		CreatedAt: now,
 	}
 
-	userID, deviceID, err := s.store.RotateRefreshToken(c.UserContext(), oldHash, newRT)
+	userID, deviceID, tokenVersion, err := s.store.RotateRefreshToken(c.UserContext(), oldHash, newRT, s.refreshTokenTTL)
 	if err != nil {
 		if usedCookie || cookieToken != "" {
 			clearWebSessionCookie(c)
@@ -545,16 +577,12 @@ func (s *Service) Refresh(c *fiber.Ctx) error {
 		}
 	}
 
-	accessToken, err := s.SignAccessToken(userID, deviceID)
-	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to sign access token"})
-	}
-
+	accessTTL := s.accessTokenTTL
 	var sessionExpiresAt *time.Time
 	dev, devErr := s.store.GetDevice(c.UserContext(), deviceID)
 	if usedCookie || (devErr == nil && dev != nil && strings.EqualFold(dev.Platform, "web")) {
 		exp := now.Add(s.refreshTokenTTL)
-		if dev != nil {
+		if dev != nil && !dev.CreatedAt.IsZero() {
 			hardCap := dev.CreatedAt.UTC().Add(WebSessionMaxTTL)
 			if exp.After(hardCap) {
 				exp = hardCap
@@ -565,14 +593,27 @@ func (s *Service) Refresh(c *fiber.Ctx) error {
 				exp = webCap
 			}
 		}
+		remaining := exp.Sub(now)
+		if remaining <= 0 {
+			clearWebSessionCookie(c)
+			return c.Status(fiber.StatusUnauthorized).JSON(models.ErrorResponse{Error: "web session expired"})
+		}
+		if accessTTL > remaining {
+			accessTTL = remaining
+		}
 		setWebSessionCookie(c, newRaw, exp)
 		sessionExpiresAt = &exp
+	}
+
+	accessToken, err := s.SignAccessTokenWithTTL(userID, deviceID, tokenVersion, accessTTL)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(models.ErrorResponse{Error: "failed to sign access token"})
 	}
 
 	return c.Status(fiber.StatusOK).JSON(models.RefreshResponse{
 		AccessToken:      accessToken,
 		RefreshToken:     newRaw,
-		ExpiresIn:        int64(s.accessTokenTTL.Seconds()),
+		ExpiresIn:        int64(accessTTL.Seconds()),
 		SessionExpiresAt: sessionExpiresAt,
 	})
 }

@@ -132,6 +132,25 @@ func (s *PostgresStore) migrate(ctx context.Context) error {
 				`ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;`,
 			},
 		},
+		{
+			version: 3,
+			stmts: []string{
+				`ALTER TABLE devices ADD COLUMN IF NOT EXISTS token_version BIGINT NOT NULL DEFAULT 1;`,
+				`DELETE FROM devices
+				WHERE id IN (
+					SELECT id FROM (
+						SELECT id,
+						       ROW_NUMBER() OVER (
+						           PARTITION BY user_id, LOWER(TRIM(name))
+						           ORDER BY revoked ASC, last_seen_at DESC, created_at DESC, id ASC
+						       ) AS rn
+						FROM devices
+					) dup
+					WHERE dup.rn > 1
+				);`,
+				`CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_user_name_unique ON devices(user_id, LOWER(TRIM(name)));`,
+			},
+		},
 	}
 
 	for _, m := range migrations {
@@ -199,10 +218,16 @@ func (s *PostgresStore) CreateUserWithDeviceAndToken(ctx context.Context, user m
 		return err
 	}
 
+	device.Name = normalizeDeviceName(device.Name)
+	tokenVersion := device.TokenVersion
+	if tokenVersion <= 0 {
+		tokenVersion = 1
+	}
+
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, device.ID, device.UserID, device.Name, device.Platform, device.OSVersion, device.AppVersion, device.LastSeenAt.UTC(), device.CreatedAt.UTC(), device.Revoked); err != nil {
+		INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked, token_version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`, device.ID, device.UserID, device.Name, device.Platform, device.OSVersion, device.AppVersion, device.LastSeenAt.UTC(), device.CreatedAt.UTC(), device.Revoked, tokenVersion); err != nil {
 		return err
 	}
 
@@ -399,36 +424,118 @@ func (s *PostgresStore) DeleteUser(ctx context.Context, userID string) error {
 	return nil
 }
 
-func (s *PostgresStore) CreateDeviceAndToken(ctx context.Context, device models.Device, token models.RefreshToken) error {
+func (s *PostgresStore) UpsertDeviceAndToken(ctx context.Context, device models.Device, token models.RefreshToken) (models.Device, bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return models.Device{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, device.ID, device.UserID, device.Name, device.Platform, device.OSVersion, device.AppVersion, device.LastSeenAt.UTC(), device.CreatedAt.UTC(), device.Revoked); err != nil {
-		return err
+	// Serialize concurrent logins per user to avoid unique-index races on (user_id, LOWER(TRIM(name))).
+	var lockedUserID string
+	if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id = $1 FOR UPDATE`, device.UserID).Scan(&lockedUserID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return models.Device{}, false, ErrNotFound
+		}
+		return models.Device{}, false, err
 	}
 
+	device.Name = normalizeDeviceName(device.Name)
+
+	type existingDev struct {
+		id           string
+		tokenVersion int64
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT id, token_version
+		FROM devices
+		WHERE user_id = $1 AND LOWER(TRIM(name)) = LOWER(TRIM($2))
+		ORDER BY revoked ASC, last_seen_at DESC, created_at DESC, id ASC
+		FOR UPDATE
+	`, device.UserID, device.Name)
+	if err != nil {
+		return models.Device{}, false, err
+	}
+	var matches []existingDev
+	for rows.Next() {
+		var m existingDev
+		if err := rows.Scan(&m.id, &m.tokenVersion); err != nil {
+			rows.Close()
+			return models.Device{}, false, err
+		}
+		matches = append(matches, m)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return models.Device{}, false, err
+	}
+	rows.Close()
+
+	replaced := len(matches) > 0
+	if !replaced {
+		if device.TokenVersion <= 0 {
+			device.TokenVersion = 1
+		}
+		device.Revoked = false
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked, token_version)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE, $9)
+		`, device.ID, device.UserID, device.Name, device.Platform, device.OSVersion, device.AppVersion, device.LastSeenAt.UTC(), device.CreatedAt.UTC(), device.TokenVersion); err != nil {
+			return models.Device{}, false, err
+		}
+	} else {
+		kept := matches[0]
+		nextVer := kept.tokenVersion + 1
+		if nextVer < 2 {
+			nextVer = 2
+		}
+		device.ID = kept.id
+		device.TokenVersion = nextVer
+		device.Revoked = false
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE devices
+			SET name = $1, platform = $2, os_version = $3, app_version = $4, last_seen_at = $5, created_at = $6, revoked = FALSE, token_version = $7
+			WHERE id = $8 AND user_id = $9
+		`, device.Name, device.Platform, device.OSVersion, device.AppVersion, device.LastSeenAt.UTC(), device.CreatedAt.UTC(), device.TokenVersion, device.ID, device.UserID); err != nil {
+			return models.Device{}, false, err
+		}
+
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM refresh_tokens WHERE device_id = $1 AND user_id = $2
+		`, device.ID, device.UserID); err != nil {
+			return models.Device{}, false, err
+		}
+
+		for _, extra := range matches[1:] {
+			if _, err := tx.Exec(ctx, `DELETE FROM devices WHERE id = $1 AND user_id = $2`, extra.id, device.UserID); err != nil {
+				return models.Device{}, false, err
+			}
+		}
+	}
+
+	token.UserID = device.UserID
+	token.DeviceID = device.ID
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO refresh_tokens (id, user_id, device_id, token_hash, expires_at, revoked, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`, token.ID, token.UserID, token.DeviceID, token.TokenHash, token.ExpiresAt.UTC(), token.Revoked, token.CreatedAt.UTC()); err != nil {
-		return err
+		return models.Device{}, false, err
 	}
 
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return models.Device{}, false, err
+	}
+
+	return device, replaced, nil
 }
 
 func (s *PostgresStore) GetDevice(ctx context.Context, deviceID string) (*models.Device, error) {
 	var d models.Device
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked
+		SELECT id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked, token_version
 		FROM devices WHERE id = $1
-	`, deviceID).Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.LastSeenAt, &d.CreatedAt, &d.Revoked)
+	`, deviceID).Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.LastSeenAt, &d.CreatedAt, &d.Revoked, &d.TokenVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -442,9 +549,9 @@ func (s *PostgresStore) GetDevice(ctx context.Context, deviceID string) (*models
 
 func (s *PostgresStore) ListDevicesByUser(ctx context.Context, userID string) ([]models.Device, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked
+		SELECT id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked, token_version
 		FROM devices WHERE user_id = $1
-		ORDER BY created_at DESC, id ASC
+		ORDER BY last_seen_at DESC, created_at DESC, id ASC
 	`, userID)
 	if err != nil {
 		return nil, err
@@ -454,7 +561,7 @@ func (s *PostgresStore) ListDevicesByUser(ctx context.Context, userID string) ([
 	devices := make([]models.Device, 0)
 	for rows.Next() {
 		var d models.Device
-		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.LastSeenAt, &d.CreatedAt, &d.Revoked); err != nil {
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.OSVersion, &d.AppVersion, &d.LastSeenAt, &d.CreatedAt, &d.Revoked, &d.TokenVersion); err != nil {
 			return nil, err
 		}
 		d.LastSeenAt = d.LastSeenAt.UTC()
@@ -467,9 +574,39 @@ func (s *PostgresStore) ListDevicesByUser(ctx context.Context, userID string) ([
 	return devices, nil
 }
 
-func (s *PostgresStore) TouchDevice(ctx context.Context, deviceID string, seenAt time.Time) error {
-	_, err := s.pool.Exec(ctx, `UPDATE devices SET last_seen_at = $1 WHERE id = $2 AND revoked = FALSE`, seenAt.UTC(), deviceID)
-	return err
+func (s *PostgresStore) TouchDevice(ctx context.Context, deviceID string, seenAt time.Time, extendRefreshTTL time.Duration) error {
+	seenUTC := seenAt.UTC()
+	if extendRefreshTTL <= 0 {
+		_, err := s.pool.Exec(ctx, `UPDATE devices SET last_seen_at = $1 WHERE id = $2 AND revoked = FALSE`, seenUTC, deviceID)
+		return err
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `UPDATE devices SET last_seen_at = $1 WHERE id = $2 AND revoked = FALSE`, seenUTC, deviceID); err != nil {
+		return err
+	}
+
+	newExp := seenUTC.Add(extendRefreshTTL)
+	if _, err := tx.Exec(ctx, `
+		UPDATE refresh_tokens rt
+		SET expires_at = $1
+		FROM devices d
+		WHERE rt.device_id = $2
+		  AND d.id = rt.device_id
+		  AND rt.revoked = FALSE
+		  AND d.revoked = FALSE
+		  AND LOWER(d.platform) != 'web'
+		  AND rt.expires_at < $1
+	`, newExp, deviceID); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
 }
 
 func (s *PostgresStore) RevokeDevice(ctx context.Context, userID, deviceID string) error {
@@ -479,7 +616,7 @@ func (s *PostgresStore) RevokeDevice(ctx context.Context, userID, deviceID strin
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	tag, err := tx.Exec(ctx, `UPDATE devices SET revoked = TRUE WHERE id = $1 AND user_id = $2`, deviceID, userID)
+	tag, err := tx.Exec(ctx, `UPDATE devices SET revoked = TRUE, token_version = token_version + 1 WHERE id = $1 AND user_id = $2`, deviceID, userID)
 	if err != nil {
 		return err
 	}
@@ -535,7 +672,7 @@ func (s *PostgresStore) RevokeAllUserDevices(ctx context.Context, userID string)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx, `UPDATE devices SET revoked = TRUE WHERE user_id = $1`, userID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE devices SET revoked = TRUE, token_version = token_version + 1 WHERE user_id = $1`, userID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked = TRUE WHERE user_id = $1`, userID); err != nil {
@@ -548,50 +685,54 @@ func (s *PostgresStore) LogoutDevice(ctx context.Context, userID, deviceID strin
 	return s.RevokeDevice(ctx, userID, deviceID)
 }
 
-func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash string, newToken models.RefreshToken) (string, string, error) {
+func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash string, newToken models.RefreshToken, inactivityTTL time.Duration) (string, string, int64, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var tokenID, userID, deviceID, devicePlatform string
-	var expiresAt, deviceCreatedAt time.Time
+	var expiresAt, deviceCreatedAt, deviceLastSeenAt time.Time
 	var tokenRevoked, deviceRevoked, userDisabled bool
+	var deviceTokenVersion int64
 
 	err = tx.QueryRow(ctx, `
-		SELECT rt.id, rt.user_id, rt.device_id, rt.expires_at, rt.revoked, d.revoked, u.disabled, d.platform, d.created_at
+		SELECT rt.id, rt.user_id, rt.device_id, rt.expires_at, rt.revoked, d.revoked, u.disabled, d.platform, d.created_at, d.last_seen_at, d.token_version
 		FROM refresh_tokens rt
 		JOIN devices d ON d.id = rt.device_id
 		JOIN users u ON u.id = rt.user_id
 		WHERE rt.token_hash = $1
 		FOR UPDATE OF rt
-	`, oldTokenHash).Scan(&tokenID, &userID, &deviceID, &expiresAt, &tokenRevoked, &deviceRevoked, &userDisabled, &devicePlatform, &deviceCreatedAt)
+	`, oldTokenHash).Scan(&tokenID, &userID, &deviceID, &expiresAt, &tokenRevoked, &deviceRevoked, &userDisabled, &devicePlatform, &deviceCreatedAt, &deviceLastSeenAt, &deviceTokenVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", ErrNotFound
+		return "", "", 0, ErrNotFound
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 
 	if userDisabled {
-		return "", "", ErrUserDisabled
+		return "", "", 0, ErrUserDisabled
 	}
 	if deviceRevoked {
-		return "", "", ErrDeviceRevoked
+		return "", "", 0, ErrDeviceRevoked
 	}
 	if tokenRevoked {
-		return "", "", ErrTokenRevoked
+		return "", "", 0, ErrTokenRevoked
 	}
 	now := time.Now().UTC()
 	if now.After(expiresAt.UTC()) {
-		return "", "", ErrTokenExpired
+		return "", "", 0, ErrTokenExpired
+	}
+	if inactivityTTL > 0 && !deviceLastSeenAt.IsZero() && now.Sub(deviceLastSeenAt.UTC()) > inactivityTTL {
+		return "", "", 0, ErrTokenExpired
 	}
 
 	if strings.EqualFold(devicePlatform, "web") {
 		hardCap := deviceCreatedAt.UTC().Add(7 * 24 * time.Hour)
 		if !now.Before(hardCap) {
-			return "", "", ErrTokenExpired
+			return "", "", 0, ErrTokenExpired
 		}
 		if newToken.ExpiresAt.UTC().After(hardCap) {
 			newToken.ExpiresAt = hardCap
@@ -600,10 +741,10 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 
 	tag, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked = TRUE WHERE id = $1 AND revoked = FALSE`, tokenID)
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	if tag.RowsAffected() == 0 {
-		return "", "", ErrTokenRevoked
+		return "", "", 0, ErrTokenRevoked
 	}
 
 	newToken.UserID = userID
@@ -613,18 +754,18 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 		INSERT INTO refresh_tokens (id, user_id, device_id, token_hash, expires_at, revoked, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`, newToken.ID, newToken.UserID, newToken.DeviceID, newToken.TokenHash, newToken.ExpiresAt.UTC(), newToken.Revoked, newToken.CreatedAt.UTC()); err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 
 	if _, err := tx.Exec(ctx, `UPDATE devices SET last_seen_at = $1 WHERE id = $2`, now, deviceID); err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 
-	return userID, deviceID, nil
+	return userID, deviceID, deviceTokenVersion, nil
 }
 
 func (s *PostgresStore) PushSyncItems(ctx context.Context, userID string, items []models.SyncPushItem) (*models.SyncPushResponse, error) {

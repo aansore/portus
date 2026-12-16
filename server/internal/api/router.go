@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aansore/portus/server/internal/auth"
 	"github.com/aansore/portus/server/internal/config"
@@ -45,6 +47,11 @@ func NewServer(cfg *config.Config, store storage.Store, opts ...Options) *Server
 	}
 
 	hub := syncpkg.NewHub()
+	hub.SetActivityHook(func(deviceID string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = store.TouchDevice(ctx, deviceID, time.Now().UTC(), cfg.RefreshTokenTTL)
+	})
 	webSSHMgr := webssh.NewManager()
 	onDeviceRevoked := func(userID, deviceID string) {
 		hub.CloseDevice(userID, deviceID)

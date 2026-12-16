@@ -1,6 +1,6 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::{
     crypto::generate_ed25519_keypair,
@@ -371,10 +371,45 @@ pub async fn sftp_list_dir(
 
 #[tauri::command]
 pub async fn sftp_list_local_dir(
+    app: AppHandle,
     state: State<'_, AppState>,
     path: Option<String>,
 ) -> Result<SftpListResult> {
-    state.sftp.list_local_dir(path)
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        if let Ok(p) = app.path().document_dir() {
+            candidates.push(p);
+        }
+        if let Ok(p) = app.path().download_dir() {
+            candidates.push(p);
+        }
+        candidates.push(state.storage.data_dir().join("sftp_files"));
+        if let Ok(p) = app.path().app_cache_dir() {
+            candidates.push(p);
+        }
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if let Some(p) = dirs::home_dir() {
+            candidates.push(p);
+        }
+        if let Ok(p) = app.path().home_dir() {
+            candidates.push(p);
+        }
+        if let Ok(p) = app.path().document_dir() {
+            candidates.push(p);
+        }
+        if let Ok(p) = app.path().download_dir() {
+            candidates.push(p);
+        }
+        if let Ok(p) = std::env::current_dir() {
+            candidates.push(p);
+        }
+        candidates.push(state.storage.data_dir().join("sftp_files"));
+        candidates.push(PathBuf::from("/"));
+    }
+    state.sftp.list_local_dir(path, &candidates)
 }
 
 #[tauri::command]

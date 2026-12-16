@@ -58,8 +58,8 @@ flowchart TB
 3. **Closed Public Registration & Admin Control**: Public self-registration is **disabled by default** (`ALLOW_PUBLIC_REGISTRATION=false`) to keep private deployments invite-only. Administrators create/manage accounts, assign roles (`admin` / `user`), reset passwords, and disable users or revoke/delete devices in real time.
 4. **Device Management, Session Persistence & Revocation**:
    - **Web App**: Supports an `HttpOnly` refresh cookie valid up to **7 days** across page reloads plus configurable inactivity lock timeout (requiring only the Master Password to re-unlock inside the 7-day window, and full sign-in after 7 days).
-   - **Desktop & Mobile**: Supports configurable auto-lock timeout across app restarts (including Never Lock or Lock on Exit) and permanently persists the Sync Server URL.
-   - **Instant Revocation**: Revoking a device or disabling a user invalidates JWT/refresh tokens, closes live WebSocket Sync & WebSSH/SFTP sessions, and forces the affected device back to full Email + Master Password sign-in. Revoked device records can also be permanently deleted.
+   - **Desktop & Mobile**: Access & refresh tokens use a **30-day (`720h`) sliding inactivity timeout** — actively used clients stay signed in, while devices inactive for over 30 days require re-authentication. Also supports configurable auto-lock timeout across app restarts (including Never Lock or Lock on Exit) and permanently persists the Sync Server URL.
+   - **Single Session per Device Name & Instant Revocation**: Each account keeps at most one active record per normalized device name in **Authorized Devices**; re-signing in from the same device name refreshes that entry and immediately invalidates older tokens/WebSockets. Revoking a device or disabling a user also terminates active sessions immediately, and revoked entries can be permanently deleted.
 
 ---
 
@@ -228,11 +228,13 @@ cp .env.example .env
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.2`） |
+| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.3`） |
 | `PORTUS_ENV` | `production` | 运行环境；`production` 下强制校验 `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | 宿主机监听地址；**直接 IP/局域网访问填 `0.0.0.0`**，本机前置 Caddy/Nginx 反代建议填 `127.0.0.1` |
 | `PORT` | `8080` | **宿主机对外映射端口**（默认 `8080`，可按需修改如 `18080`；容器内始终监听 `8080` 并兼听 `$PORT`） |
 | `JWT_SECRET` | **必填** | JWT 签名密钥；执行 `openssl rand -hex 32` 生成 64 位随机十六进制字符串填入 |
+| `ACCESS_TOKEN_TTL` | `720h` | 原生端（桌面/移动）访问令牌与不活跃过期阈值（默认 `720h` = 30 天滑动活跃续期；Web 端强制上限 7 天） |
+| `REFRESH_TOKEN_TTL` | `720h` | 刷新令牌默认有效期与不活跃过期时间（`720h` = 30 天，活跃使用自动顺延） |
 | `ALLOW_PUBLIC_REGISTRATION` | `false` | 是否允许公开自助注册；**私有部署默认关闭 (`false`)**，由管理员后台添加账号 |
 | `ADMIN_EMAIL` | `admin@portus.local` | 默认管理员邮箱；若库中尚无管理员，启动时自动创建该管理员（或将匹配该邮箱的既有用户提升为管理员） |
 | `ADMIN_PASSWORD` | 空（自动生成） | 可选初始管理员密码；若留空且首次创建管理员，将在启动日志中**一次性打印随机 18 位强密码** |
@@ -421,7 +423,7 @@ JWT_SECRET=$(openssl rand -hex 32) \
    - 若服务端 `ALLOW_PUBLIC_REGISTRATION=false`，公开注册将返回 `403 public registration is disabled by server administrator` 提示，请使用管理员创建的账号通过 **Sign In & Pull** 登录。
 
 4. **Docker 运行报 `sqlite: unable to open database file: out of memory (14)`**
-   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.2` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
+   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.3` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
 
 ---
 

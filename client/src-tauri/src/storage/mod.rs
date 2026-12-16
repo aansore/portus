@@ -117,6 +117,10 @@ impl VaultStorage {
         })
     }
 
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.data_dir
+    }
+
     fn meta_path(&self) -> PathBuf {
         self.data_dir.join(VAULT_META_FILE)
     }

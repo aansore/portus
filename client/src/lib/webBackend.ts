@@ -42,7 +42,7 @@ import type {
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.2.2";
+const APP_VERSION = "0.2.3";
 
 const WEB_SESSION_KEY = "portus_web_session_v1";
 const WEB_LOCK_TIMEOUT_KEY = "portus_web_lock_timeout_minutes_v1";

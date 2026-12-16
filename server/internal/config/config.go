@@ -66,7 +66,7 @@ func Load() (*Config, error) {
 		log.Println("WARNING: JWT_SECRET is set to the example placeholder value; replace it immediately with `openssl rand -hex 32`")
 	}
 
-	accessTTL, err := parseDurationEnv("ACCESS_TOKEN_TTL", 15*time.Minute)
+	accessTTL, err := parseDurationEnv("ACCESS_TOKEN_TTL", 720*time.Hour)
 	if err != nil {
 		return nil, err
 	}

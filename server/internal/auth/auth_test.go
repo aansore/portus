@@ -48,7 +48,7 @@ func TestJWTSigningAndAlgProtection(t *testing.T) {
 	defer store.Close()
 
 	svc := auth.NewService(store, "unit-test-secret", 15*time.Minute, 24*time.Hour, nil)
-	tok, err := svc.SignAccessToken("user-1", "dev-1")
+	tok, err := svc.SignAccessToken("user-1", "dev-1", 1)
 	if err != nil {
 		t.Fatalf("SignAccessToken: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestJWTSigningAndAlgProtection(t *testing.T) {
 
 	// Expired token must be rejected
 	expiredSvc := auth.NewService(store, "unit-test-secret", -1*time.Minute, 24*time.Hour, nil)
-	expTok, err := expiredSvc.SignAccessToken("user-1", "dev-1")
+	expTok, err := expiredSvc.SignAccessToken("user-1", "dev-1", 1)
 	if err != nil {
 		t.Fatalf("SignAccessToken expired: %v", err)
 	}
@@ -133,12 +133,12 @@ func TestExpiredRefreshTokenRejected(t *testing.T) {
 		t.Fatalf("CreateUserWithDeviceAndToken: %v", err)
 	}
 
-	_, _, err = store.RotateRefreshToken(t.Context(), "expired-hash", models.RefreshToken{
+	_, _, _, err = store.RotateRefreshToken(t.Context(), "expired-hash", models.RefreshToken{
 		ID:        "rt2",
 		TokenHash: "new-hash",
 		ExpiresAt: now.Add(time.Hour),
 		CreatedAt: now,
-	})
+	}, 24*time.Hour)
 	if err != storage.ErrTokenExpired {
 		t.Fatalf("expected ErrTokenExpired, got %v", err)
 	}
@@ -890,5 +890,175 @@ func TestWebCookieSessionAndPermanentDeviceDeletion(t *testing.T) {
 	admDelRev, _ := doAuthJSON(t, app, http.MethodDelete, "/api/v1/admin/users/"+nativeAuth2.UserID+"/devices/"+dev3.DeviceID+"/permanent", nil, nativeAuth2.AccessToken)
 	if admDelRev.StatusCode != http.StatusNoContent {
 		t.Fatalf("expected 204 admin deleting revoked device, got %d", admDelRev.StatusCode)
+	}
+}
+
+func TestLoginDeviceDeduplicationAndInactivityExpiry(t *testing.T) {
+	store, err := storage.NewSQLiteStore(t.Context(), ":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	defer store.Close()
+
+	var hookEvents []string
+	inactivityTTL := 720 * time.Hour // 30 days
+	svc := auth.NewService(
+		store,
+		"test-secret-0123456789abcdef",
+		inactivityTTL,
+		inactivityTTL,
+		func(userID, deviceID string) {
+			hookEvents = append(hookEvents, userID+":"+deviceID)
+		},
+		auth.WithAllowPublicRegistration(false),
+	)
+
+	app := fiber.New()
+	app.Post("/api/v1/auth/kdf-params", svc.GetKdfParams)
+	app.Post("/api/v1/auth/login", svc.Login)
+	app.Post("/api/v1/auth/refresh", svc.Refresh)
+	app.Get("/api/v1/auth/me", svc.RequireAuth(false), svc.GetMe)
+	app.Get("/api/v1/devices", svc.RequireAuth(false), svc.ListDevices)
+	app.Delete("/api/v1/devices/:id", svc.RequireAuth(false), svc.RevokeDevice)
+
+	if _, _, err := auth.EnsureAdminUser(t.Context(), store, "ops@portus.local", "OpsSecret123!"); err != nil {
+		t.Fatalf("EnsureAdminUser: %v", err)
+	}
+	_, kdfRaw := doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/kdf-params", models.KdfParamsRequest{Email: "ops@portus.local"}, "")
+	var kdf models.KdfParamsResponse
+	_ = json.Unmarshal(kdfRaw, &kdf)
+	saltBytes, _ := base64.StdEncoding.DecodeString(kdf.KdfSalt)
+	verifier, _ := auth.DeriveAuthVerifier("OpsSecret123!", saltBytes, kdf.KdfParams)
+
+	// 1. First login for native device -> 30d ExpiresIn
+	resp, raw := doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/login", models.LoginRequest{
+		Email:        "ops@portus.local",
+		AuthVerifier: verifier,
+		DeviceName:   " My-Phone ",
+		Platform:     "android",
+	}, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("first login failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var login1 models.AuthResponse
+	_ = json.Unmarshal(raw, &login1)
+	if login1.ExpiresIn != int64(inactivityTTL.Seconds()) {
+		t.Fatalf("expected 30d ExpiresIn (%d), got %d", int64(inactivityTTL.Seconds()), login1.ExpiresIn)
+	}
+
+	// 2. Re-login with same device name (different case/whitespace) -> reuses device_id, bumps token_version, invalidates old tokens
+	resp, raw = doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/login", models.LoginRequest{
+		Email:        "ops@portus.local",
+		AuthVerifier: verifier,
+		DeviceName:   "my-phone",
+		Platform:     "android",
+	}, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("second login failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var login2 models.AuthResponse
+	_ = json.Unmarshal(raw, &login2)
+	if login2.DeviceID != login1.DeviceID {
+		t.Fatalf("expected reused DeviceID %q, got %q", login1.DeviceID, login2.DeviceID)
+	}
+	if len(hookEvents) != 1 || hookEvents[0] != login1.UserID+":"+login1.DeviceID {
+		t.Fatalf("expected onDeviceRevoked hook on device takeover, got %+v", hookEvents)
+	}
+
+	// Old JWT & old refresh token must fail 401
+	oldMeResp, oldMeRaw := doAuthJSON(t, app, http.MethodGet, "/api/v1/auth/me", nil, login1.AccessToken)
+	if oldMeResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for superseded JWT, got %d: %s", oldMeResp.StatusCode, string(oldMeRaw))
+	}
+	oldRefResp, _ := doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/refresh", models.RefreshRequest{
+		RefreshToken: login1.RefreshToken,
+	}, "")
+	if oldRefResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for superseded refresh token, got %d", oldRefResp.StatusCode)
+	}
+
+	// New JWT works & device list still has 1 entry
+	devsResp, devsRaw := doAuthJSON(t, app, http.MethodGet, "/api/v1/devices", nil, login2.AccessToken)
+	if devsResp.StatusCode != http.StatusOK {
+		t.Fatalf("list devices failed: %d %s", devsResp.StatusCode, string(devsRaw))
+	}
+	var devList models.DevicesResponse
+	_ = json.Unmarshal(devsRaw, &devList)
+	if len(devList.Devices) != 1 || devList.Devices[0].ID != login2.DeviceID || devList.Devices[0].Name != "my-phone" {
+		t.Fatalf("expected single deduplicated device entry, got %+v", devList.Devices)
+	}
+
+	// Refresh rotation works and keeps valid token_version
+	rotResp, rotRaw := doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/refresh", models.RefreshRequest{
+		RefreshToken: login2.RefreshToken,
+	}, "")
+	if rotResp.StatusCode != http.StatusOK {
+		t.Fatalf("refresh after dedup failed: %d %s", rotResp.StatusCode, string(rotRaw))
+	}
+	var rotBody models.RefreshResponse
+	_ = json.Unmarshal(rotRaw, &rotBody)
+	meAfterRot, _ := doAuthJSON(t, app, http.MethodGet, "/api/v1/auth/me", nil, rotBody.AccessToken)
+	if meAfterRot.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 /auth/me with rotated token, got %d", meAfterRot.StatusCode)
+	}
+
+	// 3. Revoke device, then re-login with same name -> reactivates single row
+	revResp, _ := doAuthJSON(t, app, http.MethodDelete, "/api/v1/devices/"+login2.DeviceID, nil, rotBody.AccessToken)
+	if revResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("revoke failed: %d", revResp.StatusCode)
+	}
+	resp, raw = doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/login", models.LoginRequest{
+		Email:        "ops@portus.local",
+		AuthVerifier: verifier,
+		DeviceName:   "My-Phone",
+		Platform:     "android",
+	}, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-login after revoke failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var login3 models.AuthResponse
+	_ = json.Unmarshal(raw, &login3)
+	if login3.DeviceID != login1.DeviceID {
+		t.Fatalf("expected reactivated DeviceID %q, got %q", login1.DeviceID, login3.DeviceID)
+	}
+	devsResp, devsRaw = doAuthJSON(t, app, http.MethodGet, "/api/v1/devices", nil, login3.AccessToken)
+	if devsResp.StatusCode != http.StatusOK {
+		t.Fatalf("list devices after reactivation failed: %d", devsResp.StatusCode)
+	}
+	_ = json.Unmarshal(devsRaw, &devList)
+	if len(devList.Devices) != 1 || devList.Devices[0].Revoked {
+		t.Fatalf("expected 1 unrevoked device after re-login, got %+v", devList.Devices)
+	}
+
+	// 4. Web login respects 7d hard cap even when server AccessTokenTTL=30d
+	webResp, webRaw := doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/login", models.LoginRequest{
+		Email:        "ops@portus.local",
+		AuthVerifier: verifier,
+		DeviceName:   "Web Console",
+		Platform:     "web",
+	}, "")
+	if webResp.StatusCode != http.StatusOK {
+		t.Fatalf("web login failed: %d %s", webResp.StatusCode, string(webRaw))
+	}
+	var webAuth models.AuthResponse
+	_ = json.Unmarshal(webRaw, &webAuth)
+	if webAuth.ExpiresIn > int64(auth.WebSessionMaxTTL.Seconds()) {
+		t.Fatalf("expected web ExpiresIn <= 7d (%d), got %d", int64(auth.WebSessionMaxTTL.Seconds()), webAuth.ExpiresIn)
+	}
+
+	// 5. Native device idle >30 days expires both RequireAuth (JWT) and Refresh
+	staleAt := time.Now().UTC().Add(-(inactivityTTL + 2*time.Minute))
+	if err := store.TouchDevice(t.Context(), login3.DeviceID, staleAt, 0); err != nil {
+		t.Fatalf("TouchDevice stale: %v", err)
+	}
+	staleMeResp, staleMeRaw := doAuthJSON(t, app, http.MethodGet, "/api/v1/auth/me", nil, login3.AccessToken)
+	if staleMeResp.StatusCode != http.StatusUnauthorized || !strings.Contains(string(staleMeRaw), "inactivity") {
+		t.Fatalf("expected 401 inactivity expiry on /auth/me, got %d: %s", staleMeResp.StatusCode, string(staleMeRaw))
+	}
+	staleRefResp, _ := doAuthJSON(t, app, http.MethodPost, "/api/v1/auth/refresh", models.RefreshRequest{
+		RefreshToken: login3.RefreshToken,
+	}, "")
+	if staleRefResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 inactivity expiry on /auth/refresh, got %d", staleRefResp.StatusCode)
 	}
 }

@@ -443,25 +443,25 @@ func TestSQLiteDeleteDeviceAndWebSevenDayCap(t *testing.T) {
 		ExpiresAt: now.Add(24 * time.Hour),
 		CreatedAt: now,
 	}
-	if err := store.CreateDeviceAndToken(t.Context(), expiredWebDev, expiredRT); err != nil {
-		t.Fatalf("CreateDeviceAndToken expired web: %v", err)
+	if _, _, err := store.UpsertDeviceAndToken(t.Context(), expiredWebDev, expiredRT); err != nil {
+		t.Fatalf("UpsertDeviceAndToken expired web: %v", err)
 	}
-	if _, _, err := store.RotateRefreshToken(t.Context(), "hash-expired", models.RefreshToken{
+	if _, _, _, err := store.RotateRefreshToken(t.Context(), "hash-expired", models.RefreshToken{
 		ID:        "rt-next",
 		TokenHash: "hash-next",
 		ExpiresAt: now.Add(30 * 24 * time.Hour),
 		CreatedAt: now,
-	}); !errors.Is(err, storage.ErrTokenExpired) {
+	}, 720*time.Hour); !errors.Is(err, storage.ErrTokenExpired) {
 		t.Fatalf("expected ErrTokenExpired after 7d web hard cap, got %v", err)
 	}
 
 	// Valid 6-day-old web device can rotate.
-	if _, _, err := store.RotateRefreshToken(t.Context(), "hash-active", models.RefreshToken{
+	if _, _, _, err := store.RotateRefreshToken(t.Context(), "hash-active", models.RefreshToken{
 		ID:        "rt-rotated",
 		TokenHash: "hash-rotated",
 		ExpiresAt: now.Add(30 * 24 * time.Hour),
 		CreatedAt: now,
-	}); err != nil {
+	}, 720*time.Hour); err != nil {
 		t.Fatalf("expected valid 6d web device refresh to succeed, got %v", err)
 	}
 
@@ -482,5 +482,135 @@ func TestSQLiteDeleteDeviceAndWebSevenDayCap(t *testing.T) {
 	}
 	if len(devs) != 1 || devs[0].ID != "web-active" {
 		t.Fatalf("expected only web-active remaining, got %+v", devs)
+	}
+}
+
+func TestSQLiteMigrationV3DedupAndSlidingTouch(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v2_seed.db")
+	rawDB, err := sql.Open("sqlite", dbPath+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatalf("sql.Open raw v2 seed: %v", err)
+	}
+
+	seedStmts := []string{
+		`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);`,
+		`INSERT INTO schema_migrations (version, applied_at) VALUES (1, '2026-01-01T00:00:00Z'), (2, '2026-01-01T00:00:00Z');`,
+		`CREATE TABLE users (
+			id TEXT PRIMARY KEY,
+			email TEXT NOT NULL UNIQUE,
+			verifier_hash TEXT NOT NULL,
+			kdf_salt TEXT NOT NULL,
+			kdf_memory_kib INTEGER NOT NULL,
+			kdf_iterations INTEGER NOT NULL,
+			kdf_parallelism INTEGER NOT NULL,
+			sync_cursor INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL,
+			role TEXT NOT NULL DEFAULT 'user',
+			disabled INTEGER NOT NULL DEFAULT 0,
+			display_name TEXT NOT NULL DEFAULT '',
+			must_change_password INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE devices (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			platform TEXT NOT NULL,
+			os_version TEXT NOT NULL,
+			app_version TEXT NOT NULL,
+			last_seen_at TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			revoked INTEGER NOT NULL DEFAULT 0
+		);`,
+		`CREATE TABLE refresh_tokens (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+			token_hash TEXT NOT NULL UNIQUE,
+			expires_at TEXT NOT NULL,
+			revoked INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL
+		);`,
+		`CREATE TABLE sync_items (
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			id TEXT NOT NULL,
+			item_type TEXT NOT NULL,
+			ciphertext TEXT NOT NULL,
+			nonce TEXT NOT NULL,
+			version INTEGER NOT NULL,
+			deleted INTEGER NOT NULL DEFAULT 0,
+			updated_at TEXT NOT NULL,
+			server_cursor INTEGER NOT NULL,
+			PRIMARY KEY (user_id, id)
+		);`,
+		`INSERT INTO users (id, email, verifier_hash, kdf_salt, kdf_memory_kib, kdf_iterations, kdf_parallelism, sync_cursor, created_at)
+		 VALUES ('u1', 'dedup@example.com', 'h', 's', 8192, 1, 1, 0, '2026-01-01T00:00:00Z');`,
+		// Revoked device with newest last_seen should lose to active device
+		`INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked)
+		 VALUES ('dev-revoked', 'u1', 'Workstation', 'linux', '', '', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z', 1);`,
+		// Older active duplicate
+		`INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked)
+		 VALUES ('dev-older', 'u1', 'Workstation', 'linux', '', '', '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z', 0);`,
+		// Newest active duplicate (case + whitespace difference) -> should survive
+		`INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked)
+		 VALUES ('dev-newest', 'u1', ' workstation ', 'linux', '', '', '2026-12-12T00:00:00Z', '2026-12-12T00:00:00Z', 0);`,
+		`INSERT INTO refresh_tokens (id, user_id, device_id, token_hash, expires_at, revoked, created_at)
+		 VALUES ('rt-old', 'u1', 'dev-older', 'hash-old', '2026-12-20T00:00:00.000000000Z', 0, '2026-12-10T00:00:00Z'),
+		        ('rt-new', 'u1', 'dev-newest', 'hash-new', '2026-12-20T00:00:00.000000000Z', 0, '2026-12-12T00:00:00Z');`,
+	}
+	for _, stmt := range seedStmts {
+		if _, err := rawDB.Exec(stmt); err != nil {
+			_ = rawDB.Close()
+			t.Fatalf("seed v2 stmt failed: %v\nstmt: %s", err, stmt)
+		}
+	}
+	_ = rawDB.Close()
+
+	// Re-open via NewSQLiteStore to apply migration v3
+	store, err := storage.NewSQLiteStore(t.Context(), dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLiteStore migrate v3: %v", err)
+	}
+	defer store.Close()
+
+	devs, err := store.ListDevicesByUser(t.Context(), "u1")
+	if err != nil {
+		t.Fatalf("ListDevicesByUser: %v", err)
+	}
+	if len(devs) != 1 || devs[0].ID != "dev-newest" || devs[0].TokenVersion != 1 {
+		t.Fatalf("expected only dev-newest with token_version=1, got %+v", devs)
+	}
+
+	// Sliding TouchDevice extends non-web refresh token expiry forward
+	futureSeen := time.Now().UTC().Add(10 * 24 * time.Hour)
+	inactivityTTL := 30 * 24 * time.Hour
+	if err := store.TouchDevice(t.Context(), "dev-newest", futureSeen, inactivityTTL); err != nil {
+		t.Fatalf("TouchDevice sliding: %v", err)
+	}
+
+	checkDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open inspect: %v", err)
+	}
+	defer checkDB.Close()
+
+	var expStr string
+	if err := checkDB.QueryRow(`SELECT expires_at FROM refresh_tokens WHERE id = 'rt-new'`).Scan(&expStr); err != nil {
+		t.Fatalf("query rt-new expires_at: %v", err)
+	}
+	gotExp, err := time.Parse(time.RFC3339Nano, expStr)
+	if err != nil {
+		t.Fatalf("parse expires_at %q: %v", expStr, err)
+	}
+	wantMinExp := futureSeen.Add(inactivityTTL).Add(-time.Second)
+	if gotExp.Before(wantMinExp) {
+		t.Fatalf("expected sliding TouchDevice to extend expires_at >= %v, got %v", wantMinExp, gotExp)
+	}
+
+	// Unique index must block duplicate normalized device name inserts for same user
+	if _, err := checkDB.Exec(`
+		INSERT INTO devices (id, user_id, name, platform, os_version, app_version, last_seen_at, created_at, revoked, token_version)
+		VALUES ('dup', 'u1', 'WORKSTATION', 'linux', '', '', '2026-12-16T00:00:00Z', '2026-12-16T00:00:00Z', 0, 1)
+	`); err == nil {
+		t.Fatalf("expected unique index idx_devices_user_name_unique to reject duplicate insert")
 	}
 }

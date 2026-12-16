@@ -36,17 +36,17 @@ type Store interface {
 	DeleteUser(ctx context.Context, userID string) error
 
 	// Devices & Sessions
-	CreateDeviceAndToken(ctx context.Context, device models.Device, token models.RefreshToken) error
+	UpsertDeviceAndToken(ctx context.Context, device models.Device, token models.RefreshToken) (finalDevice models.Device, replaced bool, err error)
 	GetDevice(ctx context.Context, deviceID string) (*models.Device, error)
 	ListDevicesByUser(ctx context.Context, userID string) ([]models.Device, error)
-	TouchDevice(ctx context.Context, deviceID string, seenAt time.Time) error
+	TouchDevice(ctx context.Context, deviceID string, seenAt time.Time, extendRefreshTTL time.Duration) error
 	RevokeDevice(ctx context.Context, userID, deviceID string) error
 	DeleteDevice(ctx context.Context, userID, deviceID string) error
 	RevokeAllUserDevices(ctx context.Context, userID string) error
 	LogoutDevice(ctx context.Context, userID, deviceID string) error
 
 	// Refresh Token Rotation
-	RotateRefreshToken(ctx context.Context, oldTokenHash string, newToken models.RefreshToken) (userID string, deviceID string, err error)
+	RotateRefreshToken(ctx context.Context, oldTokenHash string, newToken models.RefreshToken, inactivityTTL time.Duration) (userID string, deviceID string, tokenVersion int64, err error)
 
 	// E2EE Sync
 	PushSyncItems(ctx context.Context, userID string, items []models.SyncPushItem) (*models.SyncPushResponse, error)
