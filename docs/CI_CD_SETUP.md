@@ -28,9 +28,9 @@ All signing secrets are **optional** out of the box so forks and contributors ca
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `build-desktop` | If key has passphrase | Passphrase protecting `TAURI_SIGNING_PRIVATE_KEY`. | Passed as empty string when unset (only valid if private key has no password). |
 | `WINDOWS_CERTIFICATE_BASE64` | `build-desktop` (`windows-latest`) | Optional (Authenticode) | Base64-encoded PKCS#12 (`.pfx`) Authenticode certificate (self-signed or CA-issued). | Windows `.msi`/`.exe` installers are produced without Authenticode signatures. |
 | `WINDOWS_CERTIFICATE_PASSWORD` | `build-desktop` (`windows-latest`) | If `.pfx` set | Password protecting `WINDOWS_CERTIFICATE_BASE64`. | Skips Windows Authenticode import if unset. |
-| `MACOS_CERTIFICATE_BASE64` | `build-desktop` (`macos-latest`) | Optional (`.app`/`.dmg` signing) | Base64-encoded `.p12` macOS code-signing certificate (`CN` prefixed with e.g. `Developer ID Application: ...` and an `OU` field). | macOS `.app`/`.dmg` bundles remain unsigned. |
-| `MACOS_CERTIFICATE_PASSWORD` | `build-desktop` (`macos-latest`) | If `.p12` set | Password protecting `MACOS_CERTIFICATE_BASE64`. | Treated as empty password during keychain import. |
-| `MACOS_SIGNING_IDENTITY` | `build-desktop` (`macos-latest`) | If `.p12` set | Exact certificate Common Name (e.g., `Developer ID Application: Portus Self-Signed (PORTUS0001)`). | Derived from imported certificate if omitted. |
+| `MACOS_CERTIFICATE_BASE64` | `build-desktop` (`macos-15` / `macos-15-intel`) | Optional (`.app`/`.dmg` signing) | Base64-encoded `.p12` macOS code-signing certificate (`CN` prefixed with e.g. `Developer ID Application: ...` and an `OU` field). | macOS `.app`/`.dmg` bundles remain unsigned. |
+| `MACOS_CERTIFICATE_PASSWORD` | `build-desktop` (`macos-15` / `macos-15-intel`) | If `.p12` set | Password protecting `MACOS_CERTIFICATE_BASE64`. | Treated as empty password during keychain import. |
+| `MACOS_SIGNING_IDENTITY` | `build-desktop` (`macos-15` / `macos-15-intel`) | If `.p12` set | Exact certificate Common Name (e.g., `Developer ID Application: Portus Self-Signed (PORTUS0001)`). | Derived from imported certificate if omitted. |
 | `ANDROID_KEYSTORE_BASE64` | `build-android` | For Play Store / signed APK | Base64-encoded Java keystore (`.keystore` / `.jks`) used by `zipalign`/`apksigner` and `jarsigner`. | Publishes `Portus_<version>_universal-unsigned.apk` and `.aab`. |
 | `ANDROID_KEYSTORE_PASSWORD` | `build-android` | If keystore set | Password for the Android keystore file (`-storepass`). | Treated as unsigned build if missing. |
 | `ANDROID_KEY_ALIAS` | `build-android` | If keystore set | Key alias inside the Android keystore (e.g., `portus`). | Treated as unsigned build if missing. |
@@ -109,7 +109,7 @@ During CI execution with Apple signing secrets, `build-ios` imports the certific
 
 #### Self-Signing the Unsigned iOS `.ipa`
 
-When Apple signing secrets are omitted, `build-ios` runs `npx tauri ios build --target aarch64 --no-sign --archive-only --ci` (with an `xcodebuild archive ... CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO` fallback) on `macos-latest`, strips any `_CodeSignature`/`embedded.mobileprovision` metadata, packages `Payload/Portus.app`, and publishes **`Portus_<version>_ios_unsigned.ipa`** (arm64, iOS 15.0+) to the GitHub Release.
+When Apple signing secrets are omitted, `build-ios` runs `npx tauri ios build --target aarch64 --no-sign --archive-only --ci` (with an `xcodebuild archive ... CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO` fallback) on `macos-15`, strips any `_CodeSignature`/`embedded.mobileprovision` metadata, packages `Payload/Portus.app`, and publishes **`Portus_<version>_ios_unsigned.ipa`** (arm64, iOS 15.0+) to the GitHub Release.
 
 Users can download and self-sign `Portus_<version>_ios_unsigned.ipa` with their own Apple ID or enterprise certificate using standard iOS sideloading / re-signing tools:
 - **Free Personal Apple ID (7-day renewable)**: [AltStore](https://altstore.io/), [SideStore](https://sidestore.io/), or [Sideloadly](https://sideloadly.io/)

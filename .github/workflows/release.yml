@@ -148,10 +148,10 @@ jobs:
             platform: windows-latest
             args: ''
           - label: macOS Apple Silicon
-            platform: macos-latest
+            platform: macos-15
             args: '--target aarch64-apple-darwin'
           - label: macOS Intel
-            platform: macos-latest
+            platform: macos-15-intel
             args: '--target x86_64-apple-darwin'
     steps:
       - name: Checkout repository
@@ -209,7 +209,7 @@ jobs:
       - name: Set up Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ startsWith(matrix.platform, 'macos-') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
@@ -286,9 +286,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          APPLE_CERTIFICATE: ${{ matrix.platform == 'macos-latest' && secrets.MACOS_CERTIFICATE_BASE64 || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ matrix.platform == 'macos-latest' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ matrix.platform == 'macos-latest' && secrets.MACOS_SIGNING_IDENTITY || '' }}
+          APPLE_CERTIFICATE: ${{ startsWith(matrix.platform, 'macos-') && secrets.MACOS_CERTIFICATE_BASE64 || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ startsWith(matrix.platform, 'macos-') && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ startsWith(matrix.platform, 'macos-') && secrets.MACOS_SIGNING_IDENTITY || '' }}
           APPIMAGE_EXTRACT_AND_RUN: 1
         with:
           projectPath: client
@@ -456,7 +456,7 @@ jobs:
   build-ios:
     name: iOS (.ipa)
     needs: prepare-release
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - name: Check Apple iOS signing secrets
         id: apple_signing
