@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { terminalResize, terminalWrite } from "../lib/tauri";
+import { TerminalKeyRepeatController } from "../lib/keyRepeat";
 import { terminalStreamHub } from "../lib/terminalStreamHub";
 import { usePortusStore } from "../store/usePortusStore";
 import { getTerminalTheme } from "../themes/terminalThemes";
@@ -124,6 +125,16 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     term.loadAddon(webLinksAddon);
     term.open(el);
 
+    const keyRepeat = new TerminalKeyRepeatController({
+      canContinue: () =>
+        typeof document === "undefined" ||
+        (!document.hidden &&
+          (!term.textarea || document.activeElement === term.textarea)),
+      onRepeat: (payload) => {
+        void terminalWrite(sessionId, payload);
+      },
+    });
+
     try {
       const webgl = new WebglAddon();
       webgl.onContextLoss(() => {
@@ -170,7 +181,10 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       const payload =
         ctrl || alt ? applyTerminalModifiers(raw, ctrl, alt) : raw;
       if (ctrl || alt) {
+        keyRepeat.cancel();
         consumeModifiersRef.current();
+      } else {
+        keyRepeat.noteTerminalData(raw);
       }
       void terminalWrite(sessionId, payload);
     });
@@ -190,6 +204,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         ev.key.toLowerCase() === "f"
       ) {
         ev.preventDefault();
+        keyRepeat.cancel();
         setSearchOpen(true);
         return false;
       }
@@ -199,6 +214,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         ev.shiftKey &&
         ev.key.toLowerCase() === "c"
       ) {
+        keyRepeat.cancel();
         const text = term.getSelection();
         if (text) {
           navigator.clipboard?.writeText(text).catch(() => {});
@@ -207,6 +223,41 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       }
       return true;
     });
+
+    const helperTextarea = term.textarea ?? null;
+    const handleTextareaKeyDown = (ev: KeyboardEvent) => {
+      keyRepeat.handleKeyDown(ev);
+    };
+    const handleCompositionStart = () => {
+      keyRepeat.handleCompositionStart();
+    };
+    const handleCompositionEnd = () => {
+      keyRepeat.handleCompositionEnd();
+    };
+    const handleTextareaBlur = () => {
+      keyRepeat.cancel();
+    };
+    const handleWindowKeyUp = (ev: KeyboardEvent) => {
+      keyRepeat.handleKeyUp(ev);
+    };
+    const handleWindowBlur = () => {
+      keyRepeat.cancel();
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        keyRepeat.cancel();
+      }
+    };
+
+    if (helperTextarea) {
+      helperTextarea.addEventListener("keydown", handleTextareaKeyDown, true);
+      helperTextarea.addEventListener("compositionstart", handleCompositionStart);
+      helperTextarea.addEventListener("compositionend", handleCompositionEnd);
+      helperTextarea.addEventListener("blur", handleTextareaBlur);
+    }
+    window.addEventListener("keyup", handleWindowKeyUp, true);
+    window.addEventListener("blur", handleWindowBlur);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     const unsubscribeStream = terminalStreamHub.subscribe(
       sessionId,
@@ -250,8 +301,21 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       if (settleTimer !== undefined) {
         window.clearTimeout(settleTimer);
       }
+      if (helperTextarea) {
+        helperTextarea.removeEventListener("keydown", handleTextareaKeyDown, true);
+        helperTextarea.removeEventListener(
+          "compositionstart",
+          handleCompositionStart
+        );
+        helperTextarea.removeEventListener("compositionend", handleCompositionEnd);
+        helperTextarea.removeEventListener("blur", handleTextareaBlur);
+      }
+      window.removeEventListener("keyup", handleWindowKeyUp, true);
+      window.removeEventListener("blur", handleWindowBlur);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("portus:viewport-change", handleViewportChange);
       window.removeEventListener("portus:focus-terminal", handleFocusTerminal);
+      keyRepeat.dispose();
       resizeObserver.disconnect();
       unsubscribeStream();
       dataDisp.dispose();

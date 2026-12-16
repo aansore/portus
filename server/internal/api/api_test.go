@@ -1084,4 +1084,75 @@ func TestWebCookieSessionAndDeleteDevice(t *testing.T) {
 	}
 }
 
+func TestConcurrentCrossDevicePushPreservesInterleavedPull(t *testing.T) {
+	srv := setupTestServer(t)
 
+	if _, _, err := auth.EnsureAdminUser(t.Context(), srv.Store, "admin@portus.local", "AdminPass123!"); err != nil {
+		t.Fatalf("EnsureAdminUser: %v", err)
+	}
+
+	// Admin signs in from two independent devices (Desktop & Phone).
+	devA, _ := loginWithPassword(t, srv, "admin@portus.local", "AdminPass123!", "Desktop-A", "macos")
+	devB, _ := loginWithPassword(t, srv, "admin@portus.local", "AdminPass123!", "Phone-B", "ios")
+
+	now := time.Now().UTC()
+
+	// Device B pushes host-b1 first -> server_cursor = 1.
+	resp, raw := doJSON(t, srv, http.MethodPost, "/api/v1/sync/push", models.SyncPushRequest{
+		Items: []models.SyncPushItem{
+			{
+				ID:         "host-b1",
+				ItemType:   models.ItemTypeHost,
+				Ciphertext: "ct-b1",
+				Nonce:      "nonce-b1",
+				Version:    1,
+				Deleted:    false,
+				UpdatedAt:  now,
+			},
+		},
+	}, devB.AccessToken)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("devB push failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// Device A still has cursor 0 locally and pushes host-a1 -> server_cursor = 2.
+	resp, raw = doJSON(t, srv, http.MethodPost, "/api/v1/sync/push", models.SyncPushRequest{
+		Items: []models.SyncPushItem{
+			{
+				ID:         "host-a1",
+				ItemType:   models.ItemTypeHost,
+				Ciphertext: "ct-a1",
+				Nonce:      "nonce-a1",
+				Version:    1,
+				Deleted:    false,
+				UpdatedAt:  now.Add(time.Second),
+			},
+		},
+	}, devA.AccessToken)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("devA push failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var pushAResp models.SyncPushResponse
+	if err := json.Unmarshal(raw, &pushAResp); err != nil {
+		t.Fatalf("unmarshal pushAResp: %v", err)
+	}
+	if pushAResp.ServerCursor != 2 || len(pushAResp.Accepted) != 1 {
+		t.Fatalf("unexpected devA push response: %+v", pushAResp)
+	}
+
+	// Pulling from Device A's previous cursor (0) must return BOTH host-b1 (cursor 1) and host-a1 (cursor 2).
+	resp, raw = doJSON(t, srv, http.MethodGet, "/api/v1/sync/pull?since=0&limit=50", nil, devA.AccessToken)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("devA pull failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var pullResp models.SyncPullResponse
+	if err := json.Unmarshal(raw, &pullResp); err != nil {
+		t.Fatalf("unmarshal pullResp: %v", err)
+	}
+	if pullResp.ServerCursor != 2 || len(pullResp.Items) != 2 {
+		t.Fatalf("expected 2 items at cursor 2, got %+v", pullResp)
+	}
+	if pullResp.Items[0].ID != "host-b1" || pullResp.Items[1].ID != "host-a1" {
+		t.Fatalf("expected [host-b1, host-a1] in cursor order, got %+v", pullResp.Items)
+	}
+}

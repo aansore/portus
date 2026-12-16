@@ -15,6 +15,7 @@ import {
   localPtyOpen,
   moshConnect,
   onSftpProgress,
+  onSyncStatus,
   onSyncUpdated,
   onTerminalData,
   onTerminalStatus,
@@ -252,6 +253,7 @@ interface PortusStore {
   // Lifecycle & navigation
   bootstrap: () => Promise<void>;
   refreshAllData: () => Promise<void>;
+  refreshVaultEntities: () => Promise<void>;
   refreshVaultStatus: () => Promise<void>;
   setupVault: (masterPassword: string) => Promise<void>;
   unlockVault: (masterPassword: string) => Promise<void>;
@@ -278,6 +280,7 @@ interface PortusStore {
   stopTunnel: (ruleId: string) => Promise<void>;
   saveSettings: (settings: AppSettings) => Promise<void>;
   triggerSyncNow: () => Promise<void>;
+  backgroundSync: () => Promise<void>;
   refreshSyncState: () => Promise<void>;
 
   // Terminal & split-pane actions
@@ -389,6 +392,10 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       }));
     });
 
+    await onSyncStatus((status) => {
+      set({ syncStatus: status });
+    });
+
     await onSyncUpdated(async (res) => {
       const latestSyncStatus = await fetchSyncStatus().catch(() => null);
       set((state) => ({
@@ -397,10 +404,11 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           lastSyncedAt: res.syncedAt,
           serverCursor: res.serverCursor,
           syncing: false,
+          lastError: null,
         },
       }));
       if (res.pulled > 0 || res.conflictsResolved > 0) {
-        await get().refreshAllData();
+        await get().refreshVaultEntities();
       }
     });
   };
@@ -657,6 +665,37 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           title: "Failed to load vault data",
           message: err instanceof Error ? err.message : String(err),
         });
+      }
+    },
+
+    refreshVaultEntities: async () => {
+      try {
+        const [hosts, groups, keys, snippets, tunnels, settings] =
+          await Promise.all([
+            hostList(),
+            groupList(),
+            keyList(),
+            snippetList(),
+            tunnelRuleList(),
+            settingsGet().catch(() => get().settings),
+          ]);
+        set({
+          hosts,
+          groups,
+          keys,
+          snippets,
+          tunnels,
+          settings: {
+            ...DEFAULT_SETTINGS,
+            ...settings,
+            virtualKeyboardKeys:
+              settings.virtualKeyboardKeys?.length > 0
+                ? settings.virtualKeyboardKeys
+                : DEFAULT_SETTINGS.virtualKeyboardKeys,
+          },
+        });
+      } catch {
+        // Ignore transient read errors if vault locked concurrently.
       }
     },
 
@@ -933,6 +972,18 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           title: "Sync failed",
           message: msg,
         });
+      }
+    },
+
+    backgroundSync: async () => {
+      const { vaultStatus, syncStatus } = get();
+      if (!vaultStatus.unlocked || !syncStatus.loggedIn || syncStatus.syncing) {
+        return;
+      }
+      try {
+        await syncNow();
+      } catch {
+        // Silent catch: errors remain visible in syncStatus.lastError via sync:status
       }
     },
 

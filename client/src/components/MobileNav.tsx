@@ -1,12 +1,14 @@
 import React, { useState } from "react";
 import {
   Anchor,
+  Cloud,
   Code2,
   FolderSync,
   KeyRound,
   Lock,
   MoreHorizontal,
   Network,
+  RefreshCw,
   Search,
   Server,
   Settings,
@@ -23,6 +25,8 @@ export const MobileHeader: React.FC = () => {
   const setCommandPaletteOpen = usePortusStore((s) => s.setCommandPaletteOpen);
   const openLocalTerminal = usePortusStore((s) => s.openLocalTerminal);
   const lockVault = usePortusStore((s) => s.lockVault);
+  const triggerSyncNow = usePortusStore((s) => s.triggerSyncNow);
+  const syncStatus = usePortusStore((s) => s.syncStatus);
   const activeSection = usePortusStore((s) => s.activeSection);
   const isTauri = isTauriRuntime();
 
@@ -48,6 +52,39 @@ export const MobileHeader: React.FC = () => {
         </span>
       </div>
       <div className="flex items-center gap-1">
+        {syncStatus.loggedIn && (
+          <button
+            type="button"
+            onClick={() => void triggerSyncNow()}
+            disabled={syncStatus.syncing}
+            className="relative rounded-lg p-2 text-slate-300 active:bg-slate-800 disabled:opacity-60"
+            aria-label="Sync E2EE Vault"
+            title={
+              syncStatus.lastError
+                ? `Sync error: ${syncStatus.lastError}`
+                : syncStatus.wsConnected
+                  ? "Live E2EE sync connected (tap to sync now)"
+                  : "Tap to sync encrypted vault now"
+            }
+          >
+            {syncStatus.syncing ? (
+              <RefreshCw className="h-4 w-4 animate-spin text-sky-400" />
+            ) : (
+              <Cloud
+                className={`h-4 w-4 ${
+                  syncStatus.lastError
+                    ? "text-amber-400"
+                    : syncStatus.wsConnected
+                      ? "text-emerald-400"
+                      : "text-slate-300"
+                }`}
+              />
+            )}
+            {syncStatus.wsConnected && !syncStatus.syncing && (
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            )}
+          </button>
+        )}
         {isTauri && (
           <button
             type="button"

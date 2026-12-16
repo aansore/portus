@@ -70,9 +70,9 @@ flowchart TB
 | **Licensing & Hosting** | Open-source, self-hosted Go server (SQLite or PostgreSQL) | Proprietary SaaS cloud sync (paid tiers) |
 | **Bundled Web App** | Included in Docker image at `/` (WebSocket SSH terminal, SFTP, Snippets, Keys, Admin) | Paid / Cloud web client |
 | **Access Control** | Private-first: closed public registration + Admin User/Device Management UI | Team plans |
-| **Vault Encryption** | Local SQLCipher + client-side AES-256-GCM E2EE sync | Cloud E2EE sync (proprietary) |
+| **Vault Encryption & Sync** | Local SQLCipher + client-side AES-256-GCM E2EE sync with debounced push & WebSocket live sync | Cloud E2EE sync (proprietary) |
 | **Remote Device Revocation** | Built-in per-device JWT/refresh & live WS/SSH invalidation | Paid plans |
-| **Terminal Engine** | `xterm.js` (WebGL + Canvas fallback), 6 classic themes, bundled fonts (`JetBrains Mono`, `Source Code Pro`, `Hack`, `Fira Code`, `IBM Plex Mono`), search, clickable links | Custom terminal renderer |
+| **Terminal Engine** | `xterm.js` (WebGL + Canvas fallback), 6 classic themes, bundled fonts (`JetBrains Mono`, `Source Code Pro`, `Hack`, `Fira Code`, `IBM Plex Mono`), search, clickable links, long-press key repeat (incl. macOS press-and-hold override & mobile hold-to-repeat) | Custom terminal renderer |
 | **Split Panes & Broadcast** | Unlimited recursive horizontal/vertical splits + multi-session broadcast bar | Paid plans |
 | **Local Terminal** | Built-in desktop local shell (`portable-pty`) | Paid plans |
 | **SSH Authentication** | Password, Ed25519/RSA/ECDSA keys, certificates, SSH agent forwarding | Yes |
@@ -112,7 +112,8 @@ portus/
 │   ├── tsconfig.node.json
 │   ├── vite.config.ts
 │   ├── scripts/
-│   │   └── patch-android-ime.mjs        # Android edge-to-edge IME WindowInsets resize & JS bridge
+│   │   ├── patch-android-ime.mjs        # Android edge-to-edge IME WindowInsets resize & JS bridge
+│   │   └── test-key-repeat.mjs          # Unit tests for TerminalKeyRepeatController
 │   ├── src/
 │   │   ├── App.tsx
 │   │   ├── index.css
@@ -137,12 +138,13 @@ portus/
 │   │   │   ├── TransferQueue.tsx        # Chunked SFTP upload/download queue with resume & progress
 │   │   │   ├── UpdateModal.tsx          # In-app desktop update prompt and download progress
 │   │   │   ├── VaultGate.tsx            # Master password unlock, Web 7-day unlock & Sign In & Pull
-│   │   │   ├── VirtualKeyboardBar.tsx   # Customizable mobile terminal virtual key toolbar (IME-docked)
-│   │   │   └── XtermPane.tsx            # xterm.js terminal instance (WebGL/Canvas, search, web-links)
+│   │   │   ├── VirtualKeyboardBar.tsx   # Customizable mobile terminal virtual key toolbar (IME-docked, hold-to-repeat)
+│   │   │   └── XtermPane.tsx            # xterm.js terminal instance (WebGL/Canvas, search, web-links, key repeat)
 │   │   ├── hooks/
 │   │   │   ├── useMobileKeyboard.ts     # Mobile IME & visualViewport tracking
 │   │   │   └── useUpdater.ts
 │   │   ├── lib/
+│   │   │   ├── keyRepeat.ts             # Cross-platform long-press terminal key-repeat fallback controller
 │   │   │   ├── tauri.ts                 # Dual-runtime (Tauri IPC + Web browser) typed client API
 │   │   │   ├── terminalStreamHub.ts     # Base64 terminal data stream dispatcher
 │   │   │   ├── webBackend.ts            # Pure-browser E2EE vault sync, 7d cookie session, WebSSH WS, Web SFTP & Exec
@@ -226,7 +228,7 @@ cp .env.example .env
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.1`） |
+| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.2`） |
 | `PORTUS_ENV` | `production` | 运行环境；`production` 下强制校验 `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | 宿主机监听地址；**直接 IP/局域网访问填 `0.0.0.0`**，本机前置 Caddy/Nginx 反代建议填 `127.0.0.1` |
 | `PORT` | `8080` | **宿主机对外映射端口**（默认 `8080`，可按需修改如 `18080`；容器内始终监听 `8080` 并兼听 `$PORT`） |
@@ -419,7 +421,7 @@ JWT_SECRET=$(openssl rand -hex 32) \
    - 若服务端 `ALLOW_PUBLIC_REGISTRATION=false`，公开注册将返回 `403 public registration is disabled by server administrator` 提示，请使用管理员创建的账号通过 **Sign In & Pull** 登录。
 
 4. **Docker 运行报 `sqlite: unable to open database file: out of memory (14)`**
-   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.1` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
+   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.2` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
 
 ---
 
@@ -484,20 +486,23 @@ npx @tauri-apps/cli@2 build
    npx @tauri-apps/cli@2 android build
    ```
 
-#### iOS (macOS + Xcode required)
-1. Install **Xcode** from the Mac App Store and run `xcodebuild -runFirstLaunch`.
-2. Add the Rust iOS target:
-   ```bash
-   rustup target add aarch64-apple-ios
-   ```
-3. Initialize and run/build from `client/`:
-   ```bash
-   cd client
-   npx @tauri-apps/cli@2 ios init
-   npx @tauri-apps/cli@2 ios dev
-   # Release IPA:
-   npx @tauri-apps/cli@2 ios build
-   ```
+#### iOS (macOS + Xcode required for local builds; unsigned `.ipa` published on GitHub Releases)
+1. **Direct Sideload / Self-Signing (Recommended for Users)**: Download `Portus_<version>_ios_unsigned.ipa` (arm64, iOS 15.0+) from [GitHub Releases](https://github.com/aansore/portus/releases) and self-sign/install using **AltStore**, **SideStore**, **Sideloadly**, **TrollStore**, **ESign**, **Feather**, or **Xcode**.
+2. **Local Build from Source**:
+   1. Install **Xcode** from the Mac App Store and run `xcodebuild -runFirstLaunch`, plus **CocoaPods** (`brew install cocoapods`).
+   2. Add the Rust iOS target:
+      ```bash
+      rustup target add aarch64-apple-ios
+      ```
+   3. Initialize and build from `client/`:
+      ```bash
+      cd client
+      npx @tauri-apps/cli@2 ios init
+      npx @tauri-apps/cli@2 ios dev
+      # Signed IPA (requires Apple Developer Team) or unsigned archive:
+      npx @tauri-apps/cli@2 ios build
+      npx @tauri-apps/cli@2 ios build --target aarch64 --no-sign --archive-only --ci
+      ```
 
 ---
 

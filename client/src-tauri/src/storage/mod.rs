@@ -1221,16 +1221,30 @@ impl VaultStorage {
                 }
             };
 
-            let local_meta: Option<(i64, String)> = conn
+            let local_meta: Option<(i64, String, bool, bool)> = conn
                 .query_row(
-                    &format!("SELECT version, updated_at FROM {table} WHERE id = ?1"),
+                    &format!("SELECT version, updated_at, deleted, dirty FROM {table} WHERE id = ?1"),
                     params![id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get::<_, i64>(2)? != 0,
+                            r.get::<_, i64>(3)? != 0,
+                        ))
+                    },
                 )
                 .optional()?;
 
-            if let Some((local_ver, local_updated)) = local_meta {
+            if let Some((local_ver, local_updated, local_deleted, local_dirty)) = local_meta {
                 if !remote_wins(remote_version, remote_updated_at, local_ver, &local_updated) {
+                    return Ok(false);
+                }
+                if !local_dirty
+                    && local_ver == remote_version
+                    && local_deleted == deleted
+                    && timestamps_equal(remote_updated_at, &local_updated)
+                {
                     return Ok(false);
                 }
             }
@@ -1449,6 +1463,16 @@ fn remote_wins(
     match (remote_ts, local_ts) {
         (Some(r), Some(l)) => r >= l,
         _ => remote_updated_at >= local_updated_at,
+    }
+}
+
+fn timestamps_equal(a: &str, b: &str) -> bool {
+    match (
+        DateTime::parse_from_rfc3339(a).ok(),
+        DateTime::parse_from_rfc3339(b).ok(),
+    ) {
+        (Some(ra), Some(rb)) => ra == rb,
+        _ => a == b,
     }
 }
 
@@ -2359,6 +2383,78 @@ mod tests {
             recovered.saved_server_url.as_deref(),
             Some("https://portus.example.com")
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_remote_item_skips_clean_echo_and_applies_updates_and_deletes() {
+        let dir = temp_vault_dir("echo_dedup");
+        let storage = VaultStorage::new(dir.clone()).unwrap();
+        storage.setup_vault("test-master-password").unwrap();
+
+        let host = storage
+            .host_save(Host {
+                id: String::new(),
+                name: "edge-1".to_string(),
+                hostname: "10.0.0.50".to_string(),
+                port: 22,
+                username: "ops".to_string(),
+                group_id: None,
+                tags: vec!["prod".to_string()],
+                pinned: false,
+                protocol: "ssh".to_string(),
+                auth_type: "password".to_string(),
+                password: Some("secret".to_string()),
+                key_id: None,
+                certificate: None,
+                jump_host_id: None,
+                proxy_type: "none".to_string(),
+                proxy_host: None,
+                proxy_port: None,
+                proxy_username: None,
+                proxy_password: None,
+                agent_forwarding: false,
+                keepalive_interval_secs: 30,
+                auto_reconnect: true,
+                notes: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+
+        storage
+            .mark_synced(
+                &[(host.id.clone(), "host".to_string(), 1)],
+                std::slice::from_ref(&host.id),
+            )
+            .unwrap();
+
+        let json = serde_json::to_string(&host).unwrap();
+
+        // Identical clean local row echoed back from server pull -> returns false (not double-counted).
+        let applied_echo = storage
+            .apply_remote_item("host", &host.id, Some(&json), 1, false, &host.updated_at)
+            .unwrap();
+        assert!(!applied_echo);
+
+        // Same version with newer timestamp -> applies and returns true.
+        let newer_ts = (Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
+        let mut updated_host = host.clone();
+        updated_host.name = "edge-1-renamed".to_string();
+        let updated_json = serde_json::to_string(&updated_host).unwrap();
+        let applied_update = storage
+            .apply_remote_item("host", &host.id, Some(&updated_json), 1, false, &newer_ts)
+            .unwrap();
+        assert!(applied_update);
+        assert_eq!(storage.host_get(&host.id).unwrap().name, "edge-1-renamed");
+
+        // Remote delete at version 2 -> hides host and returns true.
+        let applied_delete = storage
+            .apply_remote_item("host", &host.id, Some(&updated_json), 2, true, &newer_ts)
+            .unwrap();
+        assert!(applied_delete);
+        assert!(storage.host_list().unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

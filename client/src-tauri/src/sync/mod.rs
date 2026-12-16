@@ -2,7 +2,7 @@ use std::{error::Error as StdError, sync::Arc, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use chrono::Utc;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::{header::CONTENT_TYPE, Method, StatusCode};
 use serde::{de::DeserializeOwned, Serialize};
 use tauri::{AppHandle, Emitter};
@@ -31,6 +31,8 @@ struct SyncRuntime {
     ws_connected: bool,
     last_error: Option<String>,
     ws_shutdown: Option<watch::Sender<bool>>,
+    auto_sync_running: bool,
+    auto_sync_pending: bool,
 }
 
 pub struct SyncManager {
@@ -325,6 +327,12 @@ impl SyncManager {
         self.status().await
     }
 
+    async fn emit_status(&self, app: &AppHandle) {
+        if let Ok(status) = self.status().await {
+            let _ = app.emit("sync:status", status);
+        }
+    }
+
     pub async fn sync_now(&self, app: AppHandle) -> Result<SyncResult> {
         let _guard = self.sync_lock.lock().await;
         if !self.storage.is_unlocked() {
@@ -336,8 +344,9 @@ impl SyncManager {
             rt.syncing = true;
             rt.last_error = None;
         }
+        self.emit_status(&app).await;
 
-        let res = self.perform_sync_cycle(&app).await;
+        let res = self.perform_sync_cycle(Some(&app)).await;
 
         {
             let mut rt = self.runtime.write().await;
@@ -346,11 +355,83 @@ impl SyncManager {
                 rt.last_error = Some(e.to_string());
             }
         }
+        self.emit_status(&app).await;
 
         res
     }
 
-    async fn perform_sync_cycle(&self, app: &AppHandle) -> Result<SyncResult> {
+    #[cfg(test)]
+    pub(crate) async fn run_sync_cycle_without_events(&self) -> Result<SyncResult> {
+        let _guard = self.sync_lock.lock().await;
+        if !self.storage.is_unlocked() {
+            return Err(PortusError::VaultLocked);
+        }
+        self.perform_sync_cycle(None).await
+    }
+
+    pub fn schedule_auto_sync(self: &Arc<Self>, app: AppHandle) {
+        if !self.storage.is_unlocked() {
+            return;
+        }
+        let Ok(creds) = self.storage.load_sync_credentials() else {
+            return;
+        };
+        let has_session = creds.server_url.as_deref().is_some_and(|s| !s.is_empty())
+            && creds.access_token.as_deref().is_some_and(|s| !s.is_empty());
+        if !has_session {
+            return;
+        }
+
+        let manager = self.clone();
+        tokio::spawn(async move {
+            {
+                let mut rt = manager.runtime.write().await;
+                rt.auto_sync_pending = true;
+                if rt.auto_sync_running {
+                    return;
+                }
+                rt.auto_sync_running = true;
+            }
+
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                {
+                    let mut rt = manager.runtime.write().await;
+                    if !manager.storage.is_unlocked() {
+                        rt.auto_sync_pending = false;
+                        rt.auto_sync_running = false;
+                        break;
+                    }
+                    rt.auto_sync_pending = false;
+                }
+
+                match manager.sync_now(app.clone()).await {
+                    Ok(_) => {}
+                    Err(PortusError::SessionRevoked(reason)) => {
+                        manager.handle_session_revoked(&app, reason).await;
+                        let mut rt = manager.runtime.write().await;
+                        rt.auto_sync_pending = false;
+                        rt.auto_sync_running = false;
+                        break;
+                    }
+                    Err(_) => {
+                        let mut rt = manager.runtime.write().await;
+                        rt.auto_sync_pending = false;
+                        rt.auto_sync_running = false;
+                        break;
+                    }
+                }
+
+                let mut rt = manager.runtime.write().await;
+                if !rt.auto_sync_pending {
+                    rt.auto_sync_running = false;
+                    break;
+                }
+            }
+        });
+    }
+
+    async fn perform_sync_cycle(&self, app: Option<&AppHandle>) -> Result<SyncResult> {
         let creds = self.storage.load_sync_credentials()?;
         let base_url = creds
             .server_url
@@ -397,7 +478,7 @@ impl SyncManager {
             self.storage
                 .mark_synced(&pushed_meta, &push_resp.accepted)?;
 
-            for conflict in push_resp.conflicts {
+            for conflict in &push_resp.conflicts {
                 let aad = format!("{}:{}", conflict.item_type, conflict.id);
                 let plaintext = if conflict.ciphertext.is_empty() {
                     None
@@ -423,7 +504,14 @@ impl SyncManager {
                     conflicts_resolved += 1;
                 }
             }
-            if push_resp.server_cursor > server_cursor {
+
+            // Only fast-forward past our own push when no conflicts occurred and the
+            // server cursor incremented strictly by the number of items we pushed.
+            // Otherwise, Step 2 pulls from the previous cursor so interleaved remote
+            // changes from other devices are never skipped.
+            if push_resp.conflicts.is_empty()
+                && push_resp.server_cursor == server_cursor + (pushed_count as i64)
+            {
                 server_cursor = push_resp.server_cursor;
             }
         }
@@ -479,7 +567,9 @@ impl SyncManager {
             server_cursor,
             synced_at,
         };
-        let _ = app.emit("sync:updated", result.clone());
+        if let Some(app_handle) = app {
+            let _ = app_handle.emit("sync:updated", result.clone());
+        }
         Ok(result)
     }
 
@@ -867,6 +957,22 @@ impl SyncManager {
                             let mut rt = manager.runtime.write().await;
                             rt.ws_connected = true;
                         }
+                        manager.emit_status(&app).await;
+
+                        // Immediately push any offline dirty edits & pull missed remote changes
+                        // whenever the sync WebSocket connects or reconnects.
+                        let catchup_mgr = manager.clone();
+                        let catchup_app = app.clone();
+                        tokio::spawn(async move {
+                            if let Err(PortusError::SessionRevoked(reason)) =
+                                catchup_mgr.sync_now(catchup_app.clone()).await
+                            {
+                                catchup_mgr
+                                    .handle_session_revoked(&catchup_app, reason)
+                                    .await;
+                            }
+                        });
+
                         let mut session_revoked = false;
                         loop {
                             tokio::select! {
@@ -875,6 +981,9 @@ impl SyncManager {
                                 }
                                 frame = ws_stream.next() => {
                                     match frame {
+                                        Some(Ok(Message::Ping(payload))) => {
+                                            let _ = ws_stream.send(Message::Pong(payload)).await;
+                                        }
                                         Some(Ok(Message::Text(text))) => {
                                             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
                                                 let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -898,7 +1007,13 @@ impl SyncManager {
                                             }
                                             if let Ok(msg) = serde_json::from_str::<WsSyncAvailableMessage>(&text) {
                                                 if msg.msg_type == "sync_available" && msg.from_device_id != own_device_id {
-                                                    let _ = manager.sync_now(app.clone()).await;
+                                                    if let Err(PortusError::SessionRevoked(reason)) =
+                                                        manager.sync_now(app.clone()).await
+                                                    {
+                                                        manager.handle_session_revoked(&app, reason).await;
+                                                        session_revoked = true;
+                                                        break;
+                                                    }
                                                 }
                                             }
                                         }
@@ -924,6 +1039,7 @@ impl SyncManager {
                             let mut rt = manager.runtime.write().await;
                             rt.ws_connected = false;
                         }
+                        manager.emit_status(&app).await;
                         if session_revoked {
                             break;
                         }
@@ -933,6 +1049,7 @@ impl SyncManager {
                             let mut rt = manager.runtime.write().await;
                             rt.ws_connected = false;
                         }
+                        manager.emit_status(&app).await;
                         if resp.status() == StatusCode::UNAUTHORIZED {
                             match manager.refresh_tokens(&base_url).await {
                                 Ok(_) => {
@@ -956,8 +1073,11 @@ impl SyncManager {
                         }
                     }
                     Err(_) => {
-                        let mut rt = manager.runtime.write().await;
-                        rt.ws_connected = false;
+                        {
+                            let mut rt = manager.runtime.write().await;
+                            rt.ws_connected = false;
+                        }
+                        manager.emit_status(&app).await;
                     }
                 }
 
@@ -1974,6 +2094,212 @@ mod tests {
             "expected Sync error when offline, got: {net_err:?}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sync_cycle_pulls_interleaved_remote_items_without_cursor_skip() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = std::env::temp_dir().join(format!(
+            "portus_sync_interleave_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let storage = Arc::new(VaultStorage::new(dir.clone()).unwrap());
+        storage.setup_vault("test-master-password").unwrap();
+
+        let enc_key = generate_random_bytes::<32>();
+        let enc_key_b64 = B64.encode(enc_key);
+
+        // Save local host (dirty = 1, version = 1) while local server_cursor is 1.
+        let local_host = storage
+            .host_save(crate::models::Host {
+                id: "local-host-1".to_string(),
+                name: "Local Added Host".to_string(),
+                hostname: "10.10.0.1".to_string(),
+                port: 22,
+                username: "root".to_string(),
+                group_id: None,
+                tags: vec![],
+                pinned: false,
+                protocol: "ssh".to_string(),
+                auth_type: "password".to_string(),
+                password: Some("pw".to_string()),
+                key_id: None,
+                certificate: None,
+                jump_host_id: None,
+                proxy_type: "none".to_string(),
+                proxy_host: None,
+                proxy_port: None,
+                proxy_username: None,
+                proxy_password: None,
+                agent_forwarding: false,
+                keepalive_interval_secs: 30,
+                auto_reconnect: true,
+                notes: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            })
+            .unwrap();
+
+        // Prepare an encrypted remote host inserted by Device B at cursor 2.
+        let remote_ts = Utc::now().to_rfc3339();
+        let remote_host = crate::models::Host {
+            id: "remote-host-2".to_string(),
+            name: "Remote Added Host".to_string(),
+            hostname: "10.10.0.2".to_string(),
+            port: 2222,
+            username: "ubuntu".to_string(),
+            group_id: None,
+            tags: vec!["prod".to_string()],
+            pinned: true,
+            protocol: "ssh".to_string(),
+            auth_type: "password".to_string(),
+            password: None,
+            key_id: None,
+            certificate: None,
+            jump_host_id: None,
+            proxy_type: "none".to_string(),
+            proxy_host: None,
+            proxy_port: None,
+            proxy_username: None,
+            proxy_password: None,
+            agent_forwarding: false,
+            keepalive_interval_secs: 30,
+            auto_reconnect: true,
+            notes: None,
+            created_at: remote_ts.clone(),
+            updated_at: remote_ts.clone(),
+        };
+        let (remote_ct, remote_nonce) = encrypt_b64(
+            &enc_key,
+            serde_json::to_string(&remote_host).unwrap().as_bytes(),
+            b"host:remote-host-2",
+        )
+        .unwrap();
+        let (local_ct, local_nonce) = encrypt_b64(
+            &enc_key,
+            serde_json::to_string(&local_host).unwrap().as_bytes(),
+            b"host:local-host-1",
+        )
+        .unwrap();
+
+        let pull_items_json = serde_json::json!({
+            "items": [
+                {
+                    "id": "remote-host-2",
+                    "item_type": "host",
+                    "ciphertext": remote_ct,
+                    "nonce": remote_nonce,
+                    "version": 1,
+                    "deleted": false,
+                    "updated_at": remote_ts,
+                    "server_cursor": 2
+                },
+                {
+                    "id": "local-host-1",
+                    "item_type": "host",
+                    "ciphertext": local_ct,
+                    "nonce": local_nonce,
+                    "version": 1,
+                    "deleted": false,
+                    "updated_at": local_host.updated_at,
+                    "server_cursor": 3
+                }
+            ],
+            "server_cursor": 3,
+            "has_more": false
+        })
+        .to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let seen_since_1 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen_since_1_srv = seen_since_1.clone();
+
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let pull_body = pull_items_json.clone();
+                let seen_flag = seen_since_1_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16384];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req_text = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req_text.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("");
+
+                    let response = match method {
+                        "POST" if path == "/api/v1/sync/push" => {
+                            // Device B took cursor 2 earlier, so Device A's single-item push lands at cursor 3.
+                            let body = r#"{"accepted":["local-host-1"],"conflicts":[],"server_cursor":3}"#;
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                        }
+                        "GET" if path.starts_with("/api/v1/sync/pull?since=1") => {
+                            seen_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{pull_body}",
+                                pull_body.len()
+                            )
+                        }
+                        "GET" if path.starts_with("/api/v1/sync/pull") => {
+                            let body = r#"{"items":[],"server_cursor":3,"has_more":false}"#;
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                        }
+                        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        storage.save_sync_kv("server_url", Some(&base_url)).unwrap();
+        storage
+            .save_sync_kv("email", Some("sync@example.com"))
+            .unwrap();
+        storage
+            .save_sync_kv("access_token", Some("jwt-ok"))
+            .unwrap();
+        storage
+            .save_sync_kv("refresh_token", Some("rt-ok"))
+            .unwrap();
+        storage.save_sync_kv("server_cursor", Some("1")).unwrap();
+        storage
+            .save_sync_kv("sync_enc_key_b64", Some(&enc_key_b64))
+            .unwrap();
+
+        let manager = SyncManager::new(storage.clone());
+        let res = manager.run_sync_cycle_without_events().await.unwrap();
+
+        assert!(
+            seen_since_1.load(std::sync::atomic::Ordering::SeqCst),
+            "client must pull from old cursor 1 when push server_cursor jumps past +pushed_count"
+        );
+        assert_eq!(res.pushed, 1);
+        assert_eq!(res.pulled, 1); // remote-host-2 counted, echoed local-host-1 deduplicated
+        assert_eq!(res.server_cursor, 3);
+        let hosts = storage.host_list().unwrap();
+        assert_eq!(hosts.len(), 2);
+        assert!(hosts.iter().any(|h| h.id == "remote-host-2"));
+
+        server_task.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

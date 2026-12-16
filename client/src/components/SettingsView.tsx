@@ -877,7 +877,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 Updates &amp; About Portus
               </div>
               <div className="rounded-md border border-slate-800 bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-slate-300">
-                v{platform?.appVersion ?? "0.2.1"} • {platform?.os ?? "desktop"}{" "}
+                v{platform?.appVersion ?? "0.2.2"} • {platform?.os ?? "desktop"}{" "}
                 ({platform?.arch ?? "x86_64"})
               </div>
             </div>

@@ -886,6 +886,9 @@ export const onTunnelStats = (cb: (payload: TunnelStatsEvent) => void) =>
 export const onSyncUpdated = (cb: (payload: SyncUpdatedEvent) => void) =>
   listenEvent<SyncUpdatedEvent>("sync:updated", cb);
 
+export const onSyncStatus = (cb: (payload: SyncStatus) => void) =>
+  listenEvent<SyncStatus>("sync:status", cb);
+
 export const onUpdaterProgress = (
   cb: (payload: UpdaterProgressEvent) => void
 ) => listenEvent<UpdaterProgressEvent>("updater:progress", cb);

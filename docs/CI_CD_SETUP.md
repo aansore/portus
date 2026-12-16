@@ -5,7 +5,7 @@ Portus uses two GitHub Actions workflows under `.github/workflows/`:
 | Workflow | File | Purpose |
 | :--- | :--- | :--- |
 | **CI** | `.github/workflows/ci.yml` | Runs parallel Go server, React/TypeScript frontend, and Tauri/Rust quality gates on pushes and pull requests to `main`. |
-| **Release** | `.github/workflows/release.yml` | Builds and publishes the multi-arch server container (`ghcr.io`), desktop installers + `latest.json`, Android `.apk`/`.aab`, and optional signed iOS `.ipa` on version tags (`v*.*.*`) or manual `workflow_dispatch`. |
+| **Release** | `.github/workflows/release.yml` | Builds and publishes the multi-arch server container (`ghcr.io`), desktop installers + `latest.json`, Android `.apk`/`.aab`, and iOS `.ipa` (signed when Apple secrets exist, or unsigned arm64 `.ipa` for user self-signing) on version tags (`v*.*.*`) or manual `workflow_dispatch`. |
 
 ---
 
@@ -16,7 +16,7 @@ Configure repository secrets under **GitHub Repository -> Settings -> Secrets an
 All signing secrets are **optional** out of the box so forks and contributors can run the full release pipeline immediately:
 - Desktop builds without `TAURI_SIGNING_PRIVATE_KEY` produce unsigned installers and skip `latest.json`.
 - Android builds without `ANDROID_KEYSTORE_BASE64` produce unsigned release `.apk` and `.aab` packages.
-- iOS builds without Apple secrets log a notice and gracefully skip `.ipa` signing/export without failing the workflow.
+- iOS builds without Apple secrets compile and publish an unsigned arm64 `Portus_<version>_ios_unsigned.ipa` ready for user self-signing (AltStore / SideStore / Sideloadly / TrollStore / ESign / Feather / Xcode).
 
 ### Complete Secrets Table
 
@@ -35,10 +35,10 @@ All signing secrets are **optional** out of the box so forks and contributors ca
 | `ANDROID_KEYSTORE_PASSWORD` | `build-android` | If keystore set | Password for the Android keystore file (`-storepass`). | Treated as unsigned build if missing. |
 | `ANDROID_KEY_ALIAS` | `build-android` | If keystore set | Key alias inside the Android keystore (e.g., `portus`). | Treated as unsigned build if missing. |
 | `ANDROID_KEY_PASSWORD` | `build-android` | Optional | Password for the specific key alias (`-keypass`). | Falls back to `ANDROID_KEYSTORE_PASSWORD`. |
-| `APPLE_CERTIFICATE_BASE64` | `build-ios` | For signed `.ipa` | Base64-encoded Apple Distribution or Ad-Hoc `.p12` certificate exported from Keychain Access. | Logs a notice and skips iOS build / `.ipa` export without failing the workflow. |
+| `APPLE_CERTIFICATE_BASE64` | `build-ios` | For signed `.ipa` | Base64-encoded Apple Distribution or Ad-Hoc `.p12` certificate exported from Keychain Access. | Compiles and publishes unsigned arm64 `Portus_<version>_ios_unsigned.ipa` for user self-signing. |
 | `APPLE_CERTIFICATE_PASSWORD` | `build-ios` | If `.p12` has password | Password set when exporting the `.p12` certificate. | Treated as empty password during `security import`. |
-| `APPLE_PROVISIONING_PROFILE_BASE64` | `build-ios` | For signed `.ipa` | Base64-encoded `.mobileprovision` file matching bundle identifier `io.portus.app`. | Logs a notice and skips iOS build / `.ipa` export without failing the workflow. |
-| `APPLE_TEAM_ID` | `build-ios` | For signed `.ipa` | 10-character Apple Developer Team ID (injected as `bundle.iOS.developmentTeam`). | Logs a notice and skips iOS build / `.ipa` export without failing the workflow. |
+| `APPLE_PROVISIONING_PROFILE_BASE64` | `build-ios` | For signed `.ipa` | Base64-encoded `.mobileprovision` file matching bundle identifier `io.portus.app`. | Compiles and publishes unsigned arm64 `Portus_<version>_ios_unsigned.ipa` for user self-signing. |
+| `APPLE_TEAM_ID` | `build-ios` | For signed `.ipa` | 10-character Apple Developer Team ID (injected as `bundle.iOS.developmentTeam`). | Compiles and publishes unsigned arm64 `Portus_<version>_ios_unsigned.ipa` for user self-signing. |
 
 > [!NOTE]
 > Make sure **Settings -> Actions -> General -> Workflow permissions** is set to **Read and write permissions** (or permitted by your organization policy) so `GITHUB_TOKEN` can push container packages to GHCR and attach assets to GitHub Releases.
@@ -105,14 +105,23 @@ base64 -i portus.mobileprovision | tr -d '\n'
 
 4. Set `APPLE_CERTIFICATE_BASE64`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_PROVISIONING_PROFILE_BASE64`, and `APPLE_TEAM_ID`.
 
-During CI execution, `build-ios` imports the certificate into an ephemeral keychain (`$RUNNER_TEMP/portus-ios-signing.keychain-db`), configures `security set-key-partition-list`, installs the provisioning profile by UUID, builds `Portus_<version>_ios.ipa`, uploads it to the GitHub Release, and deletes the temporary keychain and profile in an `if: always()` cleanup step.
+During CI execution with Apple signing secrets, `build-ios` imports the certificate into an ephemeral keychain (`$RUNNER_TEMP/portus-ios-signing.keychain-db`), configures `security set-key-partition-list`, installs the provisioning profile by UUID, builds `Portus_<version>_ios.ipa`, uploads it to the GitHub Release, and deletes the temporary keychain and profile in an `if: always()` cleanup step.
+
+#### Self-Signing the Unsigned iOS `.ipa`
+
+When Apple signing secrets are omitted, `build-ios` runs `npx tauri ios build --target aarch64 --no-sign --archive-only --ci` (with an `xcodebuild archive ... CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO` fallback) on `macos-latest`, strips any `_CodeSignature`/`embedded.mobileprovision` metadata, packages `Payload/Portus.app`, and publishes **`Portus_<version>_ios_unsigned.ipa`** (arm64, iOS 15.0+) to the GitHub Release.
+
+Users can download and self-sign `Portus_<version>_ios_unsigned.ipa` with their own Apple ID or enterprise certificate using standard iOS sideloading / re-signing tools:
+- **Free Personal Apple ID (7-day renewable)**: [AltStore](https://altstore.io/), [SideStore](https://sidestore.io/), or [Sideloadly](https://sideloadly.io/)
+- **Local Xcode Development Signing (USB)**: Extract `Portus.app`, resign with `codesign` or open `gen/apple/*.xcodeproj` in Xcode with your Personal Team
+- **Perma-signed / Enterprise / Ad-Hoc Tools**: [TrollStore](https://github.com/opa334/TrollStore) (compatible iOS devices), [ESign](https://esign.yyyue.xyz/), or [Feather](https://github.com/khcrysalis/Feather)
 
 ### 2.4 Docker & GitHub Container Registry (GHCR)
 
 `build-server-docker` logs into `ghcr.io` automatically using `GITHUB_TOKEN` and builds multi-arch images (`linux/amd64`, `linux/arm64`) from `./server/Dockerfile` using QEMU, Docker Buildx, and GitHub Actions build cache (`type=gha`).
 
 Published image references:
-- `ghcr.io/<owner>/portus-server:<version>` (e.g., `0.2.1`)
+- `ghcr.io/<owner>/portus-server:<version>` (e.g., `0.2.2`)
 - `ghcr.io/<owner>/portus-server:<major>.<minor>` and `:<major>`
 - `ghcr.io/<owner>/portus-server:latest` (stable non-prerelease tags)
 - `ghcr.io/<owner>/portus-server:sha-<short_sha>`
@@ -145,32 +154,32 @@ To keep `main` green across all three runtime layers, configure a Branch Protect
 
 1. Ensure `main` passes all CI checks.
 2. Bump the application version consistently across:
-   - `client/package.json` (`"version": "0.2.1"`)
-   - `client/src-tauri/tauri.conf.json` (`"version": "0.2.1"`)
-   - `client/src-tauri/Cargo.toml` (`version = "0.2.1"`)
+   - `client/package.json` (`"version": "0.2.2"`)
+   - `client/src-tauri/tauri.conf.json` (`"version": "0.2.2"`)
+   - `client/src-tauri/Cargo.toml` (`version = "0.2.2"`)
 3. Commit the version bump to `main`, then create and push an annotated or lightweight SemVer tag:
 
 ```bash
 git checkout main
 git pull origin main
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.2.2
+git push origin v0.2.2
 ```
 
-4. Monitor progress under **GitHub -> Actions -> Release**. Once all jobs complete, the GitHub Release `v0.2.1` will contain:
+4. Monitor progress under **GitHub -> Actions -> Release**. Once all jobs complete, the GitHub Release `v0.2.2` will contain:
    - **Linux**: `.AppImage`, `.deb`, `.rpm` (+ `.sig` / `.AppImage.tar.gz.sig` if signed)
    - **Windows**: `.msi`, `.exe` (+ `.sig` if signed)
    - **macOS**: Apple Silicon (`aarch64`) & Intel (`x86_64`) `.dmg` (+ `.app.tar.gz` / `.sig` if signed)
    - **Desktop Updater Manifest**: `latest.json` (when `TAURI_SIGNING_PRIVATE_KEY` is configured)
    - **Android**: universal `.apk` & `.aab` (signed or `-unsigned`)
-   - **iOS**: signed `.ipa` (when Apple signing secrets are configured)
-   - **Server Container**: `ghcr.io/<owner>/portus-server:0.2.1` (`linux/amd64`, `linux/arm64`)
+   - **iOS**: `Portus_0.2.2_ios.ipa` (signed when Apple signing secrets are set) or **`Portus_0.2.2_ios_unsigned.ipa`** (unsigned arm64 package ready for user self-signing)
+   - **Server Container**: `ghcr.io/<owner>/portus-server:0.2.2` (`linux/amd64`, `linux/arm64`)
 
 ### Prerelease Tags
 
-Tags containing a hyphen (e.g., `v0.2.2-rc.1`) automatically:
+Tags containing a hyphen (e.g., `v0.2.3-rc.1`) automatically:
 - Mark the GitHub Release as a **prerelease**.
-- Skip pushing the `:latest` Docker tag (while still pushing `:0.2.2-rc.1` and `:sha-...`).
+- Skip pushing the `:latest` Docker tag (while still pushing `:0.2.3-rc.1` and `:sha-...`).
 - Remain ignored by the self-hosted Go updater server (`internal/updater/updater.go` only serves non-draft, non-prerelease releases).
 
 ### Manual `workflow_dispatch`
@@ -178,7 +187,7 @@ Tags containing a hyphen (e.g., `v0.2.2-rc.1`) automatically:
 You can trigger `.github/workflows/release.yml` manually from **Actions -> Release -> Run workflow** or via GitHub CLI:
 
 ```bash
-gh workflow run release.yml -f tag=v0.2.1 -f prerelease=false
+gh workflow run release.yml -f tag=v0.2.2 -f prerelease=false
 ```
 
 If `tag` is left blank during `workflow_dispatch`, the workflow reads `.version` from `client/src-tauri/tauri.conf.json` and uses `v<version>`.

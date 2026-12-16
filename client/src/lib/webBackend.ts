@@ -42,7 +42,7 @@ import type {
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.2.1";
+const APP_VERSION = "0.2.2";
 
 const WEB_SESSION_KEY = "portus_web_session_v1";
 const WEB_LOCK_TIMEOUT_KEY = "portus_web_lock_timeout_minutes_v1";
@@ -314,6 +314,33 @@ let syncWs: WebSocket | null = null;
 let syncWsReconnectTimer: number | null = null;
 let syncWsBackoffMs = 2000;
 let syncWsGeneration = 0;
+let syncWsHadConnection = false;
+
+function buildSyncStatusSnapshot(): SyncStatus {
+  const persisted = readPersistedWebSession();
+  return {
+    configured: state.unlocked || Boolean(persisted),
+    loggedIn: state.unlocked && Boolean(state.accessToken),
+    serverUrl: getOriginUrl(),
+    email: state.email ?? persisted?.email ?? null,
+    deviceId: state.deviceId ?? persisted?.deviceId ?? null,
+    deviceName: state.deviceName ?? persisted?.deviceName ?? null,
+    role: state.role ?? persisted?.role ?? null,
+    displayName: state.displayName ?? persisted?.displayName ?? null,
+    mustChangePassword: state.unlocked
+      ? state.mustChangePassword
+      : Boolean(persisted?.mustChangePassword),
+    lastSyncedAt: state.lastSyncedAt,
+    serverCursor: state.serverCursor,
+    syncing: state.syncing,
+    wsConnected: state.wsConnected,
+    lastError: state.lastError,
+  };
+}
+
+function emitSyncStatus(): void {
+  emitWebEvent<SyncStatus>("sync:status", buildSyncStatusSnapshot());
+}
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -467,6 +494,7 @@ function defaultDeviceName(): string {
 }
 
 function clearSessionData(): void {
+  syncWsHadConnection = false;
   stopSyncWs();
   for (const sess of sshSessions.values()) {
     sess.closedByClient = true;
@@ -678,6 +706,7 @@ function stopSyncWs(): void {
     syncWs = null;
   }
   state.wsConnected = false;
+  emitSyncStatus();
 }
 
 function scheduleSyncWsReconnect(gen: number): void {
@@ -732,6 +761,11 @@ async function startSyncWs(): Promise<void> {
     }
     syncWsBackoffMs = 2000;
     state.wsConnected = true;
+    emitSyncStatus();
+    if (syncWsHadConnection) {
+      void webSyncNow().catch(() => {});
+    }
+    syncWsHadConnection = true;
   };
 
   ws.onmessage = (evt) => {
@@ -767,6 +801,7 @@ async function startSyncWs(): Promise<void> {
     if (gen !== syncWsGeneration) return;
     state.wsConnected = false;
     syncWs = null;
+    emitSyncStatus();
     if (ev.code === 4001) {
       const human = ev.reason
         ? `Session revoked (${ev.reason}). Please sign in with your email and master password.`
@@ -780,6 +815,7 @@ async function startSyncWs(): Promise<void> {
   ws.onerror = () => {
     if (gen !== syncWsGeneration) return;
     state.wsConnected = false;
+    emitSyncStatus();
   };
 }
 
@@ -802,6 +838,15 @@ function remoteWins(
     return rt >= lt;
   }
   return remoteUpdatedAt >= localUpdatedAt;
+}
+
+function timestampsEqual(a: string, b: string): boolean {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (!Number.isNaN(ta) && !Number.isNaN(tb)) {
+    return ta === tb;
+  }
+  return a === b;
 }
 
 function getMapForType(
@@ -833,6 +878,15 @@ function applyRemoteItem(
 ): boolean {
   if (itemType === "setting") {
     if (state.setting && !remoteWins(version, updatedAt, state.setting.version, state.setting.updatedAt)) {
+      return false;
+    }
+    if (
+      state.setting &&
+      !state.setting.dirty &&
+      state.setting.version === version &&
+      state.setting.deleted === deleted &&
+      timestampsEqual(state.setting.updatedAt, updatedAt)
+    ) {
       return false;
     }
     if (deleted) {
@@ -873,6 +927,15 @@ function applyRemoteItem(
 
   const existing = map.get(id);
   if (existing && !remoteWins(version, updatedAt, existing.version, existing.updatedAt)) {
+    return false;
+  }
+  if (
+    existing &&
+    !existing.dirty &&
+    existing.version === version &&
+    existing.deleted === deleted &&
+    timestampsEqual(existing.updatedAt, updatedAt)
+  ) {
     return false;
   }
 
@@ -982,6 +1045,7 @@ async function performSyncCycle(): Promise<SyncResult> {
   const encKey = state.syncEncKey;
   state.syncing = true;
   state.lastError = null;
+  emitSyncStatus();
 
   try {
     let pushedCount = 0;
@@ -1047,7 +1111,10 @@ async function performSyncCycle(): Promise<SyncResult> {
         }
       }
 
-      if (pushResp.server_cursor > serverCursor) {
+      if (
+        (pushResp.conflicts?.length ?? 0) === 0 &&
+        pushResp.server_cursor === serverCursor + pushedCount
+      ) {
         serverCursor = pushResp.server_cursor;
       }
     }
@@ -1099,11 +1166,13 @@ async function performSyncCycle(): Promise<SyncResult> {
       serverCursor,
       syncedAt,
     };
+    emitSyncStatus();
     emitWebEvent<SyncUpdatedEvent>("sync:updated", result);
     return result;
   } catch (err) {
     state.syncing = false;
     state.lastError = err instanceof Error ? err.message : String(err);
+    emitSyncStatus();
     throw err;
   }
 }
@@ -1534,25 +1603,7 @@ export async function webSyncNow(): Promise<SyncResult> {
 }
 
 export async function webSyncStatus(): Promise<SyncStatus> {
-  const persisted = readPersistedWebSession();
-  return {
-    configured: state.unlocked || Boolean(persisted),
-    loggedIn: state.unlocked && Boolean(state.accessToken),
-    serverUrl: getOriginUrl(),
-    email: state.email ?? persisted?.email ?? null,
-    deviceId: state.deviceId ?? persisted?.deviceId ?? null,
-    deviceName: state.deviceName ?? persisted?.deviceName ?? null,
-    role: state.role ?? persisted?.role ?? null,
-    displayName: state.displayName ?? persisted?.displayName ?? null,
-    mustChangePassword: state.unlocked
-      ? state.mustChangePassword
-      : Boolean(persisted?.mustChangePassword),
-    lastSyncedAt: state.lastSyncedAt,
-    serverCursor: state.serverCursor,
-    syncing: state.syncing,
-    wsConnected: state.wsConnected,
-    lastError: state.lastError,
-  };
+  return buildSyncStatusSnapshot();
 }
 
 export async function webSyncRefreshProfile(): Promise<SyncStatus> {

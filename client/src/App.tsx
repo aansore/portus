@@ -130,6 +130,43 @@ export const App: React.FC = () => {
     vaultStatus.sessionExpiresAt,
   ]);
 
+  useEffect(() => {
+    if (!vaultStatus.unlocked || !syncStatus.loggedIn) return;
+
+    let lastTriggerMs = 0;
+    const triggerCatchUp = (minGapMs = 3_000) => {
+      const now = Date.now();
+      if (now - lastTriggerMs < minGapMs) return;
+      lastTriggerMs = now;
+      void usePortusStore.getState().backgroundSync();
+    };
+
+    const onFocus = () => triggerCatchUp(3_000);
+    const onOnline = () => triggerCatchUp(1_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        triggerCatchUp(3_000);
+      }
+    };
+
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      const wsOk = usePortusStore.getState().syncStatus.wsConnected;
+      triggerCatchUp(wsOk ? 60_000 : 15_000);
+    }, 20_000);
+
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.clearInterval(timer);
+    };
+  }, [vaultStatus.unlocked, syncStatus.loggedIn]);
+
   const hideMobileChromeForTerminalIme =
     keyboardOpen && activeSection === "terminal";
 

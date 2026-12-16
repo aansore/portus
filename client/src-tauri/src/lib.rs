@@ -20,8 +20,24 @@ use crate::{
     sync::SyncManager, tunnel::TunnelManager,
 };
 
+#[cfg(target_os = "macos")]
+fn disable_macos_press_and_hold() {
+    let _ = std::process::Command::new("defaults")
+        .args([
+            "write",
+            "io.portus.app",
+            "ApplePressAndHoldEnabled",
+            "-bool",
+            "false",
+        ])
+        .status();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    disable_macos_press_and_hold();
+
     let builder = tauri::Builder::default().plugin(tauri_plugin_process::init());
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

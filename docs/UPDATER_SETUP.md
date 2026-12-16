@@ -90,8 +90,8 @@ Ensure the default capability permits both update checks/downloads and applicati
 2. Push a SemVer tag to trigger `.github/workflows/release.yml`:
 
 ```bash
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.2.2
+git push origin v0.2.2
 ```
 
 3. Confirm the resulting GitHub Release contains both the desktop installers, `.sig` files, and `latest.json`.
@@ -146,7 +146,7 @@ When `UPDATER_PROXY_DOWNLOAD=true`, the server exposes `GET /api/v1/updates/down
 
 ## Step 5: Verify `GET /api/v1/updates/:target/:arch/:current_version`
 
-Once a signed release (e.g. `v0.2.1`) is published and the server is running:
+Once a signed release (e.g. `v0.2.2`) is published and the server is running:
 
 ### 1. Test an Upgrade Available Response (`200 OK`)
 
@@ -163,10 +163,10 @@ HTTP/2 200
 content-type: application/json
 
 {
-  "version": "0.2.1",
-  "notes": "Portus v0.2.1 release...",
-  "pub_date": "2026-12-14T03:00:00Z",
-  "url": "https://github.com/aansore/portus/releases/download/v0.2.1/Portus_0.2.1_amd64.AppImage",
+  "version": "0.2.2",
+  "notes": "Portus v0.2.2 release...",
+  "pub_date": "2026-12-16T03:00:00Z",
+  "url": "https://github.com/aansore/portus/releases/download/v0.2.2/Portus_0.2.2_amd64.AppImage",
   "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkK..."
 }
 ```
@@ -182,7 +182,7 @@ curl -i "https://portus.example.com/api/v1/updates/windows/x86_64/0.2.0"
 
 ```bash
 # Same or newer version -> 204 No Content
-curl -i "https://portus.example.com/api/v1/updates/linux/x86_64/0.2.1"
+curl -i "https://portus.example.com/api/v1/updates/linux/x86_64/0.2.2"
 
 # Unsupported platform -> 204 No Content
 curl -i "https://portus.example.com/api/v1/updates/android/aarch64/0.2.0"

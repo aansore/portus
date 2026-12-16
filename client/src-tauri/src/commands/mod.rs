@@ -55,7 +55,8 @@ pub async fn vault_unlock(
     master_password: String,
 ) -> Result<VaultStatus> {
     let status = state.storage.unlock_vault(&master_password)?;
-    state.sync.ensure_ws_listener(app).await;
+    state.sync.ensure_ws_listener(app.clone()).await;
+    state.sync.schedule_auto_sync(app);
     Ok(status)
 }
 
@@ -66,7 +67,8 @@ pub async fn vault_try_auto_unlock(
 ) -> Result<VaultStatus> {
     let status = state.storage.try_auto_unlock()?;
     if status.unlocked {
-        state.sync.ensure_ws_listener(app).await;
+        state.sync.ensure_ws_listener(app.clone()).await;
+        state.sync.schedule_auto_sync(app);
     }
     Ok(status)
 }
@@ -100,13 +102,17 @@ pub async fn host_list(state: State<'_, AppState>) -> Result<Vec<Host>> {
 }
 
 #[tauri::command]
-pub async fn host_save(state: State<'_, AppState>, host: Host) -> Result<Host> {
-    state.storage.host_save(host)
+pub async fn host_save(app: AppHandle, state: State<'_, AppState>, host: Host) -> Result<Host> {
+    let saved = state.storage.host_save(host)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(saved)
 }
 
 #[tauri::command]
-pub async fn host_delete(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.storage.host_delete(&id)
+pub async fn host_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
+    state.storage.host_delete(&id)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -115,13 +121,21 @@ pub async fn group_list(state: State<'_, AppState>) -> Result<Vec<HostGroup>> {
 }
 
 #[tauri::command]
-pub async fn group_save(state: State<'_, AppState>, group: HostGroup) -> Result<HostGroup> {
-    state.storage.group_save(group)
+pub async fn group_save(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    group: HostGroup,
+) -> Result<HostGroup> {
+    let saved = state.storage.group_save(group)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(saved)
 }
 
 #[tauri::command]
-pub async fn group_delete(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.storage.group_delete(&id)
+pub async fn group_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
+    state.storage.group_delete(&id)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -134,10 +148,15 @@ pub async fn history_list(
 
 #[tauri::command]
 pub async fn ssh_config_import(
+    app: AppHandle,
     state: State<'_, AppState>,
     content: String,
 ) -> Result<SshConfigImportResult> {
-    state.storage.ssh_config_import(&content)
+    let res = state.storage.ssh_config_import(&content)?;
+    if res.imported_count > 0 {
+        state.sync.schedule_auto_sync(app);
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -155,17 +174,22 @@ pub async fn key_list(state: State<'_, AppState>) -> Result<Vec<SshKey>> {
 }
 
 #[tauri::command]
-pub async fn key_save(state: State<'_, AppState>, key: SshKey) -> Result<SshKey> {
-    state.storage.key_save(key)
+pub async fn key_save(app: AppHandle, state: State<'_, AppState>, key: SshKey) -> Result<SshKey> {
+    let saved = state.storage.key_save(key)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(saved)
 }
 
 #[tauri::command]
-pub async fn key_delete(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.storage.key_delete(&id)
+pub async fn key_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
+    state.storage.key_delete(&id)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn key_generate_ed25519(
+    app: AppHandle,
     state: State<'_, AppState>,
     name: String,
     passphrase: Option<String>,
@@ -184,7 +208,9 @@ pub async fn key_generate_ed25519(
         created_at: String::new(),
         updated_at: String::new(),
     };
-    state.storage.key_save(key)
+    let saved = state.storage.key_save(key)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -206,13 +232,21 @@ pub async fn snippet_list(state: State<'_, AppState>) -> Result<Vec<Snippet>> {
 }
 
 #[tauri::command]
-pub async fn snippet_save(state: State<'_, AppState>, snippet: Snippet) -> Result<Snippet> {
-    state.storage.snippet_save(snippet)
+pub async fn snippet_save(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    snippet: Snippet,
+) -> Result<Snippet> {
+    let saved = state.storage.snippet_save(snippet)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(saved)
 }
 
 #[tauri::command]
-pub async fn snippet_delete(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.storage.snippet_delete(&id)
+pub async fn snippet_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
+    state.storage.snippet_delete(&id)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -461,10 +495,13 @@ pub async fn tunnel_rule_list(state: State<'_, AppState>) -> Result<Vec<PortForw
 
 #[tauri::command]
 pub async fn tunnel_rule_save(
+    app: AppHandle,
     state: State<'_, AppState>,
     rule: PortForwardRule,
 ) -> Result<PortForwardRule> {
-    state.storage.tunnel_rule_save(rule)
+    let saved = state.storage.tunnel_rule_save(rule)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -473,8 +510,10 @@ pub async fn tunnel_rule_delete(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<()> {
-    let _ = state.tunnels.stop(app, &id).await;
-    state.storage.tunnel_rule_delete(&id)
+    let _ = state.tunnels.stop(app.clone(), &id).await;
+    state.storage.tunnel_rule_delete(&id)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -643,13 +682,16 @@ pub async fn settings_get(state: State<'_, AppState>) -> Result<AppSettings> {
 
 #[tauri::command]
 pub async fn settings_save(
+    app: AppHandle,
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings> {
     if !settings.custom_server_url.trim().is_empty() {
         let _ = state.storage.save_server_url(&settings.custom_server_url);
     }
-    state.storage.settings_save(settings)
+    let saved = state.storage.settings_save(settings)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(saved)
 }
 
 #[tauri::command]

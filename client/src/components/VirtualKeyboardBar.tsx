@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, SlidersHorizontal, X } from "lucide-react";
 import { terminalWrite } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
@@ -17,6 +17,15 @@ interface VirtualKeyboardBarProps {
 }
 
 const PINNED_IME_KEYS = ["Esc", "Tab", "Ctrl", "Alt"] as const;
+
+const NON_REPEATABLE_KEYS = new Set<string>([
+  "Ctrl",
+  "Alt",
+  "^C",
+  "^D",
+  "^Z",
+  "^L",
+]);
 
 const SPECIAL_KEY_SEQUENCES: Record<string, string> = {
   Esc: "\x1b",
@@ -63,6 +72,15 @@ const PRESET_POOL = [
   "\\",
 ];
 
+interface HoldRepeatState {
+  label: string;
+  startX: number;
+  startY: number;
+  didRepeat: boolean;
+  delayTimer: number | null;
+  intervalTimer: number | null;
+}
+
 export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   visible,
   keyboardOpen = false,
@@ -80,6 +98,87 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [customInput, setCustomInput] = useState("");
+
+  const latestRef = useRef({
+    activeSessionId,
+    stickyCtrl,
+    stickyAlt,
+    onConsumeModifiers,
+    onRefocusTerminal,
+  });
+  latestRef.current = {
+    activeSessionId,
+    stickyCtrl,
+    stickyAlt,
+    onConsumeModifiers,
+    onRefocusTerminal,
+  };
+
+  const holdRef = useRef<HoldRepeatState | null>(null);
+  const suppressedClickRef = useRef<{ label: string; untilMs: number } | null>(
+    null
+  );
+
+  const sendVirtualKey = useCallback(
+    (label: string, applyStickyModifiers: boolean) => {
+      const ctx = latestRef.current;
+      if (!ctx.activeSessionId) {
+        ctx.onRefocusTerminal?.();
+        return;
+      }
+      let seq = SPECIAL_KEY_SEQUENCES[label] ?? label;
+      if (applyStickyModifiers) {
+        if (ctx.stickyCtrl && seq.length === 1) {
+          const code = seq.toUpperCase().charCodeAt(0);
+          if (code >= 64 && code <= 95) {
+            seq = String.fromCharCode(code - 64);
+          }
+        }
+        if (ctx.stickyAlt && !seq.startsWith("\x1b")) {
+          seq = `\x1b${seq}`;
+        }
+        if (ctx.stickyCtrl || ctx.stickyAlt) {
+          ctx.onConsumeModifiers();
+        }
+      }
+      void terminalWrite(ctx.activeSessionId, seq);
+      ctx.onRefocusTerminal?.();
+    },
+    []
+  );
+
+  const clearHold = useCallback((recordSuppressedIfRepeated: boolean) => {
+    const hold = holdRef.current;
+    if (!hold) return;
+    if (hold.delayTimer !== null) {
+      window.clearTimeout(hold.delayTimer);
+    }
+    if (hold.intervalTimer !== null) {
+      window.clearInterval(hold.intervalTimer);
+    }
+    if (recordSuppressedIfRepeated && hold.didRepeat) {
+      suppressedClickRef.current = {
+        label: hold.label,
+        untilMs: Date.now() + 350,
+      };
+    }
+    holdRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    const onBlur = () => clearHold(true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      clearHold(false);
+    };
+  }, [clearHold]);
+
+  useEffect(() => {
+    if (!visible) {
+      clearHold(false);
+    }
+  }, [visible, clearHold]);
 
   const keys = settings.virtualKeyboardKeys;
   const displayKeys = useMemo(() => {
@@ -101,26 +200,61 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       onRefocusTerminal?.();
       return;
     }
-    if (!activeSessionId) {
-      onRefocusTerminal?.();
+    sendVirtualKey(label, true);
+  };
+
+  const handlePointerDownKey = (
+    label: string,
+    e: React.PointerEvent<HTMLButtonElement>
+  ) => {
+    if (e.pointerType !== "touch") {
+      e.preventDefault();
+    }
+    clearHold(false);
+    suppressedClickRef.current = null;
+
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (NON_REPEATABLE_KEYS.has(label) || !activeSessionId) return;
+
+    const hold: HoldRepeatState = {
+      label,
+      startX: e.clientX,
+      startY: e.clientY,
+      didRepeat: false,
+      delayTimer: null,
+      intervalTimer: null,
+    };
+    holdRef.current = hold;
+
+    hold.delayTimer = window.setTimeout(() => {
+      hold.delayTimer = null;
+      if (holdRef.current !== hold) return;
+      hold.didRepeat = true;
+      sendVirtualKey(label, true);
+      hold.intervalTimer = window.setInterval(() => {
+        if (holdRef.current !== hold) return;
+        sendVirtualKey(label, false);
+      }, 65);
+    }, 380);
+  };
+
+  const handlePointerMoveKey = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const hold = holdRef.current;
+    if (!hold) return;
+    const dist = Math.hypot(e.clientX - hold.startX, e.clientY - hold.startY);
+    if (dist > 10) {
+      clearHold(true);
+    }
+  };
+
+  const handleKeyClick = (label: string) => {
+    const suppressed = suppressedClickRef.current;
+    if (suppressed && suppressed.label === label && Date.now() <= suppressed.untilMs) {
+      suppressedClickRef.current = null;
       return;
     }
-
-    let seq = SPECIAL_KEY_SEQUENCES[label] ?? label;
-    if (stickyCtrl && seq.length === 1) {
-      const code = seq.toUpperCase().charCodeAt(0);
-      if (code >= 64 && code <= 95) {
-        seq = String.fromCharCode(code - 64);
-      }
-    }
-    if (stickyAlt && !seq.startsWith("\x1b")) {
-      seq = `\x1b${seq}`;
-    }
-    if (stickyCtrl || stickyAlt) {
-      onConsumeModifiers();
-    }
-    await terminalWrite(activeSessionId, seq);
-    onRefocusTerminal?.();
+    suppressedClickRef.current = null;
+    void handleKeyPress(label);
   };
 
   const togglePoolKey = async (keyLabel: string) => {
@@ -161,11 +295,13 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
               type="button"
               tabIndex={-1}
               onMouseDown={(e) => e.preventDefault()}
-              onPointerDown={(e) => {
-                if (e.pointerType !== "touch") e.preventDefault();
-              }}
-              onClick={() => void handleKeyPress(k)}
-              className={`min-w-[40px] shrink-0 rounded-md border px-2.5 py-1.5 font-mono text-xs font-medium transition active:scale-95 ${
+              onPointerDown={(e) => handlePointerDownKey(k, e)}
+              onPointerMove={handlePointerMoveKey}
+              onPointerUp={() => clearHold(true)}
+              onPointerCancel={() => clearHold(true)}
+              onPointerLeave={() => clearHold(true)}
+              onClick={() => handleKeyClick(k)}
+              className={`min-w-[40px] shrink-0 select-none rounded-md border px-2.5 py-1.5 font-mono text-xs font-medium transition active:scale-95 ${
                 active
                   ? "border-sky-400 bg-sky-500/30 text-sky-100"
                   : isPrimaryNav

@@ -65,7 +65,7 @@ jobs:
           Portus ${TAG} release.
 
           - Self-hosted Docker server image with bundled Web UI & admin user management: \`ghcr.io/${{ github.repository_owner }}/portus-server:${VERSION}\`
-          - Desktop installers (\`.AppImage\`, \`.deb\`, \`.rpm\`, \`.msi\`, \`.exe\`, \`.dmg\`), desktop updater manifest (\`latest.json\`), and Android packages (\`.apk\`, \`.aab\`) attached below.
+          - Desktop installers (\`.AppImage\`, \`.deb\`, \`.rpm\`, \`.msi\`, \`.exe\`, \`.dmg\`), desktop updater manifest (\`latest.json\`), Android packages (\`.apk\`, \`.aab\`), and iOS package (\`.ipa\`, unsigned arm64 for user self-signing unless Apple signing secrets are configured) attached below.
           EOF
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
@@ -469,39 +469,40 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Apple iOS signing secrets (APPLE_CERTIFICATE_BASE64, APPLE_PROVISIONING_PROFILE_BASE64, APPLE_TEAM_ID) are not configured; skipping signed iOS build and .ipa export."
+            echo "::notice::Apple iOS signing secrets are not configured; building unsigned arm64 .ipa for user self-signing (AltStore / SideStore / Sideloadly / TrollStore / ESign / Feather / Xcode)."
           fi
 
       - name: Checkout repository
-        if: steps.apple_signing.outputs.enabled == 'true'
         uses: actions/checkout@v4
 
       - name: Set up Xcode
-        if: steps.apple_signing.outputs.enabled == 'true'
         uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
 
+      - name: Ensure CocoaPods is available
+        shell: bash
+        run: |
+          if ! command -v pod >/dev/null 2>&1; then
+            brew install cocoapods
+          fi
+
       - name: Set up Node.js
-        if: steps.apple_signing.outputs.enabled == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
       - name: Set up Rust stable toolchain with iOS target
-        if: steps.apple_signing.outputs.enabled == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
 
       - name: Cache Rust build artifacts
-        if: steps.apple_signing.outputs.enabled == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
 
       - name: Install frontend dependencies and build frontend
-        if: steps.apple_signing.outputs.enabled == 'true'
         working-directory: client
         run: |
           if [ -f package-lock.json ]; then
@@ -515,9 +516,10 @@ jobs:
           npm run build
 
       - name: Initialize Tauri iOS project
-        if: steps.apple_signing.outputs.enabled == 'true'
         working-directory: client
-        run: npx tauri ios init --ci
+        run: |
+          unset FORCE_COLOR
+          npx tauri ios init --ci
 
       - name: Import Apple signing certificate and provisioning profile
         if: steps.apple_signing.outputs.enabled == 'true'
@@ -579,9 +581,11 @@ jobs:
           IOS_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           IOS_MOBILE_PROVISION: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IPHONEOS_DEPLOYMENT_TARGET: '15.0'
           VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
           set -euo pipefail
+          unset FORCE_COLOR
           npx tauri ios build \
             --export-method "${{ steps.keychain.outputs.export_method }}" \
             --config src-tauri/tauri.ios.signing.json
@@ -593,8 +597,115 @@ jobs:
           fi
           cp "$IPA_SRC" "../dist-ios/Portus_${VERSION}_ios.ipa"
 
+      - name: Build unsigned iOS IPA
+        if: steps.apple_signing.outputs.enabled != 'true'
+        working-directory: client
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+        run: |
+          set -euo pipefail
+          unset FORCE_COLOR
+          export PATH="${PWD}/node_modules/.bin:${PATH}"
+
+          BUILD_ARGS=(--target aarch64 --ci)
+          HELP_TEXT=$(npx tauri ios build --help 2>&1 || true)
+          if printf '%s' "$HELP_TEXT" | grep -q -- '--no-sign'; then
+            BUILD_ARGS+=(--no-sign)
+          fi
+          if printf '%s' "$HELP_TEXT" | grep -q -- '--archive-only'; then
+            BUILD_ARGS+=(--archive-only)
+          fi
+
+          if ! npx tauri ios build "${BUILD_ARGS[@]}"; then
+            echo "::warning::tauri ios build exited non-zero; falling back to unsigned xcodebuild archive (iphoneos arm64)..."
+            XCWORKSPACE=$(find src-tauri/gen/apple -maxdepth 2 -name '*.xcworkspace' | head -n 1 || true)
+            XCODEPROJ=$(find src-tauri/gen/apple -maxdepth 2 -name '*.xcodeproj' | head -n 1 || true)
+            if [ -z "$XCWORKSPACE" ] && [ -z "$XCODEPROJ" ]; then
+              echo "No generated .xcworkspace or .xcodeproj found under src-tauri/gen/apple" >&2
+              exit 1
+            fi
+            ARCHIVE_PATH="src-tauri/gen/apple/build/arm64/Portus.xcarchive"
+            rm -rf "$ARCHIVE_PATH"
+            if [ -n "$XCWORKSPACE" ]; then
+              SCHEME=$(xcodebuild -list -json -workspace "$XCWORKSPACE" | jq -r '.workspace.schemes[0] // empty')
+              SCHEME="${SCHEME:-portus_iOS}"
+              xcodebuild archive \
+                -workspace "$XCWORKSPACE" \
+                -scheme "$SCHEME" \
+                -sdk iphoneos \
+                -destination 'generic/platform=iOS' \
+                -configuration Release \
+                -archivePath "$ARCHIVE_PATH" \
+                IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+                CODE_SIGNING_ALLOWED=NO \
+                CODE_SIGNING_REQUIRED=NO \
+                CODE_SIGNING_IDENTITY="" \
+                DEVELOPMENT_TEAM=""
+            else
+              SCHEME=$(xcodebuild -list -json -project "$XCODEPROJ" | jq -r '.project.schemes[0] // empty')
+              SCHEME="${SCHEME:-portus_iOS}"
+              xcodebuild archive \
+                -project "$XCODEPROJ" \
+                -scheme "$SCHEME" \
+                -sdk iphoneos \
+                -destination 'generic/platform=iOS' \
+                -configuration Release \
+                -archivePath "$ARCHIVE_PATH" \
+                IPHONEOS_DEPLOYMENT_TARGET=15.0 \
+                CODE_SIGNING_ALLOWED=NO \
+                CODE_SIGNING_REQUIRED=NO \
+                CODE_SIGNING_IDENTITY="" \
+                DEVELOPMENT_TEAM=""
+            fi
+          fi
+
+          mkdir -p ../dist-ios
+          IPA_OUT="../dist-ios/Portus_${VERSION}_ios_unsigned.ipa"
+          ABS_IPA_OUT="$(cd ../dist-ios && pwd)/Portus_${VERSION}_ios_unsigned.ipa"
+
+          IPA_SRC=$(find src-tauri/gen/apple -type f -name '*.ipa' | head -n 1 || true)
+          if [ -n "$IPA_SRC" ]; then
+            cp "$IPA_SRC" "$IPA_OUT"
+          else
+            APP_DIR=$(find src-tauri/gen/apple/build -path '*/Products/Applications/*.app' -type d | head -n 1 || true)
+            if [ -z "$APP_DIR" ]; then
+              APP_DIR=$(find src-tauri/gen/apple/build -type d -name '*.app' | grep -vi 'simulator' | head -n 1 || true)
+            fi
+            if [ -z "$APP_DIR" ]; then
+              echo "No unsigned iOS .ipa or .app bundle found under src-tauri/gen/apple" >&2
+              find src-tauri/gen/apple/build -maxdepth 5 >&2 || true
+              exit 1
+            fi
+
+            APP_BASENAME=$(basename "$APP_DIR")
+            STAGE_DIR="${RUNNER_TEMP}/portus-ios-ipa"
+            rm -rf "$STAGE_DIR"
+            mkdir -p "${STAGE_DIR}/Payload"
+            cp -R "$APP_DIR" "${STAGE_DIR}/Payload/${APP_BASENAME}"
+            rm -rf "${STAGE_DIR}/Payload/${APP_BASENAME}/_CodeSignature" \
+                   "${STAGE_DIR}/Payload/${APP_BASENAME}/embedded.mobileprovision"
+
+            PLIST="${STAGE_DIR}/Payload/${APP_BASENAME}/Info.plist"
+            if [ ! -f "$PLIST" ]; then
+              echo "Info.plist missing from packaged app bundle: ${PLIST}" >&2
+              exit 1
+            fi
+            EXEC_NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST" 2>/dev/null || echo "")
+            if [ -n "$EXEC_NAME" ] && [ -f "${STAGE_DIR}/Payload/${APP_BASENAME}/${EXEC_NAME}" ]; then
+              file "${STAGE_DIR}/Payload/${APP_BASENAME}/${EXEC_NAME}"
+              lipo -info "${STAGE_DIR}/Payload/${APP_BASENAME}/${EXEC_NAME}" || true
+            fi
+
+            rm -f "$ABS_IPA_OUT"
+            (cd "$STAGE_DIR" && zip -r -y "$ABS_IPA_OUT" Payload)
+            rm -rf "$STAGE_DIR"
+          fi
+
+          ls -lh "$IPA_OUT"
+          unzip -l "$IPA_OUT" | grep -E 'Payload/[^/]+\.app/Info\.plist'
+
       - name: Upload iOS IPA to GitHub Release
-        if: steps.apple_signing.outputs.enabled == 'true'
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
