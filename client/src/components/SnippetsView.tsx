@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { snippetExecOnHosts, terminalWrite } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type {
@@ -43,6 +44,7 @@ function findSessionIdForPane(
 }
 
 export const SnippetsView: React.FC = () => {
+  const { t } = useI18n();
   const snippets = usePortusStore((s) => s.snippets);
   const hosts = usePortusStore((s) => s.hosts);
   const tabs = usePortusStore((s) => s.tabs);
@@ -123,12 +125,12 @@ export const SnippetsView: React.FC = () => {
       setEditorOpen(false);
       pushToast({
         kind: "success",
-        title: editing ? "Snippet updated" : "Snippet created",
+        title: editing ? t("snippets.updatedToast") : t("snippets.createdToast"),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Save failed",
+        title: t("snippets.saveFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -168,8 +170,8 @@ export const SnippetsView: React.FC = () => {
     if (!activeSessionId) {
       pushToast({
         kind: "warning",
-        title: "No active terminal",
-        message: "Open a terminal tab first to send snippets directly.",
+        title: t("snippets.noActiveTerm"),
+        message: t("snippets.noActiveTermMsg"),
       });
       return;
     }
@@ -203,7 +205,7 @@ export const SnippetsView: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Batch execution failed",
+        title: t("snippets.batchFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -217,12 +219,10 @@ export const SnippetsView: React.FC = () => {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="text-base font-semibold text-slate-100">
-              Command Snippets &amp; Batch Runner
+              {t("snippets.pageTitle")}
             </h1>
             <p className="mt-0.5 text-xs text-slate-400">
-              Parameterized templates using{" "}
-              <span className="font-mono">{"{{variable}}"}</span> placeholders.
-              Send to active terminal or run across multiple hosts via SSH exec.
+              {t("snippets.pageSubtitle")}
             </p>
           </div>
           <button
@@ -231,7 +231,7 @@ export const SnippetsView: React.FC = () => {
             className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500"
           >
             <Plus className="h-3.5 w-3.5" />
-            New Snippet
+            {t("snippets.newSnippet")}
           </button>
         </div>
 
@@ -246,7 +246,7 @@ export const SnippetsView: React.FC = () => {
                 : "text-slate-400 hover:bg-[#141b29]"
             }`}
           >
-            All ({snippets.length})
+            {t("snippets.allCount", { count: snippets.length })}
           </button>
           {groups.map((grp) => (
             <button
@@ -270,7 +270,7 @@ export const SnippetsView: React.FC = () => {
             <div className="col-span-full rounded-xl border border-dashed border-slate-800 bg-[#111622]/50 py-12 text-center">
               <Code2 className="mx-auto h-8 w-8 text-slate-600" />
               <p className="mt-2 text-sm font-medium text-slate-300">
-                No snippets yet
+                {t("snippets.empty")}
               </p>
             </div>
           ) : (
@@ -301,7 +301,7 @@ export const SnippetsView: React.FC = () => {
                         type="button"
                         onClick={() => openEditor(snip)}
                         className="rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                        title="Edit snippet"
+                        title={t("snippets.editTitle")}
                       >
                         <Edit3 className="h-3.5 w-3.5" />
                       </button>
@@ -309,7 +309,7 @@ export const SnippetsView: React.FC = () => {
                         type="button"
                         onClick={() => void deleteSnippet(snip.id)}
                         className="rounded p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
-                        title="Delete snippet"
+                        title={t("snippets.deleteTitle")}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -341,7 +341,7 @@ export const SnippetsView: React.FC = () => {
                     className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-[#161c2c] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#1e263b]"
                   >
                     <Terminal className="h-3.5 w-3.5 text-sky-400" />
-                    Send to Active Terminal
+                    {t("snippets.sendActive")}
                   </button>
                   <button
                     type="button"
@@ -349,7 +349,7 @@ export const SnippetsView: React.FC = () => {
                     className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
                   >
                     <Play className="h-3.5 w-3.5" />
-                    Batch Run on Hosts
+                    {t("snippets.batchRun")}
                   </button>
                 </div>
               </div>
@@ -364,7 +364,7 @@ export const SnippetsView: React.FC = () => {
           <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
               <Server className="h-4 w-4 text-sky-400" />
-              Batch Execution Output — {drawerTitle}
+              {t("snippets.outputTitle", { name: drawerTitle })}
             </div>
             <button
               type="button"
@@ -392,8 +392,8 @@ export const SnippetsView: React.FC = () => {
                     }`}
                   >
                     {res.error
-                      ? "ERROR"
-                      : `exit ${res.exitCode ?? 0}`}
+                      ? t("snippets.errorBadge")
+                      : t("snippets.exitCode", { code: res.exitCode ?? 0 })}
                   </span>
                 </div>
                 {res.stdout && (
@@ -421,7 +421,9 @@ export const SnippetsView: React.FC = () => {
           >
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-sm font-semibold text-slate-100">
-                {editing ? "Edit Snippet" : "Create Command Snippet"}
+                {editing
+                  ? t("snippets.editSnippet")
+                  : t("snippets.createModalTitle")}
               </h2>
               <button
                 type="button"
@@ -436,7 +438,7 @@ export const SnippetsView: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    Name *
+                    {t("snippets.nameReq")}
                   </label>
                   <input
                     type="text"
@@ -448,7 +450,7 @@ export const SnippetsView: React.FC = () => {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    Group
+                    {t("snippets.group")}
                   </label>
                   <input
                     type="text"
@@ -461,7 +463,7 @@ export const SnippetsView: React.FC = () => {
               </div>
               <div>
                 <label className="mb-1 block text-xs text-slate-300">
-                  Command Template * (use {`{{var}}`} for inputs)
+                  {t("snippets.commandReq")}
                 </label>
                 <textarea
                   rows={4}
@@ -473,7 +475,7 @@ export const SnippetsView: React.FC = () => {
               </div>
               <div>
                 <label className="mb-1 block text-xs text-slate-300">
-                  Description (optional)
+                  {t("snippets.descOpt")}
                 </label>
                 <input
                   type="text"
@@ -490,14 +492,14 @@ export const SnippetsView: React.FC = () => {
                 onClick={() => setEditorOpen(false)}
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
                 disabled={!name.trim() || !command.trim()}
                 className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
               >
-                Save Snippet
+                {t("snippets.saveSnippet")}
               </button>
             </div>
           </form>
@@ -514,8 +516,8 @@ export const SnippetsView: React.FC = () => {
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-sm font-semibold text-slate-100">
                 {runTarget.mode === "batch"
-                  ? `Batch Execute: ${runTarget.snippet.name}`
-                  : `Fill Variables: ${runTarget.snippet.name}`}
+                  ? t("snippets.batchExecTitle", { name: runTarget.snippet.name })
+                  : t("snippets.fillVarsTitle", { name: runTarget.snippet.name })}
               </h2>
               <button
                 type="button"
@@ -530,7 +532,7 @@ export const SnippetsView: React.FC = () => {
               {runTarget.snippet.variables.length > 0 && (
                 <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-slate-300">
-                    Placeholder Variables
+                    {t("snippets.placeholderVars")}
                   </div>
                   {runTarget.snippet.variables.map((v) => (
                     <div key={v}>
@@ -546,7 +548,7 @@ export const SnippetsView: React.FC = () => {
                             [v]: e.target.value,
                           }))
                         }
-                        placeholder={`Value for ${v}`}
+                        placeholder={t("snippets.valueForVar", { name: v })}
                         className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
                       />
                     </div>
@@ -557,7 +559,11 @@ export const SnippetsView: React.FC = () => {
               {runTarget.mode === "batch" && (
                 <div>
                   <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-300">
-                    <span>Target Hosts ({batchHostIds.length} selected)</span>
+                    <span>
+                      {t("snippets.targetHostsCount", {
+                        count: batchHostIds.length,
+                      })}
+                    </span>
                     <button
                       type="button"
                       onClick={() =>
@@ -570,8 +576,8 @@ export const SnippetsView: React.FC = () => {
                       className="text-[11px] font-normal text-sky-400 hover:underline"
                     >
                       {batchHostIds.length === hosts.length
-                        ? "Deselect All"
-                        : "Select All"}
+                        ? t("snippets.deselectAll")
+                        : t("snippets.selectAll")}
                     </button>
                   </div>
                   <div className="max-h-48 space-y-1 overflow-y-auto rounded-lg border border-slate-800 bg-[#0b0e14] p-2">
@@ -617,7 +623,7 @@ export const SnippetsView: React.FC = () => {
                 onClick={() => setRunTarget(null)}
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
@@ -631,8 +637,8 @@ export const SnippetsView: React.FC = () => {
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                 )}
                 {runTarget.mode === "batch"
-                  ? `Execute on ${batchHostIds.length} Host(s)`
-                  : "Send to Terminal"}
+                  ? t("snippets.executeOnCount", { count: batchHostIds.length })
+                  : t("snippets.sendToTerminal")}
               </button>
             </div>
           </form>

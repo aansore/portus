@@ -10,6 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ForwardType, PortForwardRule } from "../types";
@@ -27,6 +28,7 @@ function formatBytes(bytes: number): string {
 }
 
 export const PortForwardView: React.FC = () => {
+  const { t } = useI18n();
   const tunnels = usePortusStore((s) => s.tunnels);
   const tunnelStats = usePortusStore((s) => s.tunnelStats);
   const hosts = usePortusStore((s) => s.hosts);
@@ -86,12 +88,12 @@ export const PortForwardView: React.FC = () => {
       setModalOpen(false);
       pushToast({
         kind: "success",
-        title: editing ? "Tunnel updated" : "Tunnel rule created",
+        title: editing ? t("tunnels.updatedToast") : t("tunnels.createdToast"),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Failed to save tunnel rule",
+        title: t("tunnels.saveFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -108,7 +110,9 @@ export const PortForwardView: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: "error",
-        title: `Failed to ${isActive ? "stop" : "start"} tunnel`,
+        title: isActive
+          ? t("tunnels.toggleStopFailed")
+          : t("tunnels.toggleStartFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -123,13 +127,10 @@ export const PortForwardView: React.FC = () => {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-base font-semibold text-slate-100">
-            SSH Port Forwarding &amp; SOCKS5 Tunnels
+            {t("tunnels.pageTitle")}
           </h1>
           <p className="mt-0.5 text-xs text-slate-400">
-            Configure <span className="font-mono">-L</span> local,{" "}
-            <span className="font-mono">-R</span> remote, and{" "}
-            <span className="font-mono">-D</span> dynamic SOCKS5 tunnels with
-            live TX/RX telemetry.
+            {t("tunnels.pageSubtitle")}
           </p>
         </div>
 
@@ -139,7 +140,7 @@ export const PortForwardView: React.FC = () => {
           className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500"
         >
           <Plus className="h-3.5 w-3.5" />
-          New Tunnel Rule
+          {t("tunnels.newRuleBtn")}
         </button>
       </div>
 
@@ -147,13 +148,8 @@ export const PortForwardView: React.FC = () => {
         <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3.5 text-xs text-sky-200">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
           <div>
-            <span className="font-semibold">
-              Tunnel rules sync end-to-end across all your devices.
-            </span>{" "}
-            Running active <span className="font-mono">-L</span> /{" "}
-            <span className="font-mono">-R</span> /{" "}
-            <span className="font-mono">-D</span> local TCP/SOCKS5 port
-            listeners requires the Portus Desktop or Mobile native client.
+            <span className="font-semibold">{t("tunnels.webNoteBold")}</span>{" "}
+            {t("tunnels.webNoteDetail")}
           </div>
         </div>
       )}
@@ -163,7 +159,7 @@ export const PortForwardView: React.FC = () => {
           <div className="rounded-xl border border-dashed border-slate-800 bg-[#111622]/50 py-12 text-center">
             <Network className="mx-auto h-8 w-8 text-slate-600" />
             <p className="mt-2 text-sm font-medium text-slate-300">
-              No port forwarding rules configured
+              {t("tunnels.emptyTitle")}
             </p>
           </div>
         ) : (
@@ -198,7 +194,7 @@ export const PortForwardView: React.FC = () => {
                     </span>
                     {host && (
                       <span className="text-xs text-slate-400">
-                        via {host.name}
+                        {t("hosts.viaJump", { name: host.name })}
                       </span>
                     )}
                   </div>
@@ -213,7 +209,9 @@ export const PortForwardView: React.FC = () => {
                     <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] tabular-nums text-slate-400">
                       <span className="flex items-center gap-1">
                         <Activity className="h-3 w-3 text-emerald-400" />
-                        {stats.activeConnections} active conn
+                        {t("tunnels.activeConn", {
+                          count: stats.activeConnections,
+                        })}
                       </span>
                       <span>TX: {formatBytes(stats.bytesTx)}</span>
                       <span>RX: {formatBytes(stats.bytesRx)}</span>
@@ -231,7 +229,7 @@ export const PortForwardView: React.FC = () => {
                     onClick={() => void handleToggle(rule, active)}
                     title={
                       !isTauri && !active
-                        ? "Active port listeners require the Desktop or Mobile native client"
+                        ? t("tunnels.nativeOnlyTip")
                         : undefined
                     }
                     className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
@@ -243,12 +241,12 @@ export const PortForwardView: React.FC = () => {
                     {active ? (
                       <>
                         <Square className="h-3.5 w-3.5" />
-                        Stop
+                        {t("tunnels.stop")}
                       </>
                     ) : (
                       <>
                         <Play className="h-3.5 w-3.5" />
-                        Start
+                        {t("tunnels.start")}
                       </>
                     )}
                   </button>
@@ -256,7 +254,7 @@ export const PortForwardView: React.FC = () => {
                     type="button"
                     onClick={() => openEditor(rule)}
                     className="rounded-lg border border-slate-700 p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                    title="Edit rule"
+                    title={t("tunnels.editRuleTitle")}
                   >
                     <Edit3 className="h-3.5 w-3.5" />
                   </button>
@@ -264,7 +262,7 @@ export const PortForwardView: React.FC = () => {
                     type="button"
                     onClick={() => void deleteTunnel(rule.id)}
                     className="rounded-lg border border-slate-700 p-2 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
-                    title="Delete rule"
+                    title={t("tunnels.deleteRuleTitle")}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -283,7 +281,9 @@ export const PortForwardView: React.FC = () => {
           >
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-sm font-semibold text-slate-100">
-                {editing ? "Edit Tunnel Rule" : "Create Port Forward Rule"}
+                {editing
+                  ? t("tunnels.editModalTitle")
+                  : t("tunnels.createModalTitle")}
               </h2>
               <button
                 type="button"
@@ -298,7 +298,7 @@ export const PortForwardView: React.FC = () => {
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    Rule Name *
+                    {t("tunnels.ruleNameReq")}
                   </label>
                   <input
                     type="text"
@@ -310,14 +310,14 @@ export const PortForwardView: React.FC = () => {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    SSH Host *
+                    {t("tunnels.sshHostReq")}
                   </label>
                   <select
                     value={hostId}
                     onChange={(e) => setHostId(e.target.value)}
                     className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                   >
-                    <option value="">Choose SSH host...</option>
+                    <option value="">{t("tunnels.chooseHost")}</option>
                     {hosts.map((h) => (
                       <option key={h.id} value={h.id}>
                         {h.name} ({h.hostname})
@@ -329,14 +329,14 @@ export const PortForwardView: React.FC = () => {
 
               <div>
                 <label className="mb-1 block text-xs text-slate-300">
-                  Forward Mode
+                  {t("tunnels.forwardMode")}
                 </label>
                 <div className="grid grid-cols-3 gap-2">
                   {(
                     [
-                      { id: "local", label: "Local (-L)" },
-                      { id: "remote", label: "Remote (-R)" },
-                      { id: "dynamic", label: "SOCKS5 (-D)" },
+                      { id: "local", label: t("tunnels.local") },
+                      { id: "remote", label: t("tunnels.remote") },
+                      { id: "dynamic", label: t("tunnels.socks5Label") },
                     ] as const
                   ).map((m) => (
                     <button
@@ -358,7 +358,7 @@ export const PortForwardView: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    Bind Address
+                    {t("tunnels.bindAddress")}
                   </label>
                   <input
                     type="text"
@@ -369,7 +369,7 @@ export const PortForwardView: React.FC = () => {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    Bind Port
+                    {t("tunnels.bindPort")}
                   </label>
                   <input
                     type="number"
@@ -384,7 +384,7 @@ export const PortForwardView: React.FC = () => {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="mb-1 block text-xs text-slate-300">
-                      Target Host
+                      {t("tunnels.targetHost")}
                     </label>
                     <input
                       type="text"
@@ -395,7 +395,7 @@ export const PortForwardView: React.FC = () => {
                   </div>
                   <div>
                     <label className="mb-1 block text-xs text-slate-300">
-                      Target Port
+                      {t("tunnels.targetPort")}
                     </label>
                     <input
                       type="number"
@@ -414,7 +414,7 @@ export const PortForwardView: React.FC = () => {
                   onChange={(e) => setAutoStart(e.target.checked)}
                   className="accent-sky-500"
                 />
-                Auto-start when vault unlocks
+                {t("tunnels.autoStart")}
               </label>
             </div>
 
@@ -424,14 +424,14 @@ export const PortForwardView: React.FC = () => {
                 onClick={() => setModalOpen(false)}
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
                 disabled={!name.trim() || !hostId}
                 className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
               >
-                Save Rule
+                {t("tunnels.saveRule")}
               </button>
             </div>
           </form>

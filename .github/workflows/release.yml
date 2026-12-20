@@ -374,13 +374,16 @@ jobs:
         working-directory: client
         run: npx tauri android init --ci
 
-      - name: Patch Android IME resize & WindowInsets
+      - name: Patch Android IME, WindowInsets & Storage Permissions
         working-directory: client
         run: node scripts/patch-android-ime.mjs
 
       - name: Build Android APK and AAB
         working-directory: client
-        run: npx tauri android build --ci --apk --aab
+        run: |
+          set -euo pipefail
+          npx tauri android build --ci --apk --split-per-abi
+          npx tauri android build --ci --aab
 
       - name: Package and sign Android artifacts
         env:
@@ -393,16 +396,32 @@ jobs:
           set -euo pipefail
           mkdir -p dist-android
 
-          APK_SRC=$(find client/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | grep -E 'universal|release' | head -n 1 || true)
-          if [ -z "$APK_SRC" ]; then
-            APK_SRC=$(find client/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1 || true)
-          fi
-          AAB_SRC=$(find client/src-tauri/gen/android/app/build/outputs/bundle -type f -name '*.aab' | head -n 1 || true)
-
-          if [ -z "$APK_SRC" ] && [ -z "$AAB_SRC" ]; then
-            echo "No Android APK or AAB outputs found." >&2
+          mapfile -t APK_SRCS < <(find client/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' -path '*/release/*' ! -path '*/universal/*' | sort)
+          if [ "${#APK_SRCS[@]}" -eq 0 ]; then
+            echo "No per-ABI release Android APK outputs found." >&2
+            find client/src-tauri/gen/android/app/build/outputs -maxdepth 5 >&2 || true
             exit 1
           fi
+
+          AAB_SRC=$(find client/src-tauri/gen/android/app/build/outputs/bundle -type f -name '*.aab' -path '*universal*' | head -n 1 || true)
+          if [ -z "$AAB_SRC" ]; then
+            AAB_SRC=$(find client/src-tauri/gen/android/app/build/outputs/bundle -type f -name '*.aab' | head -n 1 || true)
+          fi
+
+          map_abi() {
+            local src="$1"
+            case "$src" in
+              *x86_64*) echo "x86_64" ;;
+              *x86*) echo "x86" ;;
+              *arm64-v8a*|*arm64*) echo "arm64-v8a" ;;
+              *armeabi-v7a*|*/arm/*|*app-arm-*) echo "armeabi-v7a" ;;
+              *)
+                local base
+                base=$(basename "$src" .apk)
+                echo "$base"
+                ;;
+            esac
+          }
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
             KEYSTORE_FILE="${RUNNER_TEMP}/portus-release.keystore"
@@ -410,17 +429,21 @@ jobs:
             KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
             BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
 
-            if [ -n "$APK_SRC" ]; then
-              "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 "$APK_SRC" "${RUNNER_TEMP}/aligned.apk"
+            for APK_SRC in "${APK_SRCS[@]}"; do
+              ABI=$(map_abi "$APK_SRC")
+              OUT_APK="dist-android/Portus_${VERSION}_android_${ABI}.apk"
+              ALIGNED_APK="${RUNNER_TEMP}/aligned-${ABI}.apk"
+              "${BUILD_TOOLS_DIR}/zipalign" -p -f 4 "$APK_SRC" "$ALIGNED_APK"
               "${BUILD_TOOLS_DIR}/apksigner" sign \
                 --ks "$KEYSTORE_FILE" \
                 --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
                 --ks-key-alias "$ANDROID_KEY_ALIAS" \
                 --key-pass "pass:${KEY_PASS}" \
-                --out "dist-android/Portus_${VERSION}_universal.apk" \
-                "${RUNNER_TEMP}/aligned.apk"
-              "${BUILD_TOOLS_DIR}/apksigner" verify "dist-android/Portus_${VERSION}_universal.apk"
-            fi
+                --out "$OUT_APK" \
+                "$ALIGNED_APK"
+              "${BUILD_TOOLS_DIR}/apksigner" verify "$OUT_APK"
+              rm -f "${OUT_APK}.idsig" "$ALIGNED_APK"
+            done
 
             if [ -n "$AAB_SRC" ]; then
               cp "$AAB_SRC" "dist-android/Portus_${VERSION}_universal.aab"
@@ -433,14 +456,19 @@ jobs:
               jarsigner -verify "dist-android/Portus_${VERSION}_universal.aab"
             fi
           else
-            echo "::notice::ANDROID_KEYSTORE_BASE64 / keystore credentials are not set; publishing unsigned release .apk/.aab."
-            [ -n "$APK_SRC" ] && cp "$APK_SRC" "dist-android/Portus_${VERSION}_universal-unsigned.apk"
+            echo "::notice::ANDROID_KEYSTORE_BASE64 / keystore credentials are not set; publishing unsigned per-ABI release APKs and universal AAB."
+            for APK_SRC in "${APK_SRCS[@]}"; do
+              ABI=$(map_abi "$APK_SRC")
+              cp "$APK_SRC" "dist-android/Portus_${VERSION}_android_${ABI}-unsigned.apk"
+            done
             [ -n "$AAB_SRC" ] && cp "$AAB_SRC" "dist-android/Portus_${VERSION}_universal-unsigned.aab"
           fi
 
+          ls -lh dist-android/
+
       - name: Clean up temporary Android keystore
         if: always()
-        run: rm -f "${RUNNER_TEMP}/portus-release.keystore" "${RUNNER_TEMP}/aligned.apk"
+        run: rm -f "${RUNNER_TEMP}/portus-release.keystore" "${RUNNER_TEMP}"/aligned-*.apk
 
       - name: Upload Android artifacts to GitHub Release
         uses: softprops/action-gh-release@v2

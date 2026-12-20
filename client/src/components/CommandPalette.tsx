@@ -11,11 +11,13 @@ import {
   Settings,
   Terminal,
 } from "lucide-react";
+import { useI18n } from "../i18n";
+import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 
 interface PaletteItem {
   id: string;
-  category: "Host" | "Group" | "Snippet" | "Tunnel" | "Action";
+  category: string;
   title: string;
   subtitle: string;
   keywords: string;
@@ -40,6 +42,7 @@ function fuzzyScore(query: string, text: string): number {
 }
 
 export const CommandPalette: React.FC = () => {
+  const { t } = useI18n();
   const open = usePortusStore((s) => s.commandPaletteOpen);
   const setOpen = usePortusStore((s) => s.setCommandPaletteOpen);
   const hosts = usePortusStore((s) => s.hosts);
@@ -47,6 +50,7 @@ export const CommandPalette: React.FC = () => {
   const snippets = usePortusStore((s) => s.snippets);
   const tunnels = usePortusStore((s) => s.tunnels);
   const tunnelStats = usePortusStore((s) => s.tunnelStats);
+  const platform = usePortusStore((s) => s.platform);
   const connectHostTerminal = usePortusStore((s) => s.connectHostTerminal);
   const openLocalTerminal = usePortusStore((s) => s.openLocalTerminal);
   const openHostInSftp = usePortusStore((s) => s.openHostInSftp);
@@ -55,6 +59,9 @@ export const CommandPalette: React.FC = () => {
   const stopTunnel = usePortusStore((s) => s.stopTunnel);
   const triggerSyncNow = usePortusStore((s) => s.triggerSyncNow);
   const lockVault = usePortusStore((s) => s.lockVault);
+
+  const canUseLocalTerminal =
+    isTauriRuntime() && Boolean(platform?.isDesktop) && !platform?.isMobile;
 
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -90,7 +97,7 @@ export const CommandPalette: React.FC = () => {
       const groupName = host.groupId ? groupMap.get(host.groupId) ?? "" : "";
       list.push({
         id: `host-${host.id}`,
-        category: "Host",
+        category: t("palette.catHost"),
         title: host.name,
         subtitle: `${host.username}@${host.hostname}:${host.port} • ${host.protocol.toUpperCase()}${
           groupName ? ` • ${groupName}` : ""
@@ -106,9 +113,9 @@ export const CommandPalette: React.FC = () => {
       });
       list.push({
         id: `sftp-${host.id}`,
-        category: "Action",
+        category: t("palette.catSftp"),
         title: `SFTP: ${host.name}`,
-        subtitle: `Open remote file browser for ${host.hostname}`,
+        subtitle: `${host.username}@${host.hostname}`,
         keywords: `sftp files ${host.name} ${host.hostname} ${host.tags.join(" ")}`,
         icon: FolderSync,
         onSelect: () => {
@@ -121,9 +128,9 @@ export const CommandPalette: React.FC = () => {
     for (const grp of groups) {
       list.push({
         id: `group-${grp.id}`,
-        category: "Group",
+        category: t("hosts.groups"),
         title: grp.name,
-        subtitle: "View host group",
+        subtitle: t("hosts.title"),
         keywords: `group ${grp.name}`,
         icon: Server,
         onSelect: () => {
@@ -136,7 +143,7 @@ export const CommandPalette: React.FC = () => {
     for (const snip of snippets) {
       list.push({
         id: `snip-${snip.id}`,
-        category: "Snippet",
+        category: t("palette.catSnippet"),
         title: snip.name,
         subtitle: snip.command,
         keywords: `snippet ${snip.name} ${snip.groupName} ${snip.command}`,
@@ -152,8 +159,10 @@ export const CommandPalette: React.FC = () => {
       const active = Boolean(tunnelStats[tun.id]?.active);
       list.push({
         id: `tun-${tun.id}`,
-        category: "Tunnel",
-        title: `${active ? "Stop" : "Start"} Tunnel: ${tun.name}`,
+        category: t("palette.catTunnel"),
+        title: active
+          ? t("palette.stopTunnel", { name: tun.name })
+          : t("palette.startTunnel", { name: tun.name }),
         subtitle: `${tun.forwardType.toUpperCase()} ${tun.bindAddress}:${
           tun.bindPort
         }${tun.targetHost ? ` → ${tun.targetHost}:${tun.targetPort}` : ""}`,
@@ -172,24 +181,27 @@ export const CommandPalette: React.FC = () => {
       });
     }
 
-    list.push(
-      {
+    if (canUseLocalTerminal) {
+      list.push({
         id: "act-local-pty",
-        category: "Action",
-        title: "Open Local Terminal",
-        subtitle: "Launch a local shell PTY tab",
+        category: t("palette.catAction"),
+        title: t("palette.openLocalTitle"),
+        subtitle: t("palette.openLocalSub"),
         keywords: "local terminal shell pty bash zsh",
         icon: Terminal,
         onSelect: () => {
           setOpen(false);
           void openLocalTerminal();
         },
-      },
+      });
+    }
+
+    list.push(
       {
         id: "act-keychain",
-        category: "Action",
-        title: "Open SSH Keychain",
-        subtitle: "Manage keys, Ed25519 generator & deploy",
+        category: t("palette.catAction"),
+        title: t("palette.openKeychainTitle"),
+        subtitle: t("palette.openKeychainSub"),
         keywords: "keys keychain ed25519 ssh-copy-id",
         icon: KeyRound,
         onSelect: () => {
@@ -199,9 +211,9 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: "act-sync",
-        category: "Action",
-        title: "Sync Vault Now",
-        subtitle: "Push & pull encrypted changes with Sync Server",
+        category: t("palette.catAction"),
+        title: t("palette.syncTitle"),
+        subtitle: t("palette.syncSub"),
         keywords: "sync e2ee push pull server",
         icon: RefreshCw,
         onSelect: () => {
@@ -211,10 +223,10 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: "act-settings",
-        category: "Action",
-        title: "Open Settings",
-        subtitle: "Theme, font, session lock, sync & updates",
-        keywords: "settings preferences theme font lock sync update",
+        category: t("palette.catAction"),
+        title: t("palette.settingsTitle"),
+        subtitle: t("palette.settingsSub"),
+        keywords: "settings preferences language theme font lock sync update",
         icon: Settings,
         onSelect: () => {
           setOpen(false);
@@ -223,9 +235,9 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: "act-lock",
-        category: "Action",
-        title: "Lock Vault",
-        subtitle: "Close active sessions and lock encryption keys",
+        category: t("palette.catAction"),
+        title: t("palette.lockTitle"),
+        subtitle: t("palette.lockSub"),
         keywords: "lock vault security logout",
         icon: Lock,
         onSelect: () => {
@@ -242,6 +254,7 @@ export const CommandPalette: React.FC = () => {
     snippets,
     tunnels,
     tunnelStats,
+    canUseLocalTerminal,
     connectHostTerminal,
     openHostInSftp,
     openLocalTerminal,
@@ -251,6 +264,7 @@ export const CommandPalette: React.FC = () => {
     triggerSyncNow,
     lockVault,
     setOpen,
+    t,
   ]);
 
   const filtered = useMemo(() => {
@@ -303,7 +317,7 @@ export const CommandPalette: React.FC = () => {
               setSelectedIndex(0);
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Search hosts, groups, tags, snippets, tunnels, or actions..."
+            placeholder={t("palette.placeholder")}
             className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 outline-none"
           />
           <kbd className="rounded border border-slate-700 bg-[#0b0e14] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
@@ -314,7 +328,7 @@ export const CommandPalette: React.FC = () => {
         <div className="max-h-80 overflow-y-auto p-2">
           {filtered.length === 0 ? (
             <div className="py-8 text-center text-xs text-slate-500">
-              No matching hosts, snippets, or actions.
+              {t("palette.noResults")}
             </div>
           ) : (
             filtered.map((item, idx) => {

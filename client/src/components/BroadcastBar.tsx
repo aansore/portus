@@ -1,9 +1,11 @@
 import React, { useState } from "react";
 import { CheckSquare, Radio, Send, Square, X } from "lucide-react";
+import { useI18n } from "../i18n";
 import { terminalBroadcastWrite } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 
 export const BroadcastBar: React.FC = () => {
+  const { t } = useI18n();
   const broadcastEnabled = usePortusStore((s) => s.broadcastEnabled);
   const setBroadcastEnabled = usePortusStore((s) => s.setBroadcastEnabled);
   const broadcastSessionIds = usePortusStore((s) => s.broadcastSessionIds);
@@ -34,7 +36,7 @@ export const BroadcastBar: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Broadcast write failed",
+        title: t("broadcast.failed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -46,7 +48,10 @@ export const BroadcastBar: React.FC = () => {
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
             <Radio className="h-3.5 w-3.5 animate-pulse" />
-            Broadcast ({activeTargets.length}/{sessionList.length})
+            {t("broadcast.label", {
+              active: activeTargets.length,
+              total: sessionList.length,
+            })}
           </span>
 
           <button
@@ -56,14 +61,14 @@ export const BroadcastBar: React.FC = () => {
             }
             className="rounded border border-amber-500/30 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-500/20"
           >
-            All
+            {t("common.all")}
           </button>
           <button
             type="button"
             onClick={() => setBroadcastSessionIds([])}
             className="rounded border border-amber-500/30 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-500/20"
           >
-            None
+            {t("common.none")}
           </button>
 
           {sessionList.map((sess) => {
@@ -94,7 +99,7 @@ export const BroadcastBar: React.FC = () => {
           type="button"
           onClick={() => setBroadcastEnabled(false)}
           className="rounded p-1 text-amber-300 hover:bg-amber-500/20"
-          title="Exit broadcast mode"
+          title={t("broadcast.exit")}
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -110,8 +115,8 @@ export const BroadcastBar: React.FC = () => {
           onChange={(e) => setCommandInput(e.target.value)}
           placeholder={
             activeTargets.length > 0
-              ? `Send input to ${activeTargets.length} selected session(s)...`
-              : "Select at least one terminal session above..."
+              ? t("broadcast.placeholder", { count: activeTargets.length })
+              : t("broadcast.placeholderEmpty")
           }
           className="flex-1 rounded-lg border border-amber-500/30 bg-[#0b0e14] px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-amber-400"
         />
@@ -122,7 +127,7 @@ export const BroadcastBar: React.FC = () => {
             onChange={(e) => setAppendNewline(e.target.checked)}
             className="accent-amber-400"
           />
-          Enter
+          {t("broadcast.enter")}
         </label>
         <button
           type="submit"
@@ -130,7 +135,7 @@ export const BroadcastBar: React.FC = () => {
           className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
         >
           <Send className="h-3.5 w-3.5" />
-          Broadcast
+          {t("broadcast.send")}
         </button>
       </form>
     </div>

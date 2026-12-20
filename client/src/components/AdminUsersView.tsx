@@ -20,6 +20,7 @@ import {
   UserX,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import {
   adminCreateUser,
   adminDeleteUser,
@@ -77,6 +78,7 @@ async function copyTextSafe(text: string): Promise<boolean> {
 }
 
 export const AdminUsersView: React.FC = () => {
+  const { t } = useI18n();
   const syncStatus = usePortusStore((s) => s.syncStatus);
   const pushToast = usePortusStore((s) => s.pushToast);
 
@@ -124,13 +126,13 @@ export const AdminUsersView: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Failed to load users",
+        title: t("admin.loadUsersFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
       setLoading(false);
     }
-  }, [pushToast]);
+  }, [pushToast, t]);
 
   useEffect(() => {
     void loadUsers();
@@ -168,11 +170,11 @@ export const AdminUsersView: React.FC = () => {
     e.preventDefault();
     setAddError(null);
     if (!addEmail.trim() || !addPassword) {
-      setAddError("Email and password are required.");
+      setAddError(t("admin.emailPwReq"));
       return;
     }
     if (addPassword.length < 8) {
-      setAddError("Master password must be at least 8 characters.");
+      setAddError(t("admin.pwMinLen"));
       return;
     }
     setAddBusy(true);
@@ -188,7 +190,7 @@ export const AdminUsersView: React.FC = () => {
       setAddOpen(false);
       pushToast({
         kind: "success",
-        title: "User account created",
+        title: t("admin.userCreated"),
         message: `${created.email} (${created.role})`,
       });
     } catch (err) {
@@ -206,13 +208,13 @@ export const AdminUsersView: React.FC = () => {
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
       pushToast({
         kind: "success",
-        title: `Updated role for ${user.email}`,
-        message: `Role set to ${updated.role}.`,
+        title: t("admin.roleUpdated", { email: user.email }),
+        message: t("admin.roleSetTo", { role: updated.role }),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Failed to change role",
+        title: t("admin.roleChangeFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -229,15 +231,17 @@ export const AdminUsersView: React.FC = () => {
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
       pushToast({
         kind: updated.disabled ? "warning" : "success",
-        title: updated.disabled ? "Account disabled" : "Account enabled",
+        title: updated.disabled
+          ? t("admin.acctDisabled")
+          : t("admin.acctEnabled"),
         message: updated.disabled
-          ? `${user.email} sessions revoked.`
-          : `${user.email} can now sign in.`,
+          ? t("admin.acctDisabledMsg", { email: user.email })
+          : t("admin.acctEnabledMsg", { email: user.email }),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Failed to update account status",
+        title: t("admin.acctStatusFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -262,7 +266,7 @@ export const AdminUsersView: React.FC = () => {
     if (!resetTarget) return;
     setResetError(null);
     if (resetPassword.length < 8) {
-      setResetError("New password must be at least 8 characters.");
+      setResetError(t("admin.newPwMinLen"));
       return;
     }
     setResetBusy(true);
@@ -276,10 +280,10 @@ export const AdminUsersView: React.FC = () => {
       setResetTarget(null);
       pushToast({
         kind: "success",
-        title: `Password reset for ${resetTarget.email}`,
+        title: t("admin.pwResetTitle", { email: resetTarget.email }),
         message: resetClearVault
-          ? "Active sessions revoked and encrypted vault data cleared."
-          : "All active sessions revoked.",
+          ? t("admin.pwResetCleared")
+          : t("admin.pwResetRevoked"),
       });
     } catch (err) {
       setResetError(err instanceof Error ? err.message : String(err));
@@ -298,7 +302,7 @@ export const AdminUsersView: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Failed to load user devices",
+        title: t("admin.loadDevicesFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -320,12 +324,12 @@ export const AdminUsersView: React.FC = () => {
       );
       pushToast({
         kind: "info",
-        title: "Device access revoked",
+        title: t("settings.revokeSuccess"),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Revoke failed",
+        title: t("settings.revokeFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -345,12 +349,12 @@ export const AdminUsersView: React.FC = () => {
       );
       pushToast({
         kind: "info",
-        title: "Revoked device deleted",
+        title: t("settings.deleteSuccess"),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Delete failed",
+        title: t("settings.deleteFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -364,13 +368,13 @@ export const AdminUsersView: React.FC = () => {
       setUsers((prev) => prev.filter((u) => u.id !== deleteTarget.id));
       pushToast({
         kind: "info",
-        title: `Deleted user ${deleteTarget.email}`,
+        title: t("admin.userDeleted", { email: deleteTarget.email }),
       });
       setDeleteTarget(null);
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Delete failed",
+        title: t("settings.deleteFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -386,16 +390,14 @@ export const AdminUsersView: React.FC = () => {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-base font-semibold text-slate-100">
-                User Administration
+                {t("admin.pageTitle")}
               </h1>
               <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-300">
-                Admin
+                {t("admin.badge")}
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-400">
-              Provision team accounts, manage roles, revoke devices, and reset
-              passwords. Vault contents remain end-to-end encrypted to each
-              user&apos;s Master Password.
+              {t("admin.pageSubtitle")}
             </p>
           </div>
 
@@ -409,7 +411,7 @@ export const AdminUsersView: React.FC = () => {
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
               />
-              Refresh
+              {t("admin.refresh")}
             </button>
             <button
               type="button"
@@ -417,7 +419,7 @@ export const AdminUsersView: React.FC = () => {
               className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-sky-500"
             >
               <UserPlus className="h-3.5 w-3.5" />
-              Add User
+              {t("admin.addUser")}
             </button>
           </div>
         </div>
@@ -426,7 +428,7 @@ export const AdminUsersView: React.FC = () => {
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <div className="rounded-xl border border-slate-800/90 bg-[#111622] p-4">
             <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Total Users</span>
+              <span>{t("admin.statTotal")}</span>
               <Users className="h-4 w-4 text-sky-400" />
             </div>
             <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-100">
@@ -436,7 +438,7 @@ export const AdminUsersView: React.FC = () => {
 
           <div className="rounded-xl border border-slate-800/90 bg-[#111622] p-4">
             <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Active Accounts</span>
+              <span>{t("admin.statActive")}</span>
               <UserCheck className="h-4 w-4 text-emerald-400" />
             </div>
             <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-100">
@@ -446,7 +448,7 @@ export const AdminUsersView: React.FC = () => {
 
           <div className="rounded-xl border border-slate-800/90 bg-[#111622] p-4">
             <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Active Admins</span>
+              <span>{t("admin.statAdmins")}</span>
               <ShieldCheck className="h-4 w-4 text-amber-400" />
             </div>
             <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-100">
@@ -456,7 +458,7 @@ export const AdminUsersView: React.FC = () => {
 
           <div className="rounded-xl border border-slate-800/90 bg-[#111622] p-4">
             <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Active Devices</span>
+              <span>{t("admin.statDevices")}</span>
               <Laptop className="h-4 w-4 text-indigo-400" />
             </div>
             <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-100">
@@ -472,7 +474,7 @@ export const AdminUsersView: React.FC = () => {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search users by email, name, or role..."
+            placeholder={t("admin.searchPlaceholder")}
             className="w-full rounded-lg border border-slate-800 bg-[#111622] py-2 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
           />
         </div>
@@ -482,22 +484,22 @@ export const AdminUsersView: React.FC = () => {
           {loading && users.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-400">
               <RefreshCw className="h-4 w-4 animate-spin text-sky-400" />
-              Loading users...
+              {t("admin.loadingUsers")}
             </div>
           ) : filteredUsers.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-500">
-              No matching user accounts found.
+              {t("admin.noMatch")}
             </div>
           ) : (
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">User</th>
-                  <th className="px-4 py-3">Role</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Devices</th>
-                  <th className="px-4 py-3">Sync Cursor</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
+                  <th className="px-4 py-3">{t("admin.colUser")}</th>
+                  <th className="px-4 py-3">{t("admin.role")}</th>
+                  <th className="px-4 py-3">{t("admin.status")}</th>
+                  <th className="px-4 py-3">{t("admin.devices")}</th>
+                  <th className="px-4 py-3">{t("admin.colCursor")}</th>
+                  <th className="px-4 py-3 text-right">{t("admin.actions")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -519,7 +521,7 @@ export const AdminUsersView: React.FC = () => {
                           </span>
                           {isSelf && (
                             <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                              You
+                              {t("admin.youBadge")}
                             </span>
                           )}
                         </div>
@@ -533,7 +535,7 @@ export const AdminUsersView: React.FC = () => {
                           type="button"
                           disabled={rowBusy}
                           onClick={() => void handleToggleRole(user)}
-                          title="Click to toggle role (admin / user)"
+                          title={t("admin.toggleRoleTip")}
                           className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
                             user.role === "admin"
                               ? "border-amber-500/30 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
@@ -541,7 +543,9 @@ export const AdminUsersView: React.FC = () => {
                           }`}
                         >
                           <Shield className="h-3 w-3" />
-                          {user.role === "admin" ? "Admin" : "User"}
+                          {user.role === "admin"
+                            ? t("admin.roleAdmin")
+                            : t("admin.roleUser")}
                         </button>
                       </td>
 
@@ -553,8 +557,8 @@ export const AdminUsersView: React.FC = () => {
                             onClick={() => void handleToggleDisabled(user)}
                             title={
                               user.disabled
-                                ? "Enable user account"
-                                : "Disable user account and revoke all sessions"
+                                ? t("admin.enableTip")
+                                : t("admin.disableTip")
                             }
                             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${
                               user.disabled
@@ -565,18 +569,18 @@ export const AdminUsersView: React.FC = () => {
                             {user.disabled ? (
                               <>
                                 <UserX className="h-3 w-3" />
-                                Disabled
+                                {t("admin.statusDisabled")}
                               </>
                             ) : (
                               <>
                                 <UserCheck className="h-3 w-3" />
-                                Active
+                                {t("admin.statusActive")}
                               </>
                             )}
                           </button>
                           {user.mustChangePassword && (
                             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                              Temp Password
+                              {t("admin.tempPwBadge")}
                             </span>
                           )}
                         </div>
@@ -603,10 +607,10 @@ export const AdminUsersView: React.FC = () => {
                             type="button"
                             onClick={() => openResetModal(user)}
                             className="flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
-                            title="Reset master password"
+                            title={t("admin.resetPwTip")}
                           >
                             <KeyRound className="h-3 w-3 text-sky-400" />
-                            Reset PW
+                            {t("admin.resetPwShort")}
                           </button>
                           <button
                             type="button"
@@ -614,8 +618,8 @@ export const AdminUsersView: React.FC = () => {
                             onClick={() => setDeleteTarget(user)}
                             title={
                               isSelf
-                                ? "Cannot delete your own account"
-                                : "Delete user"
+                                ? t("admin.cannotDeleteSelf")
+                                : t("admin.deleteUserTip")
                             }
                             className="rounded-lg border border-slate-700 p-1.5 text-slate-400 transition hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-35"
                           >
@@ -643,7 +647,7 @@ export const AdminUsersView: React.FC = () => {
               <div className="flex items-center gap-2">
                 <Plus className="h-4 w-4 text-sky-400" />
                 <h2 className="text-sm font-semibold text-slate-100">
-                  Create User Account
+                  {t("admin.createModalTitle")}
                 </h2>
               </div>
               <button
@@ -658,7 +662,7 @@ export const AdminUsersView: React.FC = () => {
             <div className="mt-4 space-y-3.5">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Email *
+                  {t("admin.emailReq")}
                 </label>
                 <input
                   type="email"
@@ -673,7 +677,7 @@ export const AdminUsersView: React.FC = () => {
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Display Name
+                    {t("admin.displayName")}
                   </label>
                   <input
                     type="text"
@@ -685,7 +689,7 @@ export const AdminUsersView: React.FC = () => {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Role
+                    {t("admin.role")}
                   </label>
                   <select
                     value={addRole}
@@ -694,8 +698,8 @@ export const AdminUsersView: React.FC = () => {
                     }
                     className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                   >
-                    <option value="user">User (Standard)</option>
-                    <option value="admin">Administrator</option>
+                    <option value="user">{t("admin.roleUserOpt")}</option>
+                    <option value="admin">{t("admin.roleAdminOpt")}</option>
                   </select>
                 </div>
               </div>
@@ -703,7 +707,7 @@ export const AdminUsersView: React.FC = () => {
               <div>
                 <div className="mb-1 flex items-center justify-between">
                   <label className="text-xs font-medium text-slate-300">
-                    Initial Master Password *
+                    {t("admin.initPwReq")}
                   </label>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -714,7 +718,7 @@ export const AdminUsersView: React.FC = () => {
                       }}
                       className="text-[11px] font-medium text-sky-400 hover:underline"
                     >
-                      Generate
+                      {t("admin.generatePw")}
                     </button>
                     <span className="text-slate-700">•</span>
                     <button
@@ -730,12 +734,12 @@ export const AdminUsersView: React.FC = () => {
                       {addCopied ? (
                         <>
                           <Check className="h-3 w-3 text-emerald-400" />
-                          Copied
+                          {t("common.copied")}
                         </>
                       ) : (
                         <>
                           <Copy className="h-3 w-3" />
-                          Copy
+                          {t("common.copy")}
                         </>
                       )}
                     </button>
@@ -746,7 +750,7 @@ export const AdminUsersView: React.FC = () => {
                     type={addShowPassword ? "text" : "password"}
                     value={addPassword}
                     onChange={(e) => setAddPassword(e.target.value)}
-                    placeholder="At least 8 characters"
+                    placeholder={t("settings.newPwPlaceholder")}
                     className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] py-2 pl-3 pr-9 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
                   />
                   <button
@@ -762,8 +766,7 @@ export const AdminUsersView: React.FC = () => {
                   </button>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Argon2id verifier &amp; salt are derived locally before upload;
-                  zero plaintext password is sent.
+                  {t("admin.argonHint")}
                 </p>
               </div>
 
@@ -774,7 +777,7 @@ export const AdminUsersView: React.FC = () => {
                   onChange={(e) => setAddMustChange(e.target.checked)}
                   className="h-3.5 w-3.5 accent-sky-500"
                 />
-                Require user to change Master Password on first sign-in
+                {t("admin.mustChangeFirst")}
               </label>
 
               {addError && (
@@ -790,7 +793,7 @@ export const AdminUsersView: React.FC = () => {
                 onClick={() => setAddOpen(false)}
                 className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
@@ -798,7 +801,7 @@ export const AdminUsersView: React.FC = () => {
                 className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
               >
                 {addBusy && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                {addBusy ? "Deriving Keys..." : "Create User"}
+                {addBusy ? t("admin.derivingKeys") : t("admin.createUserBtn")}
               </button>
             </div>
           </form>
@@ -814,7 +817,7 @@ export const AdminUsersView: React.FC = () => {
           >
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-sm font-semibold text-slate-100">
-                Reset Password — {resetTarget.email}
+                {t("admin.resetModalTitle", { email: resetTarget.email })}
               </h2>
               <button
                 type="button"
@@ -829,7 +832,7 @@ export const AdminUsersView: React.FC = () => {
               <div>
                 <div className="mb-1 flex items-center justify-between">
                   <label className="text-xs font-medium text-slate-300">
-                    New Master Password *
+                    {t("admin.newMasterPwReq")}
                   </label>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -840,7 +843,7 @@ export const AdminUsersView: React.FC = () => {
                       }}
                       className="text-[11px] font-medium text-sky-400 hover:underline"
                     >
-                      Generate
+                      {t("admin.generatePw")}
                     </button>
                     <span className="text-slate-700">•</span>
                     <button
@@ -856,12 +859,12 @@ export const AdminUsersView: React.FC = () => {
                       {resetCopied ? (
                         <>
                           <Check className="h-3 w-3 text-emerald-400" />
-                          Copied
+                          {t("common.copied")}
                         </>
                       ) : (
                         <>
                           <Copy className="h-3 w-3" />
-                          Copy
+                          {t("common.copy")}
                         </>
                       )}
                     </button>
@@ -895,7 +898,7 @@ export const AdminUsersView: React.FC = () => {
                   onChange={(e) => setResetMustChange(e.target.checked)}
                   className="h-3.5 w-3.5 accent-sky-500"
                 />
-                Require password change on next sign-in
+                {t("admin.mustChangeNext")}
               </label>
 
               <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
@@ -908,13 +911,10 @@ export const AdminUsersView: React.FC = () => {
                   />
                   <span>
                     <span className="font-semibold">
-                      Clear user&apos;s E2EE vault data
+                      {t("admin.clearVaultTitle")}
                     </span>
                     <span className="mt-0.5 block text-[11px] text-amber-300/80">
-                      Existing encrypted items on the server were encrypted with
-                      the previous master password and cannot be decrypted with
-                      the new password. Enable this if the user lost their old
-                      password and needs a clean vault.
+                      {t("admin.clearVaultDesc")}
                     </span>
                   </span>
                 </label>
@@ -933,7 +933,7 @@ export const AdminUsersView: React.FC = () => {
                 onClick={() => setResetTarget(null)}
                 className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
@@ -943,7 +943,7 @@ export const AdminUsersView: React.FC = () => {
                 {resetBusy && (
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                 )}
-                {resetBusy ? "Resetting..." : "Reset Password & Revoke Sessions"}
+                {resetBusy ? t("admin.resetting") : t("admin.resetBtn")}
               </button>
             </div>
           </form>
@@ -957,11 +957,10 @@ export const AdminUsersView: React.FC = () => {
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div>
                 <h2 className="text-sm font-semibold text-slate-100">
-                  Authorized Devices — {devicesUser.email}
+                  {t("admin.devicesModalTitle", { email: devicesUser.email })}
                 </h2>
                 <p className="mt-0.5 text-[11px] text-slate-400">
-                  Revoking a device immediately invalidates its JWT, refresh
-                  tokens, and active WebSocket SSH/Sync sessions.
+                  {t("admin.devicesModalDesc")}
                 </p>
               </div>
               <button
@@ -977,11 +976,11 @@ export const AdminUsersView: React.FC = () => {
               {devicesLoading ? (
                 <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
                   <RefreshCw className="h-4 w-4 animate-spin text-sky-400" />
-                  Loading devices...
+                  {t("admin.loadingDevices")}
                 </div>
               ) : userDevices.length === 0 ? (
                 <div className="py-8 text-center text-xs text-slate-500">
-                  No registered devices for this user.
+                  {t("admin.noDevices")}
                 </div>
               ) : (
                 userDevices.map((dev) => (
@@ -1002,12 +1001,12 @@ export const AdminUsersView: React.FC = () => {
                           </span>
                           {dev.isCurrent && (
                             <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                              This Device
+                              {t("settings.thisDevice")}
                             </span>
                           )}
                           {dev.revoked && (
                             <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
-                              Revoked
+                              {t("settings.revoked")}
                             </span>
                           )}
                         </div>
@@ -1025,7 +1024,7 @@ export const AdminUsersView: React.FC = () => {
                         className="flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20"
                       >
                         <Trash2 className="h-3 w-3" />
-                        Revoke
+                        {t("settings.revoke")}
                       </button>
                     ) : (
                       <button
@@ -1034,7 +1033,7 @@ export const AdminUsersView: React.FC = () => {
                         className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-200"
                       >
                         <Trash2 className="h-3 w-3" />
-                        Delete
+                        {t("common.delete")}
                       </button>
                     )}
                   </div>
@@ -1048,7 +1047,7 @@ export const AdminUsersView: React.FC = () => {
                 onClick={() => setDevicesUser(null)}
                 className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
               >
-                Close
+                {t("common.close")}
               </button>
             </div>
           </div>
@@ -1065,15 +1064,10 @@ export const AdminUsersView: React.FC = () => {
               </div>
               <div>
                 <h2 className="text-sm font-semibold text-slate-100">
-                  Delete User Account?
+                  {t("admin.deleteModalTitle")}
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-400">
-                  This permanently deletes{" "}
-                  <span className="font-mono font-semibold text-slate-200">
-                    {deleteTarget.email}
-                  </span>
-                  , revokes all active devices, and removes all encrypted sync
-                  data on the server. This cannot be undone.
+                  {t("admin.deleteModalDesc", { email: deleteTarget.email })}
                 </p>
               </div>
             </div>
@@ -1085,7 +1079,7 @@ export const AdminUsersView: React.FC = () => {
                 onClick={() => setDeleteTarget(null)}
                 className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="button"
@@ -1096,7 +1090,7 @@ export const AdminUsersView: React.FC = () => {
                 {deleteBusy && (
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                 )}
-                Delete User
+                {t("admin.deleteUserBtn")}
               </button>
             </div>
           </div>

@@ -9,15 +9,22 @@ import {
   Folder,
   FolderPlus,
   FolderSync,
+  HardDrive,
   Lock,
   RefreshCw,
   Server,
+  ShieldAlert,
   Trash2,
+  Unplug,
   Upload,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import {
+  getAndroidStorageState,
   isTauriRuntime,
+  onAndroidStoragePermissionChange,
+  requestAndroidStoragePermission,
   sftpChmod,
   sftpClose,
   sftpDelete,
@@ -66,22 +73,38 @@ function formatSize(size: number, isDir: boolean): string {
 }
 
 export const SftpView: React.FC = () => {
+  const { t } = useI18n();
   const hosts = usePortusStore((s) => s.hosts);
+  const platform = usePortusStore((s) => s.platform);
+  const activeSection = usePortusStore((s) => s.activeSection);
   const activeSftpHostId = usePortusStore((s) => s.activeSftpHostId);
   const openHostInSftp = usePortusStore((s) => s.openHostInSftp);
+  const clearActiveSftpHost = usePortusStore((s) => s.clearActiveSftpHost);
   const queueUpload = usePortusStore((s) => s.queueUpload);
-  const queueWebUploads = usePortusStore((s) => s.queueWebUploads);
+  const queueFileUploads = usePortusStore((s) => s.queueFileUploads);
   const queueDownload = usePortusStore((s) => s.queueDownload);
   const pushToast = usePortusStore((s) => s.pushToast);
 
-  const isWeb = !isTauriRuntime();
-  const webFileInputRef = useRef<HTMLInputElement>(null);
+  const isTauri = isTauriRuntime();
+  const isWeb = !isTauri;
+  const isAndroid = isTauri && platform?.os === "android";
+  const isMobileNative = isTauri && Boolean(platform?.isMobile);
+  const filePickerRef = useRef<HTMLInputElement>(null);
 
   const [selectedHostId, setSelectedHostId] = useState<string>(
     activeSftpHostId || hosts[0]?.id || ""
   );
+  const [connectedHostId, setConnectedHostId] = useState<string | null>(null);
   const [sftpId, setSftpId] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const sftpIdRef = useRef<string | null>(null);
+  const lastAutoConnectHostRef = useRef<string | null>(null);
+
+  const [androidStorage, setAndroidStorage] = useState(() =>
+    getAndroidStorageState()
+  );
+  const appLocalFallbackRef = useRef<string>("");
 
   const [localPath, setLocalPath] = useState("");
   const [localEntries, setLocalEntries] = useState<SftpEntry[]>([]);
@@ -111,26 +134,44 @@ export const SftpView: React.FC = () => {
     newName: string;
   } | null>(null);
 
+  useEffect(() => {
+    sftpIdRef.current = sftpId;
+  }, [sftpId]);
+
+  useEffect(() => {
+    return () => {
+      if (sftpIdRef.current) {
+        void sftpClose(sftpIdRef.current).catch(() => {});
+        sftpIdRef.current = null;
+      }
+    };
+  }, []);
+
   const loadLocalDir = useCallback(
-    async (targetPath?: string | null) => {
+    async (targetPath?: string | null, silentOnError = false) => {
       if (isWeb) return;
       setLoadingLocal(true);
       try {
         const res = await sftpListLocalDir(targetPath ?? null);
         setLocalPath(res.path);
+        if (!targetPath && !appLocalFallbackRef.current) {
+          appLocalFallbackRef.current = res.path;
+        }
         setLocalEntries(res.entries);
         setLocalSelected(new Set());
       } catch (err) {
-        pushToast({
-          kind: "error",
-          title: "Local directory error",
-          message: err instanceof Error ? err.message : String(err),
-        });
+        if (!silentOnError) {
+          pushToast({
+            kind: "error",
+            title: t("sftp.localDirError"),
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
       } finally {
         setLoadingLocal(false);
       }
     },
-    [isWeb, pushToast]
+    [isWeb, pushToast, t]
   );
 
   const loadRemoteDir = useCallback(
@@ -144,57 +185,133 @@ export const SftpView: React.FC = () => {
       } catch (err) {
         pushToast({
           kind: "error",
-          title: "Remote directory error",
+          title: t("sftp.remoteDirError"),
           message: err instanceof Error ? err.message : String(err),
         });
       } finally {
         setLoadingRemote(false);
       }
     },
-    [pushToast]
+    [pushToast, t]
   );
 
-  const activeSection = usePortusStore((s) => s.activeSection);
   const localInitializedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isAndroid) return;
+    setAndroidStorage(getAndroidStorageState());
+    return onAndroidStoragePermissionChange((next) => {
+      setAndroidStorage((prev) => {
+        if (!prev.granted && next.granted) {
+          pushToast({
+            kind: "success",
+            title: t("sftp.storageGrantedToast"),
+          });
+          void loadLocalDir(next.path || "/storage/emulated/0");
+        }
+        return {
+          available: true,
+          granted: next.granted,
+          path: next.path || "/storage/emulated/0",
+        };
+      });
+    });
+  }, [isAndroid, loadLocalDir, pushToast, t]);
 
   useEffect(() => {
     if (!isWeb && activeSection === "sftp" && !localInitializedRef.current) {
       localInitializedRef.current = true;
-      void loadLocalDir(null);
+      if (isAndroid) {
+        const st = getAndroidStorageState();
+        setAndroidStorage(st);
+        if (st.granted) {
+          void loadLocalDir(st.path || "/storage/emulated/0");
+        } else {
+          void loadLocalDir(null, true);
+        }
+      } else {
+        void loadLocalDir(null);
+      }
     }
-  }, [activeSection, isWeb, loadLocalDir]);
+  }, [activeSection, isAndroid, isWeb, loadLocalDir]);
 
   const connectSftpHost = useCallback(
     async (hostId: string) => {
       if (!hostId) return;
-      if (sftpId) {
-        await sftpClose(sftpId).catch(() => {});
+      if (sftpIdRef.current) {
+        await sftpClose(sftpIdRef.current).catch(() => {});
         setSftpId(null);
+        setConnectedHostId(null);
       }
       setConnecting(true);
       try {
         const opened = await sftpOpen(hostId);
         setSftpId(opened.sftpId);
         setSelectedHostId(hostId);
+        setConnectedHostId(hostId);
+        setEditorPath(null);
+        setMkdirModalOpen(false);
+        setRenameTarget(null);
+        setChmodTarget(null);
         await loadRemoteDir(opened.sftpId, opened.homeDir || "/");
       } catch (err) {
         pushToast({
           kind: "error",
-          title: "SFTP connection failed",
+          title: t("sftp.connFailed"),
           message: err instanceof Error ? err.message : String(err),
         });
       } finally {
         setConnecting(false);
       }
     },
-    [sftpId, loadRemoteDir, pushToast]
+    [loadRemoteDir, pushToast, t]
   );
 
+  const handleDisconnectSftp = useCallback(async () => {
+    const sid = sftpIdRef.current;
+    if (!sid || disconnecting) return;
+    setDisconnecting(true);
+    try {
+      await sftpClose(sid);
+      setSftpId(null);
+      setConnectedHostId(null);
+      setRemotePath("");
+      setRemoteEntries([]);
+      setRemoteSelected(new Set());
+      setEditorPath(null);
+      setMkdirModalOpen(false);
+      setRenameTarget(null);
+      setChmodTarget(null);
+      lastAutoConnectHostRef.current = null;
+      clearActiveSftpHost();
+      pushToast({
+        kind: "info",
+        title: t("sftp.disconnectedTitle"),
+      });
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: t("sftp.disconnectFailed"),
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDisconnecting(false);
+    }
+  }, [clearActiveSftpHost, disconnecting, pushToast, t]);
+
   useEffect(() => {
-    if (activeSftpHostId && activeSftpHostId !== selectedHostId) {
+    if (!activeSftpHostId) {
+      lastAutoConnectHostRef.current = null;
+      return;
+    }
+    if (
+      (!sftpId || activeSftpHostId !== connectedHostId) &&
+      lastAutoConnectHostRef.current !== activeSftpHostId
+    ) {
+      lastAutoConnectHostRef.current = activeSftpHostId;
       void connectSftpHost(activeSftpHostId);
     }
-  }, [activeSftpHostId, selectedHostId, connectSftpHost]);
+  }, [activeSftpHostId, connectedHostId, connectSftpHost, sftpId]);
 
   const selectedHost = useMemo(
     () => hosts.find((h) => h.id === selectedHostId) ?? null,
@@ -221,8 +338,8 @@ export const SftpView: React.FC = () => {
     if (files.length === 0) {
       pushToast({
         kind: "warning",
-        title: "Select files to upload",
-        message: "Select one or more local files (non-directory).",
+        title: t("sftp.selectFilesUpload"),
+        message: t("sftp.selectFilesUploadMsg"),
       });
       return;
     }
@@ -245,8 +362,8 @@ export const SftpView: React.FC = () => {
     if (files.length === 0) {
       pushToast({
         kind: "warning",
-        title: "Select files to download",
-        message: "Select one or more remote files (non-directory).",
+        title: t("sftp.selectFilesDownload"),
+        message: t("sftp.selectFilesDownloadMsg"),
       });
       return;
     }
@@ -261,9 +378,16 @@ export const SftpView: React.FC = () => {
     await loadLocalDir(localPath);
   };
 
-  const handleWebFileUploadList = async (files: FileList | File[]) => {
-    if (!sftpId || files.length === 0) return;
-    await queueWebUploads(sftpId, remotePath || "/", files);
+  const handlePickedFileUploadList = async (files: FileList | File[]) => {
+    if (!sftpId) {
+      pushToast({
+        kind: "warning",
+        title: t("sftp.connectFirstToUpload"),
+      });
+      return;
+    }
+    if (files.length === 0) return;
+    await queueFileUploads(sftpId, remotePath || "/", files);
     await loadRemoteDir(sftpId, remotePath || "/");
   };
 
@@ -281,7 +405,7 @@ export const SftpView: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Download failed",
+        title: t("sftp.downloadFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -293,7 +417,7 @@ export const SftpView: React.FC = () => {
     if (!sftpId) return;
 
     if (isWeb && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      await handleWebFileUploadList(e.dataTransfer.files);
+      await handlePickedFileUploadList(e.dataTransfer.files);
       return;
     }
 
@@ -333,7 +457,7 @@ export const SftpView: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Create folder failed",
+        title: t("sftp.mkdirFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -353,7 +477,7 @@ export const SftpView: React.FC = () => {
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Rename failed",
+        title: t("sftp.renameFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -364,11 +488,14 @@ export const SftpView: React.FC = () => {
     try {
       await sftpDelete(sftpId, entry.path, entry.isDir);
       await loadRemoteDir(sftpId, remotePath);
-      pushToast({ kind: "info", title: `Deleted ${entry.name}` });
+      pushToast({
+        kind: "info",
+        title: t("sftp.deletedToast", { name: entry.name }),
+      });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Delete failed",
+        title: t("sftp.deleteFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -381,8 +508,8 @@ export const SftpView: React.FC = () => {
     if (Number.isNaN(parsed) || parsed < 0 || parsed > 0o7777) {
       pushToast({
         kind: "error",
-        title: "Invalid octal mode",
-        message: "Use octal notation like 755 or 644.",
+        title: t("sftp.invalidOctal"),
+        message: t("sftp.invalidOctalMsg"),
       });
       return;
     }
@@ -390,26 +517,39 @@ export const SftpView: React.FC = () => {
       await sftpChmod(sftpId, chmodTarget.entry.path, parsed);
       setChmodTarget(null);
       await loadRemoteDir(sftpId, remotePath);
-      pushToast({ kind: "success", title: "Permissions updated" });
+      pushToast({ kind: "success", title: t("sftp.permsUpdated") });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "chmod failed",
+        title: t("sftp.chmodFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
   };
 
+  const androidExtRoot = androidStorage.path || "/storage/emulated/0";
+  const androidShortcuts = useMemo(
+    () => [
+      { label: t("sftp.shortcutStorage"), path: androidExtRoot },
+      { label: t("sftp.shortcutDownload"), path: `${androidExtRoot}/Download` },
+      { label: t("sftp.shortcutDocuments"), path: `${androidExtRoot}/Documents` },
+      ...(appLocalFallbackRef.current
+        ? [{ label: t("sftp.shortcutApp"), path: appLocalFallbackRef.current }]
+        : []),
+    ],
+    [androidExtRoot, t]
+  );
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[#0b0e14]">
       <input
-        ref={webFileInputRef}
+        ref={filePickerRef}
         type="file"
         multiple
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
-            void handleWebFileUploadList(e.target.files);
+            void handlePickedFileUploadList(e.target.files);
             e.target.value = "";
           }
         }}
@@ -420,7 +560,7 @@ export const SftpView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
             <FolderSync className="h-4 w-4 text-sky-400" />
-            <span>SFTP File Manager</span>
+            <span>{t("sftp.title")}</span>
           </div>
 
           <select
@@ -428,11 +568,13 @@ export const SftpView: React.FC = () => {
             onChange={(e) => {
               const id = e.target.value;
               setSelectedHostId(id);
-              openHostInSftp(id);
+              if (id) {
+                openHostInSftp(id);
+              }
             }}
             className="rounded-lg border border-slate-700 bg-[#111622] px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-sky-500"
           >
-            <option value="">Select SSH host...</option>
+            <option value="">{t("sftp.selectHost")}</option>
             {hosts.map((h) => (
               <option key={h.id} value={h.id}>
                 {h.name} ({h.username}@{h.hostname})
@@ -442,7 +584,7 @@ export const SftpView: React.FC = () => {
 
           <button
             type="button"
-            disabled={!selectedHostId || connecting}
+            disabled={!selectedHostId || connecting || disconnecting}
             onClick={() => void connectSftpHost(selectedHostId)}
             className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
           >
@@ -451,31 +593,58 @@ export const SftpView: React.FC = () => {
             ) : (
               <Server className="h-3.5 w-3.5" />
             )}
-            {sftpId ? "Reconnect" : "Connect SFTP"}
+            {sftpId ? t("sftp.reconnect") : t("sftp.connect")}
           </button>
+
+          {sftpId && (
+            <button
+              type="button"
+              disabled={disconnecting || connecting}
+              onClick={() => void handleDisconnectSftp()}
+              className="flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/25 disabled:opacity-50"
+            >
+              {disconnecting ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Unplug className="h-3.5 w-3.5" />
+              )}
+              {disconnecting ? t("sftp.disconnecting") : t("sftp.disconnect")}
+            </button>
+          )}
         </div>
 
-        {/* Batch Transfer / Web Upload Buttons */}
-        <div className="flex items-center gap-2">
+        {/* Batch Transfer / System File Picker Upload Buttons */}
+        <div className="flex flex-wrap items-center gap-2">
           {isWeb ? (
             <button
               type="button"
               disabled={!sftpId}
-              onClick={() => webFileInputRef.current?.click()}
+              onClick={() => filePickerRef.current?.click()}
               className="flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
             >
               <Upload className="h-3.5 w-3.5" />
-              Upload Files
+              {t("sftp.uploadFiles")}
             </button>
           ) : (
             <>
+              {isMobileNative && (
+                <button
+                  type="button"
+                  disabled={!sftpId}
+                  onClick={() => filePickerRef.current?.click()}
+                  className="flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {t("sftp.pickAndUpload")}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={!sftpId || localSelected.size === 0}
                 onClick={() => void handleUploadSelected()}
                 className="flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
               >
-                Upload ({localSelected.size})
+                {t("sftp.uploadCount", { count: localSelected.size })}
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
               <button
@@ -485,7 +654,7 @@ export const SftpView: React.FC = () => {
                 className="flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                Download ({remoteSelected.size})
+                {t("sftp.downloadCount", { count: remoteSelected.size })}
               </button>
             </>
           )}
@@ -504,7 +673,7 @@ export const SftpView: React.FC = () => {
                 : "text-slate-400"
             }`}
           >
-            Local Files
+            {t("sftp.localFiles")}
           </button>
           <button
             type="button"
@@ -515,7 +684,9 @@ export const SftpView: React.FC = () => {
                 : "text-slate-400"
             }`}
           >
-            Remote ({selectedHost?.name ?? "Disconnected"})
+            {t("sftp.remoteTab", {
+              name: selectedHost?.name ?? t("sftp.disconnectedLabel"),
+            })}
           </button>
         </div>
       )}
@@ -545,13 +716,13 @@ export const SftpView: React.FC = () => {
           >
             <div className="flex items-center gap-2 border-b border-slate-800/80 bg-[#111622] px-3 py-2">
               <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-300">
-                Local
+                {t("sftp.localBadge")}
               </span>
               <button
                 type="button"
                 onClick={() => void loadLocalDir(parentPath(localPath))}
                 className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                title="Up directory"
+                title={t("common.upDir")}
               >
                 <ChevronUp className="h-3.5 w-3.5" />
               </button>
@@ -568,7 +739,7 @@ export const SftpView: React.FC = () => {
                 type="button"
                 onClick={() => void loadLocalDir(localPath)}
                 className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                title="Refresh"
+                title={t("common.refresh")}
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${loadingLocal ? "animate-spin" : ""}`}
@@ -576,7 +747,69 @@ export const SftpView: React.FC = () => {
               </button>
             </div>
 
+            {/* Android Storage Permission Banner or Quick-Jump Pills */}
+            {isAndroid && androidStorage.available && !androidStorage.granted && (
+              <div className="flex flex-col gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs">
+                <div className="flex items-start gap-2 text-amber-200">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <div>
+                    <div className="font-semibold">
+                      {t("sftp.storagePermTitle")}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-amber-200/85">
+                      {t("sftp.storagePermDesc")}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      requestAndroidStoragePermission();
+                    }}
+                    className="flex items-center gap-1.5 rounded-md bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
+                  >
+                    <HardDrive className="h-3.5 w-3.5" />
+                    {t("sftp.grantFileAccess")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!sftpId}
+                    onClick={() => filePickerRef.current?.click()}
+                    className="flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {t("sftp.pickAndUpload")}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isAndroid && androidStorage.granted && (
+              <div className="flex items-center gap-1.5 overflow-x-auto border-b border-slate-800/70 bg-[#0d121c] px-3 py-1.5">
+                {androidShortcuts.map((sc) => (
+                  <button
+                    key={sc.path}
+                    type="button"
+                    onClick={() => void loadLocalDir(sc.path)}
+                    className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                      localPath === sc.path
+                        ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
+                        : "border-slate-800 bg-[#111622] text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {sc.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="flex-1 overflow-y-auto divide-y divide-slate-800/40">
+              {localEntries.length === 0 && !loadingLocal && (
+                <div className="px-4 py-8 text-center text-xs text-slate-500">
+                  {t("sftp.emptyLocalDir")}
+                </div>
+              )}
               {localEntries.map((entry) => {
                 const checked = localSelected.has(entry.path);
                 return (
@@ -657,7 +890,7 @@ export const SftpView: React.FC = () => {
         >
           <div className="flex items-center gap-2 border-b border-slate-800/80 bg-[#111622] px-3 py-2">
             <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sky-300">
-              Remote
+              {t("sftp.remoteBadge")}
             </span>
             <button
               type="button"
@@ -666,7 +899,7 @@ export const SftpView: React.FC = () => {
                 sftpId && void loadRemoteDir(sftpId, parentPath(remotePath))
               }
               className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
-              title="Up directory"
+              title={t("common.upDir")}
             >
               <ChevronUp className="h-3.5 w-3.5" />
             </button>
@@ -688,7 +921,7 @@ export const SftpView: React.FC = () => {
               disabled={!sftpId}
               onClick={() => setMkdirModalOpen(true)}
               className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
-              title="New Remote Folder"
+              title={t("sftp.newRemoteFolder")}
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
@@ -697,7 +930,7 @@ export const SftpView: React.FC = () => {
               disabled={!sftpId}
               onClick={() => sftpId && void loadRemoteDir(sftpId, remotePath)}
               className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-40"
-              title="Refresh"
+              title={t("common.refresh")}
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loadingRemote ? "animate-spin" : ""}`}
@@ -710,17 +943,24 @@ export const SftpView: React.FC = () => {
               <Server className="h-8 w-8 text-slate-600" />
               <p className="mt-2 text-xs font-medium text-slate-300">
                 {selectedHost
-                  ? `Ready to connect to ${selectedHost.name} — click Connect SFTP`
-                  : "Select a host and click Connect SFTP"}
+                  ? t("sftp.readyToConnect", { name: selectedHost.name })
+                  : t("sftp.selectAndConnect")}
               </p>
               <p className="mt-1 max-w-md text-[11px] text-slate-500">
                 {isWeb
-                  ? "Upload files via Upload Files or drag-and-drop from your computer, download files directly, edit remote text files inline, and adjust permissions."
-                  : "Drag files between Local and Remote panes, edit remote text files inline, and adjust permissions."}
+                  ? t("sftp.hintWeb")
+                  : isMobileNative
+                    ? t("sftp.hintMobile")
+                    : t("sftp.hintDesktop")}
               </p>
             </div>
           ) : (
             <div className="flex-1 overflow-y-auto divide-y divide-slate-800/40">
+              {remoteEntries.length === 0 && !loadingRemote && (
+                <div className="px-4 py-8 text-center text-xs text-slate-500">
+                  {t("sftp.emptyRemoteDir")}
+                </div>
+              )}
               {remoteEntries.map((entry) => {
                 const checked = remoteSelected.has(entry.path);
                 return (
@@ -793,7 +1033,7 @@ export const SftpView: React.FC = () => {
                               .padStart(3, "0"),
                           })
                         }
-                        title="Change permissions (chmod)"
+                        title={t("sftp.chmodTitle")}
                         className="flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] text-slate-400 hover:bg-slate-800 hover:text-slate-200"
                       >
                         <Lock className="h-3 w-3 sm:hidden" />
@@ -805,7 +1045,7 @@ export const SftpView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void handleWebDownloadFile(entry)}
-                          title="Download file"
+                          title={t("sftp.downloadFile")}
                           className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-emerald-300"
                         >
                           <Download className="h-3.5 w-3.5" />
@@ -815,7 +1055,7 @@ export const SftpView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setEditorPath(entry.path)}
-                          title="Edit remote text file"
+                          title={t("sftp.editRemoteFile")}
                           className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-sky-300"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
@@ -826,15 +1066,17 @@ export const SftpView: React.FC = () => {
                         onClick={() =>
                           setRenameTarget({ entry, newName: entry.name })
                         }
-                        title="Rename"
+                        title={t("common.rename")}
                         className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
                       >
-                        <span className="text-[10px] font-medium">Mv</span>
+                        <span className="text-[10px] font-medium">
+                          {t("sftp.mvShort")}
+                        </span>
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleDeleteRemoteEntry(entry)}
-                        title="Delete"
+                        title={t("common.delete")}
                         className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -868,7 +1110,7 @@ export const SftpView: React.FC = () => {
             className="w-full max-w-sm rounded-xl border border-slate-700 bg-[#111622] p-5 shadow-2xl"
           >
             <h3 className="text-sm font-semibold text-slate-100">
-              Create Remote Directory
+              {t("sftp.createDirTitle")}
             </h3>
             <input
               type="text"
@@ -884,13 +1126,13 @@ export const SftpView: React.FC = () => {
                 onClick={() => setMkdirModalOpen(false)}
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
                 className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white"
               >
-                Create
+                {t("common.create")}
               </button>
             </div>
           </form>
@@ -905,7 +1147,7 @@ export const SftpView: React.FC = () => {
             className="w-full max-w-sm rounded-xl border border-slate-700 bg-[#111622] p-5 shadow-2xl"
           >
             <h3 className="text-sm font-semibold text-slate-100">
-              Rename {renameTarget.entry.name}
+              {t("sftp.renameTitle", { name: renameTarget.entry.name })}
             </h3>
             <input
               type="text"
@@ -924,13 +1166,13 @@ export const SftpView: React.FC = () => {
                 onClick={() => setRenameTarget(null)}
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
                 className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white"
               >
-                Rename
+                {t("common.rename")}
               </button>
             </div>
           </form>
@@ -950,9 +1192,9 @@ export const SftpView: React.FC = () => {
             );
           };
           const scopes = [
-            { label: "Owner", shift: 6 },
-            { label: "Group", shift: 3 },
-            { label: "Others", shift: 0 },
+            { label: t("sftp.owner"), shift: 6 },
+            { label: t("sftp.group"), shift: 3 },
+            { label: t("sftp.others"), shift: 0 },
           ];
           return (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
@@ -962,7 +1204,7 @@ export const SftpView: React.FC = () => {
               >
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-semibold text-slate-100">
-                    Permissions (chmod)
+                    {t("sftp.chmodModalTitle")}
                   </h3>
                   <button
                     type="button"
@@ -978,14 +1220,14 @@ export const SftpView: React.FC = () => {
 
                 <div className="mt-4 space-y-2 rounded-lg border border-slate-800 bg-[#0b0e14] p-3 text-xs">
                   <div className="grid grid-cols-4 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    <span>Scope</span>
-                    <span className="text-center">Read</span>
-                    <span className="text-center">Write</span>
-                    <span className="text-center">Exec</span>
+                    <span>{t("sftp.scope")}</span>
+                    <span className="text-center">{t("sftp.read")}</span>
+                    <span className="text-center">{t("sftp.write")}</span>
+                    <span className="text-center">{t("sftp.exec")}</span>
                   </div>
                   {scopes.map((sc) => (
                     <div
-                      key={sc.label}
+                      key={sc.shift}
                       className="grid grid-cols-4 items-center"
                     >
                       <span className="text-slate-300">{sc.label}</span>
@@ -1009,7 +1251,7 @@ export const SftpView: React.FC = () => {
 
                 <div className="mt-3">
                   <label className="mb-1 block text-xs text-slate-300">
-                    Octal Mode (e.g. 755, 644, 600)
+                    {t("sftp.octalMode")}
                   </label>
                   <input
                     type="text"
@@ -1045,13 +1287,13 @@ export const SftpView: React.FC = () => {
                     onClick={() => setChmodTarget(null)}
                     className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
                   >
-                    Cancel
+                    {t("common.cancel")}
                   </button>
                   <button
                     type="submit"
                     className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white"
                   >
-                    Apply chmod
+                    {t("sftp.applyChmod")}
                   </button>
                 </div>
               </form>

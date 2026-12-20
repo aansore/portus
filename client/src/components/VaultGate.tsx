@@ -4,6 +4,7 @@ import {
   CloudDownload,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Lock,
   LogOut,
@@ -12,6 +13,7 @@ import {
   Server,
   ShieldCheck,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import {
   appSaveServerUrl,
   isTauriRuntime,
@@ -22,6 +24,8 @@ import {
 import { usePortusStore } from "../store/usePortusStore";
 
 export const VaultGate: React.FC = () => {
+  const { lang, t } = useI18n();
+  const setLanguage = usePortusStore((s) => s.setLanguage);
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
   const syncStatus = usePortusStore((s) => s.syncStatus);
   const settings = usePortusStore((s) => s.settings);
@@ -92,26 +96,33 @@ export const VaultGate: React.FC = () => {
     if (/[A-Z]/.test(masterPassword) && /[a-z]/.test(masterPassword)) score += 1;
     if (/\d/.test(masterPassword) || /[^A-Za-z0-9]/.test(masterPassword))
       score += 1;
-    if (score <= 1) return { label: "Weak", pct: 25, color: "bg-rose-500" };
-    if (score === 2) return { label: "Fair", pct: 50, color: "bg-amber-500" };
-    if (score === 3) return { label: "Strong", pct: 75, color: "bg-sky-500" };
-    return { label: "Excellent", pct: 100, color: "bg-emerald-500" };
+    if (score <= 1)
+      return { label: t("auth.strengthWeak"), pct: 25, color: "bg-rose-500" };
+    if (score === 2)
+      return { label: t("auth.strengthFair"), pct: 50, color: "bg-amber-500" };
+    if (score === 3)
+      return { label: t("auth.strengthStrong"), pct: 75, color: "bg-sky-500" };
+    return {
+      label: t("auth.strengthExcellent"),
+      pct: 100,
+      color: "bg-emerald-500",
+    };
   })();
 
   const handleLocalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     if (!masterPassword) {
-      setError("Please enter your master password.");
+      setError(t("auth.errEnterMasterPw"));
       return;
     }
     if (isTauri && isSetup) {
       if (masterPassword.length < 8) {
-        setError("Master password should be at least 8 characters.");
+        setError(t("auth.errPwMinLen"));
         return;
       }
       if (masterPassword !== confirmPassword) {
-        setError("Passwords do not match.");
+        setError(t("auth.errPwMismatch"));
         return;
       }
     }
@@ -149,9 +160,7 @@ export const VaultGate: React.FC = () => {
     setError(null);
     setConnStatus(null);
     if (!serverUrl.trim()) {
-      setError(
-        "Please enter your Sync Server URL first (e.g. https://sync.example.com or http://192.168.1.10:8080)."
-      );
+      setError(t("auth.errEnterServerUrl"));
       return;
     }
     setTestingConn(true);
@@ -161,7 +170,11 @@ export const VaultGate: React.FC = () => {
       await appSaveServerUrl(res.serverUrl).catch(() => {});
       setConnStatus({
         ok: true,
-        text: `Connected (${res.serverUrl} • status: ${res.status}, db: ${res.db})`,
+        text: t("auth.connectedStatus", {
+          url: res.serverUrl,
+          status: res.status,
+          db: res.db,
+        }),
       });
     } catch (err) {
       setConnStatus({
@@ -177,11 +190,7 @@ export const VaultGate: React.FC = () => {
     e.preventDefault();
     setError(null);
     if ((isTauri && !serverUrl.trim()) || !email.trim() || !masterPassword) {
-      setError(
-        isTauri
-          ? "Server URL, email, and master password are required."
-          : "Email and master password are required."
-      );
+      setError(isTauri ? t("auth.errFieldsNative") : t("auth.errFieldsWeb"));
       return;
     }
     setBusy(true);
@@ -198,16 +207,13 @@ export const VaultGate: React.FC = () => {
         setActiveSection("settings");
         pushToast({
           kind: "warning",
-          title: "Password change recommended",
-          message:
-            "You signed in with a temporary password. Please update your Master Password in Settings.",
+          title: t("auth.pwChangeRecommended"),
+          message: t("auth.pwChangeTempMsg"),
         });
       } else {
         pushToast({
           kind: "success",
-          title: isTauri
-            ? "Vault restored from Sync Server"
-            : "Signed in & E2EE vault unlocked",
+          title: isTauri ? t("auth.vaultRestored") : t("auth.webSignedIn"),
         });
       }
     } catch (err) {
@@ -219,6 +225,33 @@ export const VaultGate: React.FC = () => {
 
   return (
     <div className="relative flex min-h-screen w-full items-center justify-center overflow-y-auto bg-[#0b0e14] px-4 py-8">
+      {/* Compact Language Switcher */}
+      <div className="absolute right-4 top-4 flex items-center gap-1 rounded-lg border border-slate-800 bg-[#111622] p-0.5 text-[11px]">
+        <Globe className="ml-1.5 mr-0.5 h-3.5 w-3.5 text-slate-400" />
+        <button
+          type="button"
+          onClick={() => void setLanguage("en")}
+          className={`rounded-md px-2 py-1 font-medium transition ${
+            lang === "en"
+              ? "bg-sky-600 text-white"
+              : "text-slate-400 hover:text-slate-100"
+          }`}
+        >
+          EN
+        </button>
+        <button
+          type="button"
+          onClick={() => void setLanguage("zh")}
+          className={`rounded-md px-2 py-1 font-medium transition ${
+            lang === "zh"
+              ? "bg-sky-600 text-white"
+              : "text-slate-400 hover:text-slate-100"
+          }`}
+        >
+          中文
+        </button>
+      </div>
+
       <div className="w-full max-w-md rounded-2xl border border-slate-800/90 bg-[#111622] p-6 shadow-2xl sm:p-7">
         {/* Header */}
         <div className="flex flex-col items-center text-center">
@@ -226,12 +259,10 @@ export const VaultGate: React.FC = () => {
             <ShieldCheck className="h-6 w-6" />
           </div>
           <h1 className="mt-4 text-xl font-semibold tracking-tight text-slate-100">
-            Portus Vault
+            {t("auth.vaultTitle")}
           </h1>
           <p className="mt-1 text-xs leading-relaxed text-slate-400">
-            {isTauri
-              ? "Zero-knowledge SQLCipher + Argon2id local vault for SSH keys, hosts, and tunnels."
-              : "Zero-knowledge end-to-end encrypted SSH & SFTP workspace. Keys are derived locally in your browser."}
+            {isTauri ? t("auth.nativeSubtitle") : t("auth.webSubtitle")}
           </p>
         </div>
 
@@ -239,16 +270,15 @@ export const VaultGate: React.FC = () => {
           <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <div>
-              <div className="font-semibold">Re-authentication Required</div>
+              <div className="font-semibold">{t("auth.reauthRequired")}</div>
               <p className="mt-0.5 text-[11px] text-amber-200/90">
-                {vaultStatus.reloginReason ||
-                  "This device session was revoked or expired. Please sign in again with your email and master password."}
+                {vaultStatus.reloginReason || t("auth.reauthDefault")}
               </p>
             </div>
           </div>
         )}
 
-        {/* Mode Switcher (Native Tauri builds only when re-login isn't forced) */}
+        {/* Mode Switcher */}
         {isTauri && !reloginRequired && (
           <div className="mt-6 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-[#0b0e14] p-1">
             <button
@@ -265,7 +295,7 @@ export const VaultGate: React.FC = () => {
               }`}
             >
               <Lock className="h-3.5 w-3.5" />
-              {isSetup ? "Create Vault" : "Unlock Vault"}
+              {isSetup ? t("auth.createVault") : t("auth.unlockVault")}
             </button>
             <button
               type="button"
@@ -281,7 +311,7 @@ export const VaultGate: React.FC = () => {
               }`}
             >
               <CloudDownload className="h-3.5 w-3.5" />
-              Sync Server
+              {t("auth.syncServer")}
             </button>
           </div>
         )}
@@ -291,12 +321,17 @@ export const VaultGate: React.FC = () => {
             {isWebSessionLocked && (
               <div className="rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2.5 text-xs">
                 <div className="font-medium text-slate-200">
-                  Signed in as {syncStatus.email || "Web Operator"}
+                  {t("auth.signedInAs", {
+                    name: syncStatus.email || "Web Operator",
+                  })}
                 </div>
                 {vaultStatus.sessionExpiresAt && (
                   <div className="mt-0.5 text-[11px] text-slate-400">
-                    Session cookie valid until{" "}
-                    {new Date(vaultStatus.sessionExpiresAt).toLocaleString()}
+                    {t("auth.cookieValidUntil", {
+                      date: new Date(
+                        vaultStatus.sessionExpiresAt
+                      ).toLocaleString(),
+                    })}
                   </div>
                 )}
               </div>
@@ -304,7 +339,7 @@ export const VaultGate: React.FC = () => {
 
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                Master Password
+                {t("auth.masterPassword")}
               </label>
               <div className="relative">
                 <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
@@ -315,8 +350,8 @@ export const VaultGate: React.FC = () => {
                   onChange={(e) => setMasterPassword(e.target.value)}
                   placeholder={
                     isTauri && isSetup
-                      ? "Choose a strong master passphrase"
-                      : "Enter your master password"
+                      ? t("auth.chooseStrongPassword")
+                      : t("auth.enterMasterPassword")
                   }
                   className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] py-2.5 pl-9 pr-10 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-sky-500"
                 />
@@ -324,7 +359,7 @@ export const VaultGate: React.FC = () => {
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-200"
-                  aria-label="Toggle password visibility"
+                  aria-label={t("auth.togglePasswordVisibility")}
                 >
                   {showPassword ? (
                     <EyeOff className="h-4 w-4" />
@@ -352,13 +387,13 @@ export const VaultGate: React.FC = () => {
             {isTauri && isSetup && (
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Confirm Master Password
+                  {t("auth.confirmMasterPassword")}
                 </label>
                 <input
                   type={showPassword ? "text" : "password"}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter master password"
+                  placeholder={t("auth.reenterMasterPassword")}
                   className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] px-3 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-sky-500"
                 />
               </div>
@@ -381,8 +416,8 @@ export const VaultGate: React.FC = () => {
                 <Lock className="h-4 w-4" />
               )}
               {isTauri && isSetup
-                ? "Initialize Encrypted Vault"
-                : "Unlock Vault"}
+                ? t("auth.initVaultBtn")
+                : t("auth.unlockVault")}
             </button>
 
             {isWebSessionLocked && (
@@ -393,7 +428,7 @@ export const VaultGate: React.FC = () => {
                 className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#161c2c] px-4 py-2 text-xs font-medium text-slate-300 transition hover:bg-[#1e263b] disabled:opacity-60"
               >
                 <LogOut className="h-3.5 w-3.5" />
-                Sign in with a different account
+                {t("auth.switchAccount")}
               </button>
             )}
           </form>
@@ -402,7 +437,7 @@ export const VaultGate: React.FC = () => {
             {isTauri && (
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Self-Hosted Sync Server URL
+                  {t("auth.serverUrlLabel")}
                 </label>
                 <div className="flex gap-2">
                   <div className="relative flex-1">
@@ -414,7 +449,7 @@ export const VaultGate: React.FC = () => {
                         setServerUrl(e.target.value);
                         setConnStatus(null);
                       }}
-                      placeholder="https://sync.example.com or http://192.168.1.10:8080"
+                      placeholder={t("auth.serverUrlPlaceholder")}
                       className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] py-2 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
                     />
                   </div>
@@ -424,12 +459,13 @@ export const VaultGate: React.FC = () => {
                     onClick={() => void handleTestConnection()}
                     className="shrink-0 rounded-lg border border-slate-700 bg-[#161c2c] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-[#1e263b] disabled:opacity-50"
                   >
-                    {testingConn ? "Testing..." : "Test Connection"}
+                    {testingConn
+                      ? t("auth.testing")
+                      : t("auth.testConnection")}
                   </button>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  Enter the base server URL only (saved permanently across lock &amp;
-                  logout).
+                  {t("auth.serverUrlHint")}
                 </p>
                 {connStatus && (
                   <div
@@ -447,7 +483,7 @@ export const VaultGate: React.FC = () => {
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
-                Email
+                {t("auth.email")}
               </label>
               <div className="relative">
                 <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
@@ -456,7 +492,7 @@ export const VaultGate: React.FC = () => {
                   autoFocus={!isTauri}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="operator@example.com"
+                  placeholder={t("auth.emailPlaceholder")}
                   className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] py-2.5 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
                 />
               </div>
@@ -464,7 +500,7 @@ export const VaultGate: React.FC = () => {
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
-                Master Password (never leaves {isTauri ? "device" : "browser"})
+                {t("auth.masterPassword")}
               </label>
               <div className="relative">
                 <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
@@ -472,14 +508,14 @@ export const VaultGate: React.FC = () => {
                   type={showPassword ? "text" : "password"}
                   value={masterPassword}
                   onChange={(e) => setMasterPassword(e.target.value)}
-                  placeholder="Used to derive E2EE key locally"
+                  placeholder={t("auth.masterPwDerivePlaceholder")}
                   className="w-full rounded-lg border border-slate-700/80 bg-[#0b0e14] py-2.5 pl-9 pr-10 text-sm text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-200"
-                  aria-label="Toggle password visibility"
+                  aria-label={t("auth.togglePasswordVisibility")}
                 >
                   {showPassword ? (
                     <EyeOff className="h-4 w-4" />
@@ -506,14 +542,11 @@ export const VaultGate: React.FC = () => {
               ) : (
                 <CloudDownload className="h-4 w-4" />
               )}
-              {isTauri
-                ? "Sign In & Pull Encrypted Vault"
-                : "Sign In & Unlock Vault"}
+              {busy ? t("auth.signingIn") : t("auth.signInAndPull")}
             </button>
 
             <p className="pt-1 text-center text-[11px] text-slate-500">
-              Accounts are created by your administrator. Device name is detected
-              automatically.
+              {t("auth.adminCreatedHint")}
             </p>
           </form>
         )}

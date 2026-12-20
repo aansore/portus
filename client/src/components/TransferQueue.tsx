@@ -7,6 +7,7 @@ import {
   RotateCcw,
   Trash2,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { usePortusStore } from "../store/usePortusStore";
 
 function formatBytes(bytes: number): string {
@@ -22,6 +23,7 @@ function formatBytes(bytes: number): string {
 }
 
 export const TransferQueue: React.FC = () => {
+  const { t } = useI18n();
   const transfers = usePortusStore((s) => s.transfers);
   const retryTransfer = usePortusStore((s) => s.retryTransfer);
   const clearCompletedTransfers = usePortusStore(
@@ -34,7 +36,7 @@ export const TransferQueue: React.FC = () => {
     <div className="border-t border-slate-800/90 bg-[#0e131d] px-4 py-2.5">
       <div className="mb-2 flex items-center justify-between">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          Transfer Queue ({transfers.length})
+          {t("transfer.queueTitle", { count: transfers.length })}
         </span>
         <button
           type="button"
@@ -42,7 +44,7 @@ export const TransferQueue: React.FC = () => {
           className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200"
         >
           <Trash2 className="h-3 w-3" />
-          Clear Finished
+          {t("transfer.clearFinished")}
         </button>
       </div>
 
@@ -108,16 +110,16 @@ export const TransferQueue: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void retryTransfer(item)}
-                    title="Resume transfer"
+                    title={t("transfer.resumeTitle")}
                     className="flex items-center gap-1 rounded bg-rose-500/20 px-2 py-1 text-[10px] font-medium text-rose-200 hover:bg-rose-500/30"
                   >
                     <RotateCcw className="h-3 w-3" />
-                    Resume
+                    {t("transfer.resume")}
                   </button>
                 ) : (
                   <span className="flex items-center gap-1 text-[10px] text-sky-300">
                     <AlertCircle className="hidden" />
-                    Running
+                    {t("transfer.running")}
                   </span>
                 )}
               </div>

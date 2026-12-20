@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const androidMainDir = path.resolve("src-tauri/gen/android/app/src/main");
+const androidMainDir = path.resolve(
+  process.env.PORTUS_ANDROID_MAIN_DIR || "src-tauri/gen/android/app/src/main"
+);
 const manifestPath = path.join(androidMainDir, "AndroidManifest.xml");
 const javaRoot = path.join(androidMainDir, "java");
 
@@ -12,8 +14,76 @@ if (!fs.existsSync(javaRoot)) {
   throw new Error(`Android java source root not found at ${javaRoot}`);
 }
 
-// 1. Patch AndroidManifest.xml with android:windowSoftInputMode="adjustResize"
+// 1. Patch AndroidManifest.xml idempotently: storage permissions, legacy external storage, and adjustResize
 let manifest = fs.readFileSync(manifestPath, "utf8");
+
+// Ensure xmlns:tools is declared on <manifest ...>
+const manifestTagMatch = manifest.match(/<manifest\b[^>]*>/s);
+if (!manifestTagMatch) {
+  throw new Error("Could not locate <manifest> element in AndroidManifest.xml");
+}
+if (!/xmlns:tools=/.test(manifestTagMatch[0])) {
+  const updatedManifestTag = manifestTagMatch[0].replace(
+    ">",
+    '\n    xmlns:tools="http://schemas.android.com/tools">'
+  );
+  manifest = manifest.replace(manifestTagMatch[0], updatedManifestTag);
+}
+
+// Inject storage permissions before <application
+const requiredPermissions = [
+  {
+    name: "android.permission.READ_EXTERNAL_STORAGE",
+    xml: '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
+  },
+  {
+    name: "android.permission.WRITE_EXTERNAL_STORAGE",
+    xml: '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
+  },
+  {
+    name: "android.permission.READ_MEDIA_IMAGES",
+    xml: '    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
+  },
+  {
+    name: "android.permission.READ_MEDIA_VIDEO",
+    xml: '    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />',
+  },
+  {
+    name: "android.permission.READ_MEDIA_AUDIO",
+    xml: '    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />',
+  },
+  {
+    name: "android.permission.MANAGE_EXTERNAL_STORAGE",
+    xml: '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />',
+  },
+];
+
+const missingPerms = requiredPermissions.filter(
+  (perm) => !manifest.includes(`android:name="${perm.name}"`)
+);
+if (missingPerms.length > 0) {
+  const appTagIdx = manifest.search(/<application\b/);
+  if (appTagIdx === -1) {
+    throw new Error("Could not locate <application> element in AndroidManifest.xml");
+  }
+  const block = `${missingPerms.map((p) => p.xml).join("\n")}\n\n`;
+  manifest = manifest.slice(0, appTagIdx) + block + manifest.slice(appTagIdx);
+}
+
+// Ensure android:requestLegacyExternalStorage="true" on <application>
+const appTagMatch = manifest.match(/<application\b[^>]*>/s);
+if (!appTagMatch) {
+  throw new Error("Could not locate <application> element in AndroidManifest.xml");
+}
+if (!/android:requestLegacyExternalStorage=/.test(appTagMatch[0])) {
+  const updatedAppTag = appTagMatch[0].replace(
+    ">",
+    '\n        android:requestLegacyExternalStorage="true">'
+  );
+  manifest = manifest.replace(appTagMatch[0], updatedAppTag);
+}
+
+// Ensure android:windowSoftInputMode="adjustResize" on .MainActivity
 const activityRegex = /<activity\b[^>]*android:name="\.MainActivity"[^>]*>/s;
 const match = manifest.match(activityRegex);
 if (!match) {
@@ -34,7 +104,9 @@ if (/android:windowSoftInputMode="[^"]*"/.test(activityTag)) {
 }
 manifest = manifest.replace(match[0], activityTag);
 fs.writeFileSync(manifestPath, manifest, "utf8");
-console.log(`Patched ${manifestPath} with android:windowSoftInputMode="adjustResize"`);
+console.log(
+  `Patched ${manifestPath} with storage permissions, requestLegacyExternalStorage, and adjustResize`
+);
 
 // 2. Locate MainActivity.kt recursively
 function findMainActivity(dir) {
@@ -61,11 +133,20 @@ const pkgLine = pkgMatch ? `package ${pkgMatch[1].trim()}` : "package io.portus.
 
 const patchedKotlin = `${pkgLine}
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlin.math.max
@@ -73,6 +154,7 @@ import kotlin.math.max
 class MainActivity : TauriActivity() {
   private var lastImeVisible: Boolean? = null
   private var lastImeHeightPx: Int = -1
+  private var attachedWebView: WebView? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -100,6 +182,83 @@ class MainActivity : TauriActivity() {
     ViewCompat.requestApplyInsets(contentView)
   }
 
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    attachedWebView = webView
+    webView.addJavascriptInterface(AndroidStorageBridge(), "PortusAndroidStorage")
+    dispatchStoragePermission(webView)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    attachedWebView?.let { dispatchStoragePermission(it) }
+  }
+
+  private fun checkStorageGranted(): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      Environment.isExternalStorageManager()
+    } else {
+      ContextCompat.checkSelfPermission(
+        this,
+        Manifest.permission.READ_EXTERNAL_STORAGE
+      ) == PackageManager.PERMISSION_GRANTED
+    }
+  }
+
+  private fun externalStoragePath(): String {
+    return Environment.getExternalStorageDirectory()?.absolutePath ?: "/storage/emulated/0"
+  }
+
+  private fun dispatchStoragePermission(webView: WebView) {
+    val granted = checkStorageGranted()
+    val escapedPath = externalStoragePath()
+      .replace("\\\\", "\\\\\\\\")
+      .replace("'", "\\\\'")
+    val js = "window.__PORTUS_ANDROID_STORAGE_GRANTED__ = $granted; " +
+      "window.__PORTUS_ANDROID_STORAGE_PATH__ = '$escapedPath'; " +
+      "window.dispatchEvent(new CustomEvent('portus:storage-permission', { detail: { granted: $granted, path: '$escapedPath' } }));"
+    webView.post {
+      webView.evaluateJavascript(js, null)
+    }
+  }
+
+  private inner class AndroidStorageBridge {
+    @JavascriptInterface
+    fun hasStoragePermission(): Boolean = checkStorageGranted()
+
+    @JavascriptInterface
+    fun getExternalStoragePath(): String = externalStoragePath()
+
+    @JavascriptInterface
+    fun requestStoragePermission() {
+      runOnUiThread {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          try {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+              data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+          } catch (_: Exception) {
+            try {
+              startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            } catch (_: Exception) {
+              // Device does not expose all-files access settings
+            }
+          }
+        } else {
+          this@MainActivity.requestPermissions(
+            arrayOf(
+              Manifest.permission.READ_EXTERNAL_STORAGE,
+              Manifest.permission.WRITE_EXTERNAL_STORAGE
+            )
+          ) { _ ->
+            attachedWebView?.let { dispatchStoragePermission(it) }
+          }
+        }
+      }
+    }
+  }
+
   private fun dispatchImeToWebView(root: View, visible: Boolean, heightDp: Int) {
     val webView = findWebView(root) ?: return
     val js = "window.__PORTUS_IME_MANAGED__ = true; window.dispatchEvent(new CustomEvent('portus:ime', { detail: { visible: $visible, height: $heightDp } }));"
@@ -122,4 +281,6 @@ class MainActivity : TauriActivity() {
 `;
 
 fs.writeFileSync(mainActivityPath, patchedKotlin, "utf8");
-console.log(`Patched ${mainActivityPath} (${pkgLine}) with WindowInsets IME listener`);
+console.log(
+  `Patched ${mainActivityPath} (${pkgLine}) with WindowInsets IME listener and AndroidStorageBridge`
+);

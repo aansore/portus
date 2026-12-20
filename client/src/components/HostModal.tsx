@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { X } from "lucide-react";
+import { useI18n } from "../i18n";
 import { usePortusStore } from "../store/usePortusStore";
 import type {
   Host,
@@ -41,6 +42,7 @@ export const HostModal: React.FC<HostModalProps> = ({
   defaultGroupId = null,
   onClose,
 }) => {
+  const { t } = useI18n();
   const hosts = usePortusStore((s) => s.hosts);
   const groups = usePortusStore((s) => s.groups);
   const keys = usePortusStore((s) => s.keys);
@@ -109,19 +111,19 @@ export const HostModal: React.FC<HostModalProps> = ({
     setError(null);
 
     if (!name.trim() || !hostname.trim() || !username.trim()) {
-      setError("Name, hostname, and username are required.");
+      setError(t("hostModal.requiredErr"));
       return;
     }
 
     const parsedPort = Number(port);
     if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
-      setError("Port must be between 1 and 65535.");
+      setError(t("hostModal.portRangeErr"));
       return;
     }
 
     const tags = tagsInput
       .split(",")
-      .map((t) => t.trim())
+      .map((tag) => tag.trim())
       .filter(Boolean);
 
     const now = new Date().toISOString();
@@ -163,7 +165,9 @@ export const HostModal: React.FC<HostModalProps> = ({
       await saveHost(payload);
       pushToast({
         kind: "success",
-        title: editingHost ? "Host updated" : "Host created",
+        title: editingHost
+          ? t("hostModal.updatedToast")
+          : t("hostModal.createdToast"),
         message: `${payload.name} (${payload.username}@${payload.hostname})`,
       });
       onClose();
@@ -179,7 +183,9 @@ export const HostModal: React.FC<HostModalProps> = ({
       <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-slate-700/70 bg-[#111622] shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
           <h2 className="text-sm font-semibold text-slate-100">
-            {editingHost ? `Edit Host — ${editingHost.name}` : "New SSH / Mosh Host"}
+            {editingHost
+              ? t("hostModal.editModalTitle", { name: editingHost.name })
+              : t("hostModal.createModalTitle")}
           </h2>
           <button
             type="button"
@@ -194,7 +200,7 @@ export const HostModal: React.FC<HostModalProps> = ({
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
-                Display Name *
+                {t("hostModal.displayNameReq")}
               </label>
               <input
                 type="text"
@@ -207,7 +213,7 @@ export const HostModal: React.FC<HostModalProps> = ({
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
-                Hostname / IP *
+                {t("hostModal.hostnameReq")}
               </label>
               <input
                 type="text"
@@ -220,7 +226,7 @@ export const HostModal: React.FC<HostModalProps> = ({
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
-                Username *
+                {t("hostModal.usernameReq")}
               </label>
               <input
                 type="text"
@@ -234,7 +240,7 @@ export const HostModal: React.FC<HostModalProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Port
+                  {t("hostModal.port")}
                 </label>
                 <input
                   type="number"
@@ -248,7 +254,7 @@ export const HostModal: React.FC<HostModalProps> = ({
 
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">
-                  Protocol
+                  {t("hostModal.protocol")}
                 </label>
                 <select
                   value={protocol}
@@ -256,21 +262,21 @@ export const HostModal: React.FC<HostModalProps> = ({
                   className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                 >
                   <option value="ssh">SSH</option>
-                  <option value="mosh">Mosh (Roaming)</option>
+                  <option value="mosh">{t("hostModal.moshRoaming")}</option>
                 </select>
               </div>
             </div>
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
-                Group
+                {t("hostModal.group")}
               </label>
               <select
                 value={groupId}
                 onChange={(e) => setGroupId(e.target.value)}
                 className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
               >
-                <option value="">Ungrouped</option>
+                <option value="">{t("hostModal.ungrouped")}</option>
                 {groupOptions.map((opt) => (
                   <option key={opt.id} value={opt.id}>
                     {opt.label}
@@ -281,7 +287,7 @@ export const HostModal: React.FC<HostModalProps> = ({
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
-                Tags (comma separated)
+                {t("hostModal.tags")}
               </label>
               <input
                 type="text"
@@ -296,31 +302,36 @@ export const HostModal: React.FC<HostModalProps> = ({
           {/* Authentication */}
           <div className="rounded-lg border border-slate-800 bg-[#0b0e14] p-3.5 space-y-3">
             <div className="text-xs font-semibold text-slate-200">
-              Authentication
+              {t("hostModal.authType")}
             </div>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              {(["key", "password", "certificate", "agent"] as HostAuthType[]).map(
-                (t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setAuthType(t)}
-                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium capitalize transition ${
-                      authType === t
-                        ? "border-sky-500/60 bg-sky-500/15 text-sky-300"
-                        : "border-slate-800 bg-[#111622] text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    {t}
-                  </button>
-                )
-              )}
+              {(
+                [
+                  { id: "key", label: t("hostModal.authKey") },
+                  { id: "password", label: t("hostModal.authPassword") },
+                  { id: "certificate", label: t("hostModal.authCertificate") },
+                  { id: "agent", label: t("hostModal.authAgent") },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setAuthType(item.id)}
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                    authType === item.id
+                      ? "border-sky-500/60 bg-sky-500/15 text-sky-300"
+                      : "border-slate-800 bg-[#111622] text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
 
             {authType === "password" && (
               <div>
                 <label className="mb-1 block text-xs text-slate-400">
-                  SSH Password
+                  {t("hostModal.sshPassword")}
                 </label>
                 <input
                   type="password"
@@ -335,14 +346,14 @@ export const HostModal: React.FC<HostModalProps> = ({
             {(authType === "key" || authType === "certificate") && (
               <div>
                 <label className="mb-1 block text-xs text-slate-400">
-                  Keychain Identity
+                  {t("hostModal.keychainIdentity")}
                 </label>
                 <select
                   value={keyId}
                   onChange={(e) => setKeyId(e.target.value)}
                   className="w-full rounded-lg border border-slate-700 bg-[#111622] px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                 >
-                  <option value="">Select a key from Keychain...</option>
+                  <option value="">{t("hostModal.selectKeyPlaceholder")}</option>
                   {keys.map((k) => (
                     <option key={k.id} value={k.id}>
                       {k.name} ({k.keyType.toUpperCase()} • {k.fingerprint.slice(0, 18)})
@@ -355,7 +366,7 @@ export const HostModal: React.FC<HostModalProps> = ({
             {authType === "certificate" && (
               <div>
                 <label className="mb-1 block text-xs text-slate-400">
-                  OpenSSH Certificate (`*-cert.pub`)
+                  {t("hostModal.certLabel")}
                 </label>
                 <textarea
                   rows={3}
@@ -371,19 +382,19 @@ export const HostModal: React.FC<HostModalProps> = ({
           {/* Jump Host & Proxy */}
           <div className="rounded-lg border border-slate-800 bg-[#0b0e14] p-3.5 space-y-3">
             <div className="text-xs font-semibold text-slate-200">
-              Bastion Jump Host &amp; Network Proxy
+              {t("hostModal.bastionTitle")}
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs text-slate-400">
-                  ProxyJump (Bastion Host)
+                  {t("hostModal.proxyJumpLabel")}
                 </label>
                 <select
                   value={jumpHostId}
                   onChange={(e) => setJumpHostId(e.target.value)}
                   className="w-full rounded-lg border border-slate-700 bg-[#111622] px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                 >
-                  <option value="">Direct connection (no JumpHost)</option>
+                  <option value="">{t("hostModal.directConn")}</option>
                   {availableJumpHosts.map((h) => (
                     <option key={h.id} value={h.id}>
                       {h.name} ({h.username}@{h.hostname})
@@ -394,16 +405,16 @@ export const HostModal: React.FC<HostModalProps> = ({
 
               <div>
                 <label className="mb-1 block text-xs text-slate-400">
-                  Proxy Tunnel Type
+                  {t("hostModal.proxyTunnelType")}
                 </label>
                 <select
                   value={proxyType}
                   onChange={(e) => setProxyType(e.target.value as ProxyType)}
                   className="w-full rounded-lg border border-slate-700 bg-[#111622] px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                 >
-                  <option value="none">None</option>
-                  <option value="http">HTTP CONNECT Proxy</option>
-                  <option value="socks5">SOCKS5 Proxy</option>
+                  <option value="none">{t("hostModal.proxyNone")}</option>
+                  <option value="http">{t("hostModal.proxyHttp")}</option>
+                  <option value="socks5">{t("hostModal.proxySocks5")}</option>
                 </select>
               </div>
             </div>
@@ -414,7 +425,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                   type="text"
                   value={proxyHost}
                   onChange={(e) => setProxyHost(e.target.value)}
-                  placeholder="Proxy host"
+                  placeholder={t("hostModal.proxyHost")}
                   className="col-span-2 rounded-lg border border-slate-700 bg-[#111622] px-3 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-sky-500 sm:col-span-1"
                 />
                 <input
@@ -428,14 +439,14 @@ export const HostModal: React.FC<HostModalProps> = ({
                   type="text"
                   value={proxyUsername}
                   onChange={(e) => setProxyUsername(e.target.value)}
-                  placeholder="Proxy user (opt)"
+                  placeholder={t("hostModal.proxyUserOpt")}
                   className="rounded-lg border border-slate-700 bg-[#111622] px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-sky-500"
                 />
                 <input
                   type="password"
                   value={proxyPassword}
                   onChange={(e) => setProxyPassword(e.target.value)}
-                  placeholder="Proxy pass (opt)"
+                  placeholder={t("hostModal.proxyPassOpt")}
                   className="rounded-lg border border-slate-700 bg-[#111622] px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-sky-500"
                 />
               </div>
@@ -446,7 +457,7 @@ export const HostModal: React.FC<HostModalProps> = ({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
-                Keepalive (sec)
+                {t("hostModal.keepalive")}
               </label>
               <input
                 type="number"
@@ -464,7 +475,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                 onChange={(e) => setAgentForwarding(e.target.checked)}
                 className="h-3.5 w-3.5 rounded accent-sky-500"
               />
-              Agent Forwarding
+              {t("hostModal.agentForwarding")}
             </label>
 
             <label className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2 text-xs text-slate-200">
@@ -474,7 +485,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                 onChange={(e) => setAutoReconnect(e.target.checked)}
                 className="h-3.5 w-3.5 rounded accent-sky-500"
               />
-              Auto Reconnect
+              {t("hostModal.autoReconnect")}
             </label>
           </div>
 
@@ -486,19 +497,19 @@ export const HostModal: React.FC<HostModalProps> = ({
                 onChange={(e) => setPinned(e.target.checked)}
                 className="h-3.5 w-3.5 rounded accent-sky-500"
               />
-              Pin host to quick-access bar
+              {t("hostModal.pinQuickAccess")}
             </label>
           </div>
 
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-300">
-              Notes
+              {t("hostModal.notes")}
             </label>
             <textarea
               rows={2}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Runbook notes, region, maintenance window..."
+              placeholder={t("hostModal.notesPlaceholder")}
               className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] p-2.5 text-xs text-slate-100 outline-none focus:border-sky-500"
             />
           </div>
@@ -515,14 +526,18 @@ export const HostModal: React.FC<HostModalProps> = ({
               onClick={onClose}
               className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
             >
-              Cancel
+              {t("common.cancel")}
             </button>
             <button
               type="submit"
               disabled={saving}
               className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-60"
             >
-              {saving ? "Saving..." : editingHost ? "Save Changes" : "Save Host"}
+              {saving
+                ? t("common.saving")
+                : editingHost
+                  ? t("hostModal.saveChanges")
+                  : t("hostModal.saveHost")}
             </button>
           </div>
         </form>

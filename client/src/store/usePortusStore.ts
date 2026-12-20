@@ -24,6 +24,9 @@ import {
   settingsSave,
   sftpDownload,
   sftpUpload,
+  sftpUploadStreamChunk,
+  sftpUploadStreamFinish,
+  sftpUploadStreamStart,
   sftpWebUploadFile,
   snippetDelete,
   snippetList,
@@ -40,6 +43,7 @@ import {
   tunnelStart,
   tunnelStatusList,
   tunnelStop,
+  uint8ArrayToBase64,
   vaultLock,
   vaultSetLockTimeout,
   vaultSetup,
@@ -47,6 +51,13 @@ import {
   vaultTryAutoUnlock,
   vaultUnlock,
 } from "../lib/tauri";
+import {
+  detectInitialLanguage,
+  normalizeLanguage,
+  persistLanguagePreference,
+  setActiveStoreLanguage,
+  tStore,
+} from "../i18n/core";
 import { randomUuid } from "../lib/webCrypto";
 import { terminalStreamHub } from "../lib/terminalStreamHub";
 import {
@@ -59,6 +70,7 @@ import {
 } from "../lib/terminalTabs";
 import type {
   ActiveSection,
+  AppLanguage,
   AppSettings,
   ConnectionHistory,
   Host,
@@ -91,6 +103,10 @@ export const MIN_TERMINAL_FONT_SIZE = 10;
 export const MAX_TERMINAL_FONT_SIZE = 26;
 export const DEFAULT_TERMINAL_FONT_SIZE = 14;
 
+const INITIAL_LANGUAGE = detectInitialLanguage();
+persistLanguagePreference(INITIAL_LANGUAGE);
+setActiveStoreLanguage(INITIAL_LANGUAGE);
+
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "tokyo-night",
   fontFamily: '"JetBrains Mono", monospace',
@@ -117,6 +133,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     "Home",
     "End",
   ],
+  language: INITIAL_LANGUAGE,
 };
 
 function genId(prefix: string): string {
@@ -188,6 +205,7 @@ interface PortusStore {
   startTunnel: (ruleId: string) => Promise<void>;
   stopTunnel: (ruleId: string) => Promise<void>;
   saveSettings: (settings: AppSettings) => Promise<void>;
+  setLanguage: (lang: AppLanguage) => Promise<void>;
   setFontSize: (fontSize: number) => void;
   triggerSyncNow: () => Promise<void>;
   backgroundSync: () => Promise<void>;
@@ -219,11 +237,17 @@ interface PortusStore {
 
   // SFTP actions
   openHostInSftp: (hostId: string) => void;
+  clearActiveSftpHost: () => void;
   queueUpload: (
     sftpId: string,
     localPath: string,
     remotePath: string,
     resume?: boolean
+  ) => Promise<void>;
+  queueFileUploads: (
+    sftpId: string,
+    remoteDir: string,
+    files: FileList | File[]
   ) => Promise<void>;
   queueWebUploads: (
     sftpId: string,
@@ -584,6 +608,10 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           devices = await syncListDevices().catch(() => []);
         }
 
+        const normalizedLang = normalizeLanguage(settings.language);
+        persistLanguagePreference(normalizedLang);
+        setActiveStoreLanguage(normalizedLang);
+
         set((state) => ({
           hosts,
           groups,
@@ -599,6 +627,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
               settings.virtualKeyboardKeys?.length > 0
                 ? settings.virtualKeyboardKeys
                 : DEFAULT_SETTINGS.virtualKeyboardKeys,
+            language: normalizedLang,
           },
           syncStatus: sStatus,
           devices,
@@ -613,7 +642,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         set({ loadingData: false, settingsLoaded: true });
         get().pushToast({
           kind: "error",
-          title: "Failed to load vault data",
+          title: tStore("toast.loadVaultFailed"),
           message: err instanceof Error ? err.message : String(err),
         });
       }
@@ -630,6 +659,9 @@ export const usePortusStore = create<PortusStore>((set, get) => {
             tunnelRuleList(),
             settingsGet().catch(() => get().settings),
           ]);
+        const normalizedLang = normalizeLanguage(settings.language);
+        persistLanguagePreference(normalizedLang);
+        setActiveStoreLanguage(normalizedLang);
         set({
           hosts,
           groups,
@@ -643,6 +675,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
               settings.virtualKeyboardKeys?.length > 0
                 ? settings.virtualKeyboardKeys
                 : DEFAULT_SETTINGS.virtualKeyboardKeys,
+            language: normalizedLang,
           },
         });
       } catch {
@@ -709,10 +742,8 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       });
       get().pushToast({
         kind: "warning",
-        title: "Session revoked",
-        message:
-          reason ||
-          "This device session was revoked. Please sign in with your email and master password.",
+        title: tStore("toast.sessionRevoked"),
+        message: reason || tStore("auth.reauthDefault"),
       });
     },
 
@@ -901,6 +932,9 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     saveSettings: async (newSettings) => {
       clearPendingFontSizePersist();
       const seq = ++settingsSaveSeq;
+      const normalizedLang = normalizeLanguage(newSettings.language);
+      persistLanguagePreference(normalizedLang);
+      setActiveStoreLanguage(normalizedLang);
       const optimistic: AppSettings = {
         ...DEFAULT_SETTINGS,
         ...newSettings,
@@ -908,11 +942,34 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           newSettings.virtualKeyboardKeys?.length > 0
             ? newSettings.virtualKeyboardKeys
             : DEFAULT_SETTINGS.virtualKeyboardKeys,
+        language: normalizedLang,
       };
       set({ settings: optimistic });
       const saved = await settingsSave(optimistic);
       if (seq === settingsSaveSeq) {
-        set({ settings: saved });
+        const savedLang = normalizeLanguage(saved.language);
+        persistLanguagePreference(savedLang);
+        setActiveStoreLanguage(savedLang);
+        set({ settings: { ...saved, language: savedLang } });
+      }
+    },
+
+    setLanguage: async (lang) => {
+      const normalized = normalizeLanguage(lang);
+      persistLanguagePreference(normalized);
+      setActiveStoreLanguage(normalized);
+      const next: AppSettings = { ...get().settings, language: normalized };
+      set({ settings: next });
+      if (get().vaultStatus.unlocked) {
+        try {
+          await get().saveSettings(next);
+        } catch (err) {
+          get().pushToast({
+            kind: "error",
+            title: tStore("settings.saveFailed"),
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
     },
 
@@ -940,7 +997,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           .catch((err) => {
             get().pushToast({
               kind: "error",
-              title: "Failed to save font size",
+              title: tStore("settings.fontSizeSaveFailed"),
               message: err instanceof Error ? err.message : String(err),
             });
           });
@@ -956,8 +1013,12 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         await get().refreshAllData();
         get().pushToast({
           kind: "success",
-          title: "Vault synced",
-          message: `Pushed ${res.pushed}, pulled ${res.pulled} (cursor #${res.serverCursor}).`,
+          title: tStore("toast.vaultSynced"),
+          message: tStore("toast.vaultSyncedMsg", {
+            pushed: res.pushed,
+            pulled: res.pulled,
+            cursor: res.serverCursor,
+          }),
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -966,7 +1027,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         }));
         get().pushToast({
           kind: "error",
-          title: "Sync failed",
+          title: tStore("toast.syncFailed"),
           message: msg,
         });
       }
@@ -1012,7 +1073,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       } catch (err) {
         get().pushToast({
           kind: "error",
-          title: `Failed to connect to ${host.name}`,
+          title: tStore("toast.connectFailed", { name: host.name }),
           message: err instanceof Error ? err.message : String(err),
         });
       }
@@ -1021,11 +1082,11 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     openLocalTerminal: async (options) => {
       try {
         const info = await localPtyOpen(options?.shell ?? null, 100, 30);
-        attachSessionToWorkspace(info, "Local Terminal", null, options);
+        attachSessionToWorkspace(info, tStore("nav.localTerminal"), null, options);
       } catch (err) {
         get().pushToast({
           kind: "error",
-          title: "Failed to open local terminal",
+          title: tStore("toast.localTerminalFailed"),
           message: err instanceof Error ? err.message : String(err),
         });
       }
@@ -1161,6 +1222,11 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         activeSection: "sftp",
       }),
 
+    clearActiveSftpHost: () =>
+      set({
+        activeSftpHostId: null,
+      }),
+
     queueUpload: async (sftpId, localPath, remotePath, resume = false) => {
       const transferId = genId("tx");
       const fileName =
@@ -1205,8 +1271,10 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       }
     },
 
-    queueWebUploads: async (sftpId, remoteDir, files) => {
+    queueFileUploads: async (sftpId, remoteDir, files) => {
       const list = Array.from(files);
+      const isTauri = isTauriRuntime();
+      const STREAM_CHUNK_BYTES = 256 * 1024;
       for (const file of list) {
         const transferId = genId("tx");
         const remotePath =
@@ -1229,25 +1297,59 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           transfers: [item, ...state.transfers],
         }));
         try {
-          const written = await sftpWebUploadFile(
-            sftpId,
-            transferId,
-            remoteDir,
-            file
-          );
-          set((state) => ({
-            transfers: state.transfers.map((t) =>
-              t.transferId === transferId
-                ? {
-                    ...t,
-                    status: "completed",
-                    bytesTransferred: written,
-                    totalBytes: file.size || written,
-                  }
-                : t
-            ),
-          }));
+          if (!isTauri) {
+            const written = await sftpWebUploadFile(
+              sftpId,
+              transferId,
+              remoteDir,
+              file
+            );
+            set((state) => ({
+              transfers: state.transfers.map((t) =>
+                t.transferId === transferId
+                  ? {
+                      ...t,
+                      status: "completed",
+                      bytesTransferred: written,
+                      totalBytes: file.size || written,
+                    }
+                  : t
+              ),
+            }));
+          } else {
+            await sftpUploadStreamStart(
+              sftpId,
+              transferId,
+              file.name,
+              remotePath,
+              file.size
+            );
+            let offset = 0;
+            while (offset < file.size) {
+              const slice = file.slice(offset, offset + STREAM_CHUNK_BYTES);
+              const buf = new Uint8Array(await slice.arrayBuffer());
+              const b64 = uint8ArrayToBase64(buf);
+              await sftpUploadStreamChunk(transferId, b64);
+              offset += buf.byteLength;
+            }
+            await sftpUploadStreamFinish(transferId, false);
+            set((state) => ({
+              transfers: state.transfers.map((t) =>
+                t.transferId === transferId
+                  ? {
+                      ...t,
+                      status: "completed",
+                      bytesTransferred: offset,
+                      totalBytes: file.size || offset,
+                    }
+                  : t
+              ),
+            }));
+          }
         } catch (err) {
+          if (isTauri) {
+            await sftpUploadStreamFinish(transferId, true).catch(() => {});
+          }
           const message = err instanceof Error ? err.message : String(err);
           set((state) => ({
             transfers: state.transfers.map((t) =>
@@ -1258,11 +1360,15 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           }));
           get().pushToast({
             kind: "error",
-            title: `Upload failed: ${file.name}`,
+            title: tStore("transfer.uploadFailed", { name: file.name }),
             message,
           });
         }
       }
+    },
+
+    queueWebUploads: async (sftpId, remoteDir, files) => {
+      await get().queueFileUploads(sftpId, remoteDir, files);
     },
 
     queueDownload: async (sftpId, remotePath, localPath, resume = false) => {
@@ -1313,8 +1419,8 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       if (!isTauriRuntime()) {
         get().pushToast({
           kind: "info",
-          title: "Re-select file to retry upload",
-          message: "Browsers require re-selecting local files for upload.",
+          title: tStore("transfer.reselectUpload"),
+          message: tStore("transfer.reselectUploadMsg"),
         });
         return;
       }

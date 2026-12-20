@@ -376,7 +376,32 @@ pub async fn sftp_list_local_dir(
     path: Option<String>,
 ) -> Result<SftpListResult> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    {
+        let ext_root = PathBuf::from("/storage/emulated/0");
+        if std::fs::read_dir(&ext_root)
+            .ok()
+            .and_then(|mut it| it.next())
+            .is_some()
+        {
+            candidates.push(ext_root);
+        }
+        let ext_download = PathBuf::from("/storage/emulated/0/Download");
+        if std::fs::read_dir(&ext_download).is_ok() {
+            candidates.push(ext_download);
+        }
+        if let Ok(p) = app.path().document_dir() {
+            candidates.push(p);
+        }
+        if let Ok(p) = app.path().download_dir() {
+            candidates.push(p);
+        }
+        candidates.push(state.storage.data_dir().join("sftp_files"));
+        if let Ok(p) = app.path().app_cache_dir() {
+            candidates.push(p);
+        }
+    }
+    #[cfg(target_os = "ios")]
     {
         if let Ok(p) = app.path().document_dir() {
             candidates.push(p);
@@ -493,6 +518,55 @@ pub async fn sftp_upload(
             &remote_path,
             resume,
         )
+        .await
+}
+
+#[tauri::command]
+pub async fn sftp_upload_stream_start(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    sftp_id: String,
+    transfer_id: String,
+    local_name: String,
+    remote_path: String,
+    total_bytes: u64,
+) -> Result<()> {
+    state
+        .sftp
+        .upload_stream_start(
+            app,
+            &sftp_id,
+            &transfer_id,
+            &local_name,
+            &remote_path,
+            total_bytes,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn sftp_upload_stream_chunk(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    transfer_id: String,
+    data_base64: String,
+) -> Result<u64> {
+    state
+        .sftp
+        .upload_stream_chunk(app, &transfer_id, &data_base64)
+        .await
+}
+
+#[tauri::command]
+pub async fn sftp_upload_stream_finish(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    transfer_id: String,
+    cancel: bool,
+) -> Result<()> {
+    state
+        .sftp
+        .upload_stream_finish(app, &transfer_id, cancel)
         .await
 }
 

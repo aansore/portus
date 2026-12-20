@@ -111,6 +111,8 @@ export interface SftpEntry {
   modifiedAt: string;
 }
 
+export type AppLanguage = "en" | "zh";
+
 export interface AppSettings {
   theme: string;
   fontFamily: string;
@@ -121,6 +123,7 @@ export interface AppSettings {
   customUpdaterUrl: string;
   autoCheckUpdates: boolean;
   virtualKeyboardKeys: string[];
+  language: AppLanguage;
 }
 
 export interface VaultStatus {

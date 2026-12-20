@@ -15,6 +15,7 @@ import {
   VIRTUAL_KEY_SEQUENCES,
   VirtualKeyTouchController,
 } from "../lib/virtualKeyTouch";
+import { useI18n } from "../i18n";
 import { usePortusStore } from "../store/usePortusStore";
 
 interface VirtualKeyboardBarProps {
@@ -104,6 +105,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   onRefocusTerminal,
   onDismissKeyboard,
 }) => {
+  const { t } = useI18n();
   const settings = usePortusStore((s) => s.settings);
   const saveSettings = usePortusStore((s) => s.saveSettings);
 
@@ -477,8 +479,8 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
             tabIndex={-1}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setEditorOpen(true)}
-            title="Customize Virtual Keyboard Keys"
-            aria-label="Customize Virtual Keyboard Keys"
+            title={t("vkb.customize")}
+            aria-label={t("vkb.customize")}
             className="shrink-0 rounded-md border border-slate-700/80 bg-[#111622] p-1.5 text-slate-400 hover:text-slate-200"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -490,8 +492,8 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
               tabIndex={-1}
               onMouseDown={(e) => e.preventDefault()}
               onClick={onDismissKeyboard}
-              title="Hide Keyboard"
-              aria-label="Hide Keyboard"
+              title={t("vkb.hideKeyboard")}
+              aria-label={t("vkb.hideKeyboard")}
               className="shrink-0 rounded-md border border-slate-700/80 bg-[#111622] p-1.5 text-slate-300 hover:text-white"
             >
               <ChevronDown className="h-3.5 w-3.5" />
@@ -505,7 +507,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
           <div className="w-full max-w-md rounded-xl border border-slate-700/70 bg-[#111622] p-5 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-sm font-semibold text-slate-100">
-                Customize Virtual Keyboard Bar
+                {t("vkb.customize")}
               </h3>
               <button
                 type="button"
@@ -518,7 +520,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
 
             <div className="mt-4">
               <div className="mb-2 text-xs text-slate-400">
-                Tap keys to toggle visibility in the floating bar:
+                {t("vkb.addKey")}:
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {Array.from(new Set([...PRESET_POOL, ...keys])).map((k) => {
@@ -552,14 +554,14 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
                 type="text"
                 value={customInput}
                 onChange={(e) => setCustomInput(e.target.value)}
-                placeholder="Add custom key/char (e.g. $ or &)"
+                placeholder={t("vkb.addKeyPlaceholder")}
                 className="flex-1 rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
               />
               <button
                 type="submit"
                 className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
               >
-                Add
+                {t("common.create")}
               </button>
             </form>
           </div>

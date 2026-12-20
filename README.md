@@ -76,15 +76,16 @@ flowchart TB
 | **Remote Device Revocation** | Built-in per-device JWT/refresh & live WS/SSH invalidation | Paid plans |
 | **Terminal Engine** | `xterm.js` (WebGL + Canvas fallback), 6 classic themes, bundled fonts (`JetBrains Mono`, `Source Code Pro`, `Hack`, `Fira Code`, `IBM Plex Mono`), toolbar font-size buttons (`A-`/`A+`, `Ctrl/Cmd + =/-/0`), search, clickable links, long-press key repeat (incl. macOS press-and-hold override & mobile hold-to-repeat), auto-closing tabs/panes on normal `logout`/`exit` | Custom terminal renderer |
 | **Split Panes & Broadcast** | Unlimited recursive horizontal/vertical splits + multi-session broadcast bar | Paid plans |
-| **Local Terminal** | Built-in desktop local shell (`portable-pty`) | Paid plans |
+| **Local Terminal** | Built-in desktop local shell (`portable-pty`; automatically hidden on mobile devices) | Paid plans |
 | **SSH Authentication** | Password, Ed25519/RSA/ECDSA keys, certificates, SSH agent forwarding | Yes |
 | **Jump Hosts & Proxies** | Recursive `ProxyJump` + HTTP CONNECT & SOCKS5 proxy support | Yes |
 | **Mosh Support** | Mosh session bootstrap (`mosh-server`) & roaming descriptor | Yes |
-| **SFTP Client** | Dual-pane local/remote browser (native), remote SFTP browser + upload/download (Web), `chmod`, inline text editor | Paid plans |
+| **SFTP Client** | Dual-pane local/remote browser (native, with Android storage permissions & system file picker upload), remote SFTP browser + upload/download (Web), explicit disconnect/close, `chmod`, inline text editor | Paid plans |
 | **Port Forwarding** | Local (`-L`), Remote (`-R`), Dynamic SOCKS5 (`-D`) with live TX/RX stats | Paid plans |
 | **Snippets & Batch Exec** | Parameterized `{{var}}` snippets + parallel multi-host execution drawer | Paid plans |
 | **SSH Config Compatibility** | Import & export standard `~/.ssh/config` | Yes |
-| **Platforms** | Web Browser, Linux, Windows, macOS (Apple Silicon & Intel), Android, iOS | Desktop, Mobile & Web |
+| **Localization (i18n)** | Built-in English (`en`) and Simplified Chinese (`zh`) switchable in Settings & Vault lock screen (synced via E2EE vault) | Partial |
+| **Platforms** | Web Browser, Linux, Windows, macOS (Apple Silicon & Intel), Android (slim per-ABI APKs + universal AAB), iOS | Desktop, Mobile & Web |
 | **Auto-Updater** | Self-hosted GitHub Releases proxy (`UPDATER_PROXY_DOWNLOAD` optional) | Vendor-managed |
 | **Mobile Ergonomics** | Bottom nav, touch scrollback, pinch-to-zoom, IME-docked `Esc`/`Tab`/`Ctrl`/`Alt` and arrow virtual key buttons with IME-stable hold-to-repeat | Yes |
 
@@ -98,7 +99,7 @@ portus/
 ├── .github/
 │   └── workflows/
 │       ├── ci.yml                       # Parallel Go, frontend TypeScript/Vite, and Tauri/Rust CI checks
-│       └── release.yml                  # Multi-arch GHCR Docker image (Web UI + Server), Desktop, Android, and iOS builds
+│       └── release.yml                  # Multi-arch GHCR Docker image (Web UI + Server), Desktop, per-ABI Android APKs/AAB, and iOS builds
 ├── .gitignore
 ├── README.md
 ├── README_ZH.md
@@ -115,13 +116,20 @@ portus/
 │   ├── tsconfig.node.json
 │   ├── vite.config.ts
 │   ├── scripts/
-│   │   ├── patch-android-ime.mjs        # Android edge-to-edge IME WindowInsets resize & JS bridge
+│   │   ├── patch-android-ime.mjs        # Android edge-to-edge IME WindowInsets resize & storage permission JS bridge
+│   │   ├── test-android-patch.mjs       # Idempotency, XML validity & storage bridge checks for Android patch script
+│   │   ├── test-i18n.mjs                # Unit tests for en/zh translation key parity & interpolation
 │   │   ├── test-key-repeat.mjs          # Unit tests for TerminalKeyRepeatController
 │   │   └── test-terminal-ux.mjs         # Unit tests for mobile virtual key touch repeat & terminal tab/pane auto-close
 │   ├── src/
 │   │   ├── App.tsx
 │   │   ├── index.css
 │   │   ├── main.tsx
+│   │   ├── i18n/
+│   │   │   ├── core.ts                  # Pure language detection, persistence & interpolation helpers
+│   │   │   ├── en.ts                    # English UI strings dictionary
+│   │   │   ├── zh.ts                    # Simplified Chinese UI strings dictionary
+│   │   │   └── index.ts                 # React useI18n() hook and exports
 │   │   ├── components/
 │   │   │   ├── AdminUsersView.tsx       # Admin user CRUD, role toggle, password reset, device revocation
 │   │   │   ├── BroadcastBar.tsx         # Multi-session terminal input broadcast bar
@@ -132,8 +140,8 @@ portus/
 │   │   │   ├── MobileNav.tsx            # Touch-first mobile navigation bar
 │   │   │   ├── PortForwardView.tsx      # -L / -R / -D tunnel CRUD and live TX/RX byte telemetry
 │   │   │   ├── RemoteEditorModal.tsx    # Built-in SFTP remote text editor
-│   │   │   ├── SettingsView.tsx         # Themes, built-in fonts, session auto-lock, E2EE sync, password rotation, devices, updater
-│   │   │   ├── SftpView.tsx             # Dual-pane native / Web SFTP browser with chmod, upload/download & drag-and-drop
+│   │   │   ├── SettingsView.tsx         # Language, themes, built-in fonts, session auto-lock, E2EE sync, password rotation, devices, updater
+│   │   │   ├── SftpView.tsx             # Dual-pane native / Web SFTP browser with disconnect, Android storage access, chmod, upload/download & drag-and-drop
 │   │   │   ├── Sidebar.tsx              # Desktop navigation sidebar
 │   │   │   ├── SnippetsView.tsx         # Grouped snippets with {{var}} prompts & multi-host execution
 │   │   │   ├── SplitPaneTree.tsx        # Recursive horizontal/vertical split-pane layout tree
@@ -234,7 +242,7 @@ Edit `server/.env` (pay close attention to the settings below):
 
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | Container image tag (recommended: `latest` or pinned to `0.2.4`) |
+| `PORTUS_VERSION` | `latest` | Container image tag (recommended: `latest` or pinned to `0.2.5`) |
 | `PORTUS_ENV` | `production` | Runtime environment; `production` strictly requires `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | Host bind address; use `0.0.0.0` for direct LAN/IP access, or `127.0.0.1` behind a host Caddy/Nginx reverse proxy |
 | `PORT` | `8080` | **Host-exposed port** (default `8080`, customizable e.g. `18080`; inside Docker the server always listens on `8080` and also binds `$PORT` if different) |
@@ -429,7 +437,7 @@ JWT_SECRET=$(openssl rand -hex 32) \
    - When `ALLOW_PUBLIC_REGISTRATION=false`, public registration returns `403 public registration is disabled by server administrator`; sign in with an admin-created account via **Sign In & Pull**.
 
 4. **Docker fails with `sqlite: unable to open database file: out of memory (14)`**
-   - The host-mounted `/data` directory is not writable by UID/GID `10001:10001`, preventing SQLite WAL file creation. Upgrade to the `0.2.4` / `latest` image (which includes `docker-entrypoint.sh` to fix directory ownership automatically).
+   - The host-mounted `/data` directory is not writable by UID/GID `10001:10001`, preventing SQLite WAL file creation. Upgrade to the `0.2.5` / `latest` image (which includes `docker-entrypoint.sh` to fix directory ownership automatically).
 
 ---
 

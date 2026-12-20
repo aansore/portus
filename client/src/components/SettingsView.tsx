@@ -6,6 +6,7 @@ import {
   Cloud,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Laptop,
   Lock,
@@ -17,6 +18,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { UpdaterController } from "../hooks/useUpdater";
+import { useI18n } from "../i18n";
 import {
   appSaveServerUrl,
   authChangePassword,
@@ -43,8 +45,10 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
+  const { lang, t } = useI18n();
   const settings = usePortusStore((s) => s.settings);
   const saveSettings = usePortusStore((s) => s.saveSettings);
+  const setLanguage = usePortusStore((s) => s.setLanguage);
   const setFontSize = usePortusStore((s) => s.setFontSize);
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
   const lockVault = usePortusStore((s) => s.lockVault);
@@ -111,10 +115,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     if (newPw.length >= 12) score += 1;
     if (/[A-Z]/.test(newPw) && /[a-z]/.test(newPw)) score += 1;
     if (/\d/.test(newPw) || /[^A-Za-z0-9]/.test(newPw)) score += 1;
-    if (score <= 1) return { label: "Weak", pct: 25, color: "bg-rose-500" };
-    if (score === 2) return { label: "Fair", pct: 50, color: "bg-amber-500" };
-    if (score === 3) return { label: "Strong", pct: 75, color: "bg-sky-500" };
-    return { label: "Excellent", pct: 100, color: "bg-emerald-500" };
+    if (score <= 1)
+      return { label: t("auth.strengthWeak"), pct: 25, color: "bg-rose-500" };
+    if (score === 2)
+      return { label: t("auth.strengthFair"), pct: 50, color: "bg-amber-500" };
+    if (score === 3)
+      return { label: t("auth.strengthStrong"), pct: 75, color: "bg-sky-500" };
+    return {
+      label: t("auth.strengthExcellent"),
+      pct: 100,
+      color: "bg-emerald-500",
+    };
   })();
 
   const handleAppearanceSave = async (patch: Partial<typeof settings>) => {
@@ -123,10 +134,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Failed to save settings",
+        title: t("settings.saveFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
+  };
+
+  const handleSelectLanguage = async (nextLang: "en" | "zh") => {
+    if (nextLang === lang) return;
+    await setLanguage(nextLang);
+    pushToast({
+      kind: "success",
+      title:
+        nextLang === "zh" ? "界面语言已切换为简体中文" : "Language updated to English",
+    });
   };
 
   const handleLockTimeoutChange = async (rawValue: string) => {
@@ -135,12 +156,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
       await setLockTimeout(minutes);
       pushToast({
         kind: "success",
-        title: "Auto-lock preference updated",
+        title: t("settings.autoLockUpdated"),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Failed to update auto-lock",
+        title: t("settings.autoLockFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -151,7 +172,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     if (!serverUrl.trim()) {
       setConnStatus({
         ok: false,
-        text: "Please enter a Sync Server URL (e.g. https://sync.example.com or http://192.168.1.10:8080).",
+        text: t("auth.errEnterServerUrl"),
       });
       return;
     }
@@ -162,7 +183,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
       await appSaveServerUrl(res.serverUrl).catch(() => {});
       setConnStatus({
         ok: true,
-        text: `Connected to ${res.serverUrl} (status: ${res.status}, db: ${res.db})`,
+        text: t("settings.connectedTo", {
+          url: res.serverUrl,
+          status: res.status,
+          db: res.db,
+        }),
       });
     } catch (err) {
       setConnStatus({
@@ -200,12 +225,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
       setMasterPassword("");
       pushToast({
         kind: "success",
-        title: "Signed in to E2EE Sync Server",
+        title: t("settings.syncSignedIn"),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Sync authentication failed",
+        title: t("settings.syncAuthFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -217,15 +242,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     e.preventDefault();
     setPwError(null);
     if (!currentPw || !newPw) {
-      setPwError("Current and new Master Passwords are required.");
+      setPwError(t("settings.pwRequired"));
       return;
     }
     if (newPw.length < 8) {
-      setPwError("New Master Password must be at least 8 characters.");
+      setPwError(t("auth.errPwMinLen"));
       return;
     }
     if (newPw !== confirmNewPw) {
-      setPwError("New passwords do not match.");
+      setPwError(t("auth.errPwMismatch"));
       return;
     }
     setChangingPw(true);
@@ -237,9 +262,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
       setConfirmNewPw("");
       pushToast({
         kind: "success",
-        title: "Master password updated",
-        message:
-          "Your E2EE vault was re-encrypted with the new key and saved to the server.",
+        title: t("settings.pwUpdatedTitle"),
+        message: t("settings.pwUpdatedMsg"),
       });
     } catch (err) {
       setPwError(err instanceof Error ? err.message : String(err));
@@ -252,7 +276,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     await syncLogout();
     await refreshSyncState();
     await usePortusStore.getState().refreshVaultStatus();
-    pushToast({ kind: "info", title: "Disconnected from Sync Server" });
+    pushToast({ kind: "info", title: t("settings.syncDisconnected") });
   };
 
   const handleRevokeDevice = async (deviceId: string) => {
@@ -261,12 +285,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
       await refreshSyncState();
       pushToast({
         kind: "info",
-        title: "Device access revoked",
+        title: t("settings.revokeSuccess"),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Revoke failed",
+        title: t("settings.revokeFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -278,12 +302,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
       await refreshSyncState();
       pushToast({
         kind: "info",
-        title: "Revoked device deleted",
+        title: t("settings.deleteSuccess"),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Delete failed",
+        title: t("settings.deleteFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     }
@@ -293,19 +317,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     <div className="h-full overflow-y-auto p-4 sm:p-6">
       <div className="mx-auto max-w-4xl space-y-6">
         <div>
-          <h1 className="text-base font-semibold text-slate-100">Settings</h1>
+          <h1 className="text-base font-semibold text-slate-100">
+            {t("settings.title")}
+          </h1>
           <p className="mt-0.5 text-xs text-slate-400">
             {isTauri
-              ? "Terminal appearance, session auto-lock, E2EE self-hosted sync, authorized devices, and self-hosted updater."
-              : "Terminal appearance, session lock timeout, E2EE vault security, and authorized device management."}
+              ? t("settings.subtitleNative")
+              : t("settings.subtitleWeb")}
           </p>
         </div>
+
+        {/* Language Section */}
+        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Globe className="mt-0.5 h-5 w-5 text-sky-400" />
+              <div>
+                <div className="text-sm font-semibold text-slate-100">
+                  {t("settings.languageTitle")}
+                </div>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {t("settings.languageDesc")}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0b0e14] p-1">
+              <button
+                type="button"
+                onClick={() => void handleSelectLanguage("en")}
+                className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition ${
+                  lang === "en"
+                    ? "bg-sky-600 text-white"
+                    : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                }`}
+              >
+                {t("settings.langEn")}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSelectLanguage("zh")}
+                className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition ${
+                  lang === "zh"
+                    ? "bg-sky-600 text-white"
+                    : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                }`}
+              >
+                {t("settings.langZh")}
+              </button>
+            </div>
+          </div>
+        </section>
 
         {/* Appearance Section */}
         <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
             <Palette className="h-4 w-4 text-sky-400" />
-            Terminal Appearance
+            {t("settings.appearanceTitle")}
           </div>
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -358,7 +426,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
           <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs text-slate-300">
-                Font Family
+                {t("settings.fontFamily")}
               </label>
               <select
                 value={
@@ -385,7 +453,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     {preset.label} ({preset.badge})
                   </option>
                 ))}
-                <option value="custom">Custom Font Family...</option>
+                <option value="custom">{t("settings.customFontOption")}</option>
               </select>
 
               {(customFontMode ||
@@ -404,7 +472,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
 
             <div>
               <label className="mb-1 block text-xs text-slate-300">
-                Font Size ({settings.fontSize}px)
+                {t("settings.fontSize", { size: settings.fontSize })}
               </label>
               <input
                 type="range"
@@ -418,7 +486,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
 
             <div>
               <label className="mb-1 block text-xs text-slate-300">
-                Scrollback Lines
+                {t("settings.scrollback")}
               </label>
               <input
                 type="number"
@@ -438,7 +506,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
 
           <div className="rounded-lg border border-slate-800 bg-[#0b0e14] px-3.5 py-2.5">
             <div className="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
-              Font Preview
+              {t("settings.fontPreview")}
             </div>
             <div
               className="truncate text-slate-200"
@@ -460,8 +528,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               }
               className="accent-sky-500"
             />
-            Copy selected terminal text to clipboard automatically (Copy on
-            Select)
+            {t("settings.copyOnSelect")}
           </label>
         </section>
 
@@ -472,18 +539,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               <Clock className="mt-0.5 h-5 w-5 text-sky-400" />
               <div>
                 <div className="text-sm font-semibold text-slate-100">
-                  Session &amp; Auto-Lock
+                  {t("settings.sessionTitle")}
                 </div>
                 <p className="mt-0.5 text-xs text-slate-400">
                   {isTauri
-                    ? "Control when the local vault locks after inactivity or app exit."
-                    : "Control page-refresh and inactivity lock timeout. Browser cookie login remains valid up to 7 days max before requiring full sign-in."}
+                    ? t("settings.sessionDescNative")
+                    : t("settings.sessionDescWeb")}
                 </p>
                 {!isTauri && vaultStatus.sessionExpiresAt && (
                   <p className="mt-1 font-mono text-[11px] text-sky-300/90">
-                    Cookie login valid until{" "}
-                    {new Date(vaultStatus.sessionExpiresAt).toLocaleString()} (7-day
-                    max cap)
+                    {t("settings.cookieValidUntil", {
+                      date: new Date(
+                        vaultStatus.sessionExpiresAt
+                      ).toLocaleString(),
+                    })}
                   </p>
                 )}
               </div>
@@ -502,18 +571,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               >
                 <option value="never">
                   {isTauri
-                    ? "Never lock (stay unlocked across restarts)"
-                    : "Never timeout (up to 7-day cookie max)"}
+                    ? t("settings.lockNeverNative")
+                    : t("settings.lockNeverWeb")}
                 </option>
                 <option value="0">
-                  {isTauri ? "Lock on app exit" : "Lock on page reload"}
+                  {isTauri
+                    ? t("settings.lockExitNative")
+                    : t("settings.lockReloadWeb")}
                 </option>
-                <option value="5">5 minutes</option>
-                <option value="15">15 minutes</option>
-                <option value="30">30 minutes</option>
-                <option value="60">1 hour</option>
-                <option value="240">4 hours</option>
-                <option value="1440">24 hours</option>
+                <option value="5">{t("settings.lock5m")}</option>
+                <option value="15">{t("settings.lock15m")}</option>
+                <option value="30">{t("settings.lock30m")}</option>
+                <option value="60">{t("settings.lock1h")}</option>
+                <option value="240">{t("settings.lock4h")}</option>
+                <option value="1440">{t("settings.lock24h")}</option>
               </select>
 
               <button
@@ -522,7 +593,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
               >
                 <Lock className="h-3.5 w-3.5 text-sky-400" />
-                Lock Now
+                {t("settings.lockNow")}
               </button>
             </div>
           </div>
@@ -534,7 +605,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
                 <KeyRound className="h-4 w-4 text-sky-400" />
-                Change Master Password
+                {t("settings.changePwTitle")}
               </div>
               <button
                 type="button"
@@ -544,12 +615,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 {showPwFields ? (
                   <>
                     <EyeOff className="h-3 w-3" />
-                    Hide
+                    {t("common.hide")}
                   </>
                 ) : (
                   <>
                     <Eye className="h-3 w-3" />
-                    Show
+                    {t("common.show")}
                   </>
                 )}
               </button>
@@ -560,12 +631,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                 <div>
                   <div className="font-semibold">
-                    Temporary Master Password Active
+                    {t("settings.tempPwActive")}
                   </div>
                   <p className="mt-0.5 text-[11px] text-amber-300/90">
-                    Your account is using an administrator-provisioned temporary
-                    password. Please set a new personal Master Password now —
-                    all vault records will be re-encrypted locally before upload.
+                    {t("settings.tempPwDesc")}
                   </p>
                 </div>
               </div>
@@ -575,37 +644,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    Current Master Password
+                    {t("settings.currentPw")}
                   </label>
                   <input
                     type={showPwFields ? "text" : "password"}
                     value={currentPw}
                     onChange={(e) => setCurrentPw(e.target.value)}
-                    placeholder="Current password"
+                    placeholder={t("settings.currentPwPlaceholder")}
                     className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    New Master Password
+                    {t("settings.newPw")}
                   </label>
                   <input
                     type={showPwFields ? "text" : "password"}
                     value={newPw}
                     onChange={(e) => setNewPw(e.target.value)}
-                    placeholder="At least 8 characters"
+                    placeholder={t("settings.newPwPlaceholder")}
                     className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    Confirm New Password
+                    {t("settings.confirmNewPw")}
                   </label>
                   <input
                     type={showPwFields ? "text" : "password"}
                     value={confirmNewPw}
                     onChange={(e) => setConfirmNewPw(e.target.value)}
-                    placeholder="Re-enter new password"
+                    placeholder={t("settings.confirmNewPwPlaceholder")}
                     className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                   />
                 </div>
@@ -620,10 +689,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     />
                   </div>
                   <div className="mt-1 flex justify-between text-[11px] text-slate-400">
-                    <span>
-                      Re-encrypts all vault hosts, keys, snippets &amp; tunnels
-                      with a fresh Argon2id salt
-                    </span>
+                    <span>{t("settings.reencryptHint")}</span>
                     <span>{newPwStrength.label}</span>
                   </div>
                 </div>
@@ -645,8 +711,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                   )}
                   {changingPw
-                    ? "Re-encrypting Vault..."
-                    : "Update Master Password"}
+                    ? t("settings.reencryptingBtn")
+                    : t("settings.updatePwBtn")}
                 </button>
               </div>
             </form>
@@ -658,7 +724,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
               <Cloud className="h-4 w-4 text-emerald-400" />
-              E2EE Self-Hosted Sync Server
+              {t("settings.syncTitle")}
             </div>
             {syncStatus.loggedIn && (
               <div className="flex items-center gap-2">
@@ -673,7 +739,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                       syncStatus.syncing ? "animate-spin" : ""
                     }`}
                   />
-                  Sync Now
+                  {t("settings.syncNow")}
                 </button>
                 <button
                   type="button"
@@ -681,7 +747,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                   className="flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  Sign Out
+                  {t("settings.signOut")}
                 </button>
               </div>
             )}
@@ -691,7 +757,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-800 bg-[#0b0e14] p-3 text-xs sm:grid-cols-3">
                 <div>
-                  <span className="text-slate-500">Account</span>
+                  <span className="text-slate-500">{t("settings.account")}</span>
                   <div className="mt-0.5 flex items-center gap-2 font-medium text-slate-200">
                     <span className="truncate">{syncStatus.email}</span>
                     {syncStatus.role && (
@@ -708,13 +774,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                   </div>
                 </div>
                 <div>
-                  <span className="text-slate-500">Server</span>
+                  <span className="text-slate-500">{t("settings.server")}</span>
                   <div className="mt-0.5 truncate font-mono text-slate-300">
                     {syncStatus.serverUrl}
                   </div>
                 </div>
                 <div>
-                  <span className="text-slate-500">Cursor / Live WS</span>
+                  <span className="text-slate-500">{t("settings.cursorWs")}</span>
                   <div className="mt-0.5 font-mono text-slate-300">
                     #{syncStatus.serverCursor} •{" "}
                     <span
@@ -724,7 +790,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                           : "text-amber-400"
                       }
                     >
-                      {syncStatus.wsConnected ? "WS Connected" : "Polling"}
+                      {syncStatus.wsConnected
+                        ? t("settings.wsConnected")
+                        : t("settings.polling")}
                     </span>
                   </div>
                 </div>
@@ -732,7 +800,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
 
               <div>
                 <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Authorized Devices ({devices.length})
+                  {t("settings.authorizedDevices", { count: devices.length })}
                 </div>
                 <div className="space-y-2">
                   {devices.map((dev) => (
@@ -753,19 +821,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                             </span>
                             {dev.isCurrent && (
                               <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                                This Device
+                                {t("settings.thisDevice")}
                               </span>
                             )}
                             {dev.revoked && (
                               <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
-                                Revoked
+                                {t("settings.revoked")}
                               </span>
                             )}
                           </div>
                           <div className="mt-0.5 font-mono text-[11px] text-slate-500">
-                            {dev.platform} {dev.osVersion} • v{dev.appVersion} •
-                            Last seen{" "}
-                            {new Date(dev.lastSeenAt).toLocaleString()}
+                            {dev.platform} {dev.osVersion} • v{dev.appVersion} •{" "}
+                            {t("settings.lastSeen", {
+                              date: new Date(dev.lastSeenAt).toLocaleString(),
+                            })}
                           </div>
                         </div>
                       </div>
@@ -777,7 +846,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                           className="flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20"
                         >
                           <Trash2 className="h-3 w-3" />
-                          Revoke
+                          {t("settings.revoke")}
                         </button>
                       )}
                       {dev.revoked && (
@@ -787,7 +856,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                           className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-200"
                         >
                           <Trash2 className="h-3 w-3" />
-                          Delete
+                          {t("common.delete")}
                         </button>
                       )}
                     </div>
@@ -807,7 +876,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                         setServerUrl(e.target.value);
                         setConnStatus(null);
                       }}
-                      placeholder="https://sync.example.com or http://192.168.1.10:8080"
+                      placeholder={t("auth.serverUrlPlaceholder")}
                       className="flex-1 rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                     />
                     <button
@@ -816,7 +885,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                       onClick={() => void handleTestConnection()}
                       className="shrink-0 rounded-lg border border-slate-700 bg-[#161c2c] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-[#1e263b] disabled:opacity-50"
                     >
-                      {testingConn ? "Testing..." : "Test Connection"}
+                      {testingConn
+                        ? t("auth.testing")
+                        : t("auth.testConnection")}
                     </button>
                   </div>
                   {connStatus && (
@@ -838,14 +909,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="operator@example.com"
+                  placeholder={t("auth.emailPlaceholder")}
                   className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                 />
                 <input
                   type="password"
                   value={masterPassword}
                   onChange={(e) => setMasterPassword(e.target.value)}
-                  placeholder="Master password for E2EE derivation"
+                  placeholder={t("auth.masterPwDerivePlaceholder")}
                   className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                 />
               </div>
@@ -854,15 +925,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 <span className="flex items-center gap-1.5 text-[11px] text-slate-500">
                   <ShieldAlert className="h-3.5 w-3.5 text-emerald-400" />
                   {isTauri
-                    ? "Enter base server URL (saved permanently). Accounts are created by your administrator."
-                    : "Accounts are created by your administrator. Device name is detected automatically."}
+                    ? t("settings.syncHintNative")
+                    : t("settings.syncHintWeb")}
                 </span>
                 <button
                   type="submit"
                   disabled={syncBusy}
                   className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
                 >
-                  {syncBusy ? "Connecting..." : "Sign In & Sync"}
+                  {syncBusy
+                    ? t("settings.connecting")
+                    : t("settings.signInAndSync")}
                 </button>
               </div>
             </form>
@@ -875,10 +948,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
                 <ArrowUpCircle className="h-4 w-4 text-sky-400" />
-                Updates &amp; About Portus
+                {t("settings.updaterTitle")}
               </div>
               <div className="rounded-md border border-slate-800 bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-slate-300">
-                v{platform?.appVersion ?? "0.2.4"} • {platform?.os ?? "desktop"}{" "}
+                v{platform?.appVersion ?? "0.2.5"} • {platform?.os ?? "desktop"}{" "}
                 ({platform?.arch ?? "x86_64"})
               </div>
             </div>
@@ -886,7 +959,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs text-slate-300">
-                  Custom Self-Hosted Updater Server URL (optional)
+                  {t("settings.customUpdaterLabel")}
                 </label>
                 <input
                   type="url"
@@ -913,15 +986,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     }
                     className="accent-sky-500"
                   />
-                  Auto-check updates on desktop startup
+                  {t("settings.autoCheckUpdates")}
                 </label>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-3">
               <span className="text-xs text-slate-400">
-                {updater.statusMessage ||
-                  "Signed updates verified with Ed25519 minisign public key."}
+                {updater.statusMessage || t("settings.updaterVerifyNote")}
               </span>
               <button
                 type="button"
@@ -934,7 +1006,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     updater.checking ? "animate-spin" : ""
                   }`}
                 />
-                {updater.checking ? "Checking..." : "Check for Updates"}
+                {updater.checking
+                  ? t("settings.checkingUpdates")
+                  : t("settings.checkUpdates")}
               </button>
             </div>
           </section>

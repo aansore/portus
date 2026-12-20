@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { FileText, RefreshCw, Save, X } from "lucide-react";
+import { useI18n } from "../i18n";
 import { sftpReadText, sftpWriteText } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 
@@ -18,6 +19,7 @@ export const RemoteEditorModal: React.FC<RemoteEditorModalProps> = ({
   onClose,
   onSaved,
 }) => {
+  const { t } = useI18n();
   const pushToast = usePortusStore((s) => s.pushToast);
 
   const [content, setContent] = useState("");
@@ -59,7 +61,7 @@ export const RemoteEditorModal: React.FC<RemoteEditorModalProps> = ({
       setOriginalContent(content);
       pushToast({
         kind: "success",
-        title: "Remote file saved",
+        title: t("editor.saved"),
         message: remotePath,
       });
       onSaved?.();
@@ -85,7 +87,7 @@ export const RemoteEditorModal: React.FC<RemoteEditorModalProps> = ({
             </span>
             {isDirty && (
               <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                Modified
+                {t("editor.modified")}
               </span>
             )}
           </div>
@@ -101,7 +103,7 @@ export const RemoteEditorModal: React.FC<RemoteEditorModalProps> = ({
               ) : (
                 <Save className="h-3.5 w-3.5" />
               )}
-              Save
+              {t("common.save")}
             </button>
             <button
               type="button"
@@ -117,7 +119,7 @@ export const RemoteEditorModal: React.FC<RemoteEditorModalProps> = ({
           {loading ? (
             <div className="flex h-full items-center justify-center text-xs text-slate-400">
               <RefreshCw className="mr-2 h-4 w-4 animate-spin text-sky-400" />
-              Reading remote file...
+              {t("editor.reading")}
             </div>
           ) : (
             <textarea
@@ -143,9 +145,12 @@ export const RemoteEditorModal: React.FC<RemoteEditorModalProps> = ({
 
         <div className="flex items-center justify-between border-t border-slate-800 px-4 py-2 font-mono text-[11px] text-slate-400">
           <span>
-            {lineCount} lines • {content.length} chars
+            {t("editor.footerStats", {
+              lines: lineCount,
+              chars: content.length,
+            })}
           </span>
-          <span>UTF-8 • Cmd/Ctrl+S to save</span>
+          <span>{t("editor.footerHint")}</span>
         </div>
       </div>
     </div>

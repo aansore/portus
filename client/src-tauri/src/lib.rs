@@ -116,6 +116,9 @@ pub fn run() {
             commands::sftp_delete,
             commands::sftp_chmod,
             commands::sftp_upload,
+            commands::sftp_upload_stream_start,
+            commands::sftp_upload_stream_chunk,
+            commands::sftp_upload_stream_finish,
             commands::sftp_download,
             // Tunnels
             commands::tunnel_rule_list,

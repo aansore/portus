@@ -22,6 +22,7 @@ import {
   MIN_TERMINAL_FONT_SIZE,
   usePortusStore,
 } from "../store/usePortusStore";
+import { useI18n } from "../i18n";
 import { getTerminalTheme } from "../themes/terminalThemes";
 
 interface XtermPaneProps {
@@ -70,6 +71,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   onSplitDown,
   onClose,
 }) => {
+  const { t } = useI18n();
   const settings = usePortusStore((s) => s.settings);
   const setFontSize = usePortusStore((s) => s.setFontSize);
   const session = usePortusStore((s) => s.sessions[sessionId]);
@@ -556,7 +558,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               e.stopPropagation();
               setSearchOpen((v) => !v);
             }}
-            title="Find in terminal (Ctrl/Cmd+F)"
+            title={t("terminal.searchPlaceholder")}
             className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-slate-100"
           >
             <Search className="h-3.5 w-3.5" />
@@ -567,7 +569,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               e.stopPropagation();
               onSplitRight();
             }}
-            title="Split Horizontal (Side-by-Side)"
+            title={t("terminal.splitRight")}
             className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-slate-100"
           >
             <SplitSquareHorizontal className="h-3.5 w-3.5" />
@@ -578,7 +580,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               e.stopPropagation();
               onSplitDown();
             }}
-            title="Split Vertical (Top / Bottom)"
+            title={t("terminal.splitDown")}
             className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-slate-100"
           >
             <SplitSquareVertical className="h-3.5 w-3.5" />
@@ -589,7 +591,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               e.stopPropagation();
               onClose();
             }}
-            title="Close Pane"
+            title={t("terminal.closePane")}
             className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
           >
             <X className="h-3.5 w-3.5" />
@@ -621,7 +623,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
                 termRef.current?.focus();
               }
             }}
-            placeholder="Search buffer..."
+            placeholder={t("terminal.searchPlaceholder")}
             className="w-36 bg-transparent text-xs text-slate-100 placeholder-slate-500 outline-none sm:w-44"
           />
           <button
@@ -632,7 +634,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
                 ? "bg-sky-500/25 text-sky-300"
                 : "text-slate-400 hover:bg-slate-800"
             }`}
-            title="Case sensitive"
+            title={t("terminal.caseSensitive")}
           >
             Aa
           </button>
@@ -644,7 +646,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
                 ? "bg-sky-500/25 text-sky-300"
                 : "text-slate-400 hover:bg-slate-800"
             }`}
-            title="Regular expression"
+            title={t("terminal.regex")}
           >
             .*
           </button>
@@ -652,7 +654,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
             type="button"
             onClick={() => runSearch("prev")}
             className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-            title="Previous match"
+            title={t("terminal.prevMatch")}
           >
             <ChevronUp className="h-3.5 w-3.5" />
           </button>
@@ -660,7 +662,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
             type="button"
             onClick={() => runSearch("next")}
             className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-            title="Next match"
+            title={t("terminal.nextMatch")}
           >
             <ChevronDown className="h-3.5 w-3.5" />
           </button>

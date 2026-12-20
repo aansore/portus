@@ -17,28 +17,33 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ActiveSection } from "../types";
 
 export const MobileHeader: React.FC = () => {
+  const { t } = useI18n();
   const setCommandPaletteOpen = usePortusStore((s) => s.setCommandPaletteOpen);
   const openLocalTerminal = usePortusStore((s) => s.openLocalTerminal);
   const lockVault = usePortusStore((s) => s.lockVault);
   const triggerSyncNow = usePortusStore((s) => s.triggerSyncNow);
   const syncStatus = usePortusStore((s) => s.syncStatus);
   const activeSection = usePortusStore((s) => s.activeSection);
+  const platform = usePortusStore((s) => s.platform);
   const isTauri = isTauriRuntime();
+  const canUseLocalTerminal =
+    isTauri && Boolean(platform?.isDesktop) && !platform?.isMobile;
 
   const titles: Record<ActiveSection, string> = {
-    hosts: "Hosts",
-    terminal: "Terminal",
-    sftp: "SFTP Files",
-    keychain: "Keychain",
-    tunnels: "Port Forwarding",
-    snippets: "Snippets",
-    admin: "Users",
-    settings: "Settings",
+    hosts: t("nav.hosts"),
+    terminal: t("nav.terminal"),
+    sftp: t("nav.sftpFiles"),
+    keychain: t("nav.keychain"),
+    tunnels: t("nav.portForwarding"),
+    snippets: t("nav.snippets"),
+    admin: t("nav.users"),
+    settings: t("nav.settings"),
   };
 
   return (
@@ -58,13 +63,13 @@ export const MobileHeader: React.FC = () => {
             onClick={() => void triggerSyncNow()}
             disabled={syncStatus.syncing}
             className="relative rounded-lg p-2 text-slate-300 active:bg-slate-800 disabled:opacity-60"
-            aria-label="Sync E2EE Vault"
+            aria-label={t("nav.syncTooltip")}
             title={
               syncStatus.lastError
-                ? `Sync error: ${syncStatus.lastError}`
+                ? t("nav.syncError", { msg: syncStatus.lastError })
                 : syncStatus.wsConnected
-                  ? "Live E2EE sync connected (tap to sync now)"
-                  : "Tap to sync encrypted vault now"
+                  ? t("nav.liveSyncTap")
+                  : t("nav.tapToSync")
             }
           >
             {syncStatus.syncing ? (
@@ -85,12 +90,12 @@ export const MobileHeader: React.FC = () => {
             )}
           </button>
         )}
-        {isTauri && (
+        {canUseLocalTerminal && (
           <button
             type="button"
             onClick={() => void openLocalTerminal()}
             className="rounded-lg p-2 text-sky-400 active:bg-slate-800"
-            aria-label="Open Local Terminal"
+            aria-label={t("nav.openLocalShell")}
           >
             <Terminal className="h-4 w-4" />
           </button>
@@ -99,7 +104,7 @@ export const MobileHeader: React.FC = () => {
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
           className="rounded-lg p-2 text-slate-300 active:bg-slate-800"
-          aria-label="Search"
+          aria-label={t("common.search")}
         >
           <Search className="h-4 w-4" />
         </button>
@@ -107,7 +112,7 @@ export const MobileHeader: React.FC = () => {
           type="button"
           onClick={() => void lockVault()}
           className="rounded-lg p-2 text-slate-400 active:bg-slate-800"
-          aria-label="Lock Vault"
+          aria-label={t("nav.lockVault")}
         >
           <Lock className="h-4 w-4" />
         </button>
@@ -117,6 +122,7 @@ export const MobileHeader: React.FC = () => {
 };
 
 export const MobileNav: React.FC = () => {
+  const { t } = useI18n();
   const [moreOpen, setMoreOpen] = useState(false);
   const activeSection = usePortusStore((s) => s.activeSection);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
@@ -128,10 +134,10 @@ export const MobileNav: React.FC = () => {
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: "hosts", label: "Hosts", icon: Server },
-    { id: "terminal", label: "Terminal", icon: TerminalSquare },
-    { id: "sftp", label: "SFTP", icon: FolderSync },
-    { id: "settings", label: "Settings", icon: Settings },
+    { id: "hosts", label: t("nav.hosts"), icon: Server },
+    { id: "terminal", label: t("nav.terminal"), icon: TerminalSquare },
+    { id: "sftp", label: t("nav.sftp"), icon: FolderSync },
+    { id: "settings", label: t("nav.settings"), icon: Settings },
   ];
 
   const secondaryItems: Array<{
@@ -139,11 +145,11 @@ export const MobileNav: React.FC = () => {
     label: string;
     icon: React.ComponentType<{ className?: string }>;
   }> = [
-    { id: "keychain", label: "Keychain", icon: KeyRound },
-    { id: "tunnels", label: "Tunnels", icon: Network },
-    { id: "snippets", label: "Snippets", icon: Code2 },
+    { id: "keychain", label: t("nav.keychain"), icon: KeyRound },
+    { id: "tunnels", label: t("nav.tunnels"), icon: Network },
+    { id: "snippets", label: t("nav.snippets"), icon: Code2 },
     ...(syncStatus.role === "admin"
-      ? [{ id: "admin" as const, label: "Users", icon: Users }]
+      ? [{ id: "admin" as const, label: t("nav.users"), icon: Users }]
       : []),
   ];
 
@@ -162,7 +168,7 @@ export const MobileNav: React.FC = () => {
           >
             <div className="mb-3 flex items-center justify-between">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Workspace Tools
+                {t("nav.workspaceTools")}
               </span>
               <button
                 type="button"
@@ -200,7 +206,7 @@ export const MobileNav: React.FC = () => {
         </div>
       )}
 
-      <nav className="pb-safe flex h-14 shrink-0 items-center justify-around border-t border-slate-800/80 bg-[#0e131d] md:hidden">
+      <nav className="pb-safe flex h-14 shrink-0 items-center justify-around border-t border-slate-800/80 bg-[#0e131d] px-1 md:hidden">
         {primaryItems.map((item) => {
           const Icon = item.icon;
           const active = activeSection === item.id;
@@ -209,14 +215,14 @@ export const MobileNav: React.FC = () => {
               key={item.id}
               type="button"
               onClick={() => setActiveSection(item.id)}
-              className={`relative flex min-w-[56px] flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-medium ${
+              className={`relative flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-medium ${
                 active ? "text-sky-400" : "text-slate-400"
               }`}
             >
-              <Icon className="h-5 w-5" />
+              <Icon className="h-4 w-4" />
               <span>{item.label}</span>
               {item.id === "terminal" && tabs.length > 0 && (
-                <span className="absolute right-2 top-1 rounded-full bg-sky-500 px-1 text-[9px] font-bold text-white">
+                <span className="absolute right-[24%] top-0.5 rounded-full bg-sky-500 px-1 text-[9px] font-semibold text-white">
                   {tabs.length}
                 </span>
               )}
@@ -227,12 +233,12 @@ export const MobileNav: React.FC = () => {
         <button
           type="button"
           onClick={() => setMoreOpen(true)}
-          className={`flex min-w-[56px] flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-medium ${
+          className={`flex flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-medium ${
             isSecondaryActive ? "text-sky-400" : "text-slate-400"
           }`}
         >
-          <MoreHorizontal className="h-5 w-5" />
-          <span>Tools</span>
+          <MoreHorizontal className="h-4 w-4" />
+          <span>{t("nav.more")}</span>
         </button>
       </nav>
     </>

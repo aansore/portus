@@ -18,6 +18,7 @@ import {
   TerminalSquare,
   Users,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ActiveSection } from "../types";
@@ -28,17 +29,8 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
 }
 
-const BASE_NAV_ITEMS: NavItem[] = [
-  { id: "hosts", label: "Hosts", icon: Server },
-  { id: "terminal", label: "Terminal", icon: TerminalSquare },
-  { id: "sftp", label: "SFTP", icon: FolderSync },
-  { id: "keychain", label: "Keychain", icon: KeyRound },
-  { id: "tunnels", label: "Tunnels", icon: Network },
-  { id: "snippets", label: "Snippets", icon: Code2 },
-  { id: "settings", label: "Settings", icon: Settings },
-];
-
 export const Sidebar: React.FC = () => {
+  const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
 
   const activeSection = usePortusStore((s) => s.activeSection);
@@ -54,23 +46,27 @@ export const Sidebar: React.FC = () => {
   const platform = usePortusStore((s) => s.platform);
 
   const isTauri = isTauriRuntime();
+  const canUseLocalTerminal =
+    isTauri && Boolean(platform?.isDesktop) && !platform?.isMobile;
 
-  const navItems = useMemo(() => {
+  const navItems = useMemo<NavItem[]>(() => {
+    const items: NavItem[] = [
+      { id: "hosts", label: t("nav.hosts"), icon: Server },
+      { id: "terminal", label: t("nav.terminal"), icon: TerminalSquare },
+      { id: "sftp", label: t("nav.sftp"), icon: FolderSync },
+      { id: "keychain", label: t("nav.keychain"), icon: KeyRound },
+      { id: "tunnels", label: t("nav.tunnels"), icon: Network },
+      { id: "snippets", label: t("nav.snippets"), icon: Code2 },
+    ];
     if (syncStatus.role === "admin") {
-      const settingsIdx = BASE_NAV_ITEMS.findIndex((i) => i.id === "settings");
-      const items = [...BASE_NAV_ITEMS];
-      items.splice(settingsIdx, 0, {
-        id: "admin",
-        label: "Users",
-        icon: Users,
-      });
-      return items;
+      items.push({ id: "admin", label: t("nav.users"), icon: Users });
     }
-    return BASE_NAV_ITEMS;
-  }, [syncStatus.role]);
+    items.push({ id: "settings", label: t("nav.settings"), icon: Settings });
+    return items;
+  }, [syncStatus.role, t]);
 
   const activeTunnelsCount = tunnels.filter(
-    (t) => tunnelStats[t.id]?.active
+    (tun) => tunnelStats[tun.id]?.active
   ).length;
 
   return (
@@ -91,7 +87,7 @@ export const Sidebar: React.FC = () => {
                 Portus
               </div>
               <div className="truncate font-mono text-[10px] text-slate-500">
-                v{platform?.appVersion ?? "0.2.4"}
+                v{platform?.appVersion ?? "0.2.5"}
               </div>
             </div>
           )}
@@ -100,7 +96,7 @@ export const Sidebar: React.FC = () => {
           type="button"
           onClick={() => setCollapsed((c) => !c)}
           className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
-          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          title={collapsed ? t("nav.expandSidebar") : t("nav.collapseSidebar")}
         >
           {collapsed ? (
             <ChevronRight className="h-4 w-4" />
@@ -115,14 +111,14 @@ export const Sidebar: React.FC = () => {
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          title="Quick Command Palette (Ctrl/Cmd + K)"
+          title={t("nav.quickPaletteTitle")}
           className={`flex w-full items-center gap-2 rounded-lg border border-slate-800 bg-[#141b29] px-2.5 py-2 text-xs text-slate-400 transition hover:border-slate-700 hover:text-slate-200 ${
             collapsed ? "justify-center px-0" : "justify-between"
           }`}
         >
           <span className="flex items-center gap-2">
             <Search className="h-3.5 w-3.5 shrink-0" />
-            {!collapsed && <span>Quick Search</span>}
+            {!collapsed && <span>{t("nav.quickSearch")}</span>}
           </span>
           {!collapsed && (
             <kbd className="rounded border border-slate-700 bg-[#0b0e14] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
@@ -131,17 +127,17 @@ export const Sidebar: React.FC = () => {
           )}
         </button>
 
-        {isTauri && (
+        {canUseLocalTerminal && (
           <button
             type="button"
             onClick={() => void openLocalTerminal()}
-            title="Open Local Shell"
+            title={t("nav.openLocalShell")}
             className={`flex w-full items-center gap-2 rounded-lg bg-sky-600/15 px-2.5 py-2 text-xs font-medium text-sky-300 transition hover:bg-sky-600/25 ${
               collapsed ? "justify-center px-0" : ""
             }`}
           >
             <Terminal className="h-3.5 w-3.5 shrink-0" />
-            {!collapsed && <span>Local Terminal</span>}
+            {!collapsed && <span>{t("nav.localTerminal")}</span>}
           </button>
         )}
       </div>
@@ -173,7 +169,9 @@ export const Sidebar: React.FC = () => {
               <span className="flex items-center gap-2.5">
                 <Icon
                   className={`h-4 w-4 shrink-0 ${
-                    active ? "text-sky-400" : "text-slate-400 group-hover:text-slate-300"
+                    active
+                      ? "text-sky-400"
+                      : "text-slate-400 group-hover:text-slate-300"
                   }`}
                 />
                 {!collapsed && <span>{item.label}</span>}
@@ -201,8 +199,8 @@ export const Sidebar: React.FC = () => {
           }}
           title={
             syncStatus.loggedIn
-              ? "Click to sync encrypted vault now"
-              : "Configure E2EE Sync Server"
+              ? t("nav.syncTooltip")
+              : t("nav.configureSyncTooltip")
           }
           className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs transition hover:bg-[#141b29] ${
             collapsed ? "justify-center px-0" : "justify-between"
@@ -219,17 +217,17 @@ export const Sidebar: React.FC = () => {
             {!collapsed && (
               <span className="truncate text-slate-300">
                 {syncStatus.syncing
-                  ? "Syncing..."
+                  ? t("nav.syncing")
                   : syncStatus.loggedIn
-                    ? "E2EE Synced"
-                    : "Local Only"}
+                    ? t("nav.e2eeSynced")
+                    : t("nav.localOnly")}
               </span>
             )}
           </span>
           {!collapsed && syncStatus.wsConnected && (
             <span
               className="h-1.5 w-1.5 rounded-full bg-emerald-400"
-              title="Live WebSocket sync connected"
+              title={t("nav.liveWsConnected")}
             />
           )}
         </button>
@@ -237,13 +235,13 @@ export const Sidebar: React.FC = () => {
         <button
           type="button"
           onClick={() => void lockVault()}
-          title="Lock Vault"
+          title={t("nav.lockVault")}
           className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-400 transition hover:bg-rose-500/10 hover:text-rose-300 ${
             collapsed ? "justify-center px-0" : ""
           }`}
         >
           <Lock className="h-3.5 w-3.5 shrink-0" />
-          {!collapsed && <span>Lock Vault</span>}
+          {!collapsed && <span>{t("nav.lockVault")}</span>}
         </button>
       </div>
     </aside>

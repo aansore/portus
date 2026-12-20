@@ -491,6 +491,126 @@ export function sftpDownload(
   );
 }
 
+export function sftpUploadStreamStart(
+  sftpId: string,
+  transferId: string,
+  localName: string,
+  remotePath: string,
+  totalBytes: number
+): Promise<void> {
+  return invokeCmd(
+    "sftp_upload_stream_start",
+    { sftpId, transferId, localName, remotePath, totalBytes },
+    () => {
+      throw new Error("Streaming upload IPC is only used in native Tauri mode.");
+    }
+  );
+}
+
+export function sftpUploadStreamChunk(
+  transferId: string,
+  dataBase64: string
+): Promise<number> {
+  return invokeCmd(
+    "sftp_upload_stream_chunk",
+    { transferId, dataBase64 },
+    () => {
+      throw new Error("Streaming upload IPC is only used in native Tauri mode.");
+    }
+  );
+}
+
+export function sftpUploadStreamFinish(
+  transferId: string,
+  cancel: boolean
+): Promise<void> {
+  return invokeCmd(
+    "sftp_upload_stream_finish",
+    { transferId, cancel },
+    () => {
+      throw new Error("Streaming upload IPC is only used in native Tauri mode.");
+    }
+  );
+}
+
+interface PortusAndroidStorageBridge {
+  hasStoragePermission: () => boolean;
+  getExternalStoragePath: () => string;
+  requestStoragePermission: () => void;
+}
+
+export interface AndroidStorageState {
+  available: boolean;
+  granted: boolean;
+  path: string;
+}
+
+function getAndroidBridge(): PortusAndroidStorageBridge | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as {
+    PortusAndroidStorage?: PortusAndroidStorageBridge;
+  };
+  return win.PortusAndroidStorage ?? null;
+}
+
+export function getAndroidStorageState(): AndroidStorageState {
+  const bridge = getAndroidBridge();
+  if (bridge) {
+    try {
+      return {
+        available: true,
+        granted: Boolean(bridge.hasStoragePermission()),
+        path: bridge.getExternalStoragePath() || "/storage/emulated/0",
+      };
+    } catch {
+      // fall through to injected globals
+    }
+  }
+  if (typeof window !== "undefined") {
+    const win = window as unknown as {
+      __PORTUS_ANDROID_STORAGE_GRANTED__?: boolean;
+      __PORTUS_ANDROID_STORAGE_PATH__?: string;
+    };
+    if (typeof win.__PORTUS_ANDROID_STORAGE_GRANTED__ === "boolean") {
+      return {
+        available: true,
+        granted: win.__PORTUS_ANDROID_STORAGE_GRANTED__,
+        path: win.__PORTUS_ANDROID_STORAGE_PATH__ || "/storage/emulated/0",
+      };
+    }
+  }
+  return { available: false, granted: false, path: "/storage/emulated/0" };
+}
+
+export function requestAndroidStoragePermission(): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge) return false;
+  try {
+    bridge.requestStoragePermission();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function onAndroidStoragePermissionChange(
+  handler: (state: { granted: boolean; path: string }) => void
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const listener = (evt: Event) => {
+    const detail = (evt as CustomEvent<{ granted?: boolean; path?: string }>)
+      .detail;
+    handler({
+      granted: Boolean(detail?.granted),
+      path: detail?.path || "/storage/emulated/0",
+    });
+  };
+  window.addEventListener("portus:storage-permission", listener);
+  return () => {
+    window.removeEventListener("portus:storage-permission", listener);
+  };
+}
+
 export function sftpWebUploadFiles(
   sftpId: string,
   remoteDir: string,

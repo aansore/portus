@@ -1,4 +1,8 @@
 import {
+  detectInitialLanguage,
+  normalizeLanguage,
+} from "../i18n/core";
+import {
   base64ToBytes,
   bytesToBase64,
   bytesToUtf8,
@@ -42,7 +46,7 @@ import type {
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.2.4";
+const APP_VERSION = "0.2.5";
 
 const WEB_SESSION_KEY = "portus_web_session_v1";
 const WEB_LOCK_TIMEOUT_KEY = "portus_web_lock_timeout_minutes_v1";
@@ -80,6 +84,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   customUpdaterUrl: "",
   autoCheckUpdates: true,
   virtualKeyboardKeys: DEFAULT_VIRTUAL_KEYS,
+  language: detectInitialLanguage(),
 };
 
 type SyncItemType =
@@ -912,6 +917,7 @@ function applyRemoteItem(
           parsed.virtualKeyboardKeys && parsed.virtualKeyboardKeys.length > 0
             ? parsed.virtualKeyboardKeys
             : DEFAULT_APP_SETTINGS.virtualKeyboardKeys,
+        language: normalizeLanguage(parsed.language),
       },
       version,
       deleted: false,
@@ -2550,6 +2556,7 @@ export async function webSettingsSave(
       settings.virtualKeyboardKeys?.length > 0
         ? settings.virtualKeyboardKeys
         : DEFAULT_APP_SETTINGS.virtualKeyboardKeys,
+    language: normalizeLanguage(settings.language),
   };
   state.setting = {
     entity: next,

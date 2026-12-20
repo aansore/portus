@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { tStore } from "../i18n/core";
 import {
   appPlatformInfo,
   appRelaunch,
@@ -50,7 +51,7 @@ export function useUpdater(): UpdaterController {
       setProgress(evt);
       if (evt.status === "error") {
         setInstalling(false);
-        setError(evt.error || "Update download failed.");
+        setError(evt.error || tStore("updater.downloadFailedMsg"));
       } else if (evt.status === "ready") {
         setInstalling(false);
       }
@@ -80,9 +81,7 @@ export function useUpdater(): UpdaterController {
             currentVersion: info.appVersion,
           });
           if (!silent) {
-            setStatusMessage(
-              "In-app self-updater is disabled on mobile platforms."
-            );
+            setStatusMessage(tStore("updater.disabledMobile"));
           }
           return;
         }
@@ -95,8 +94,8 @@ export function useUpdater(): UpdaterController {
           if (!silent) {
             setStatusMessage(
               isTauriRuntime()
-                ? "Updater is not enabled in this build."
-                : "Desktop updater is only available inside the Tauri app."
+                ? tStore("updater.notEnabledBuild")
+                : tStore("updater.desktopOnly")
             );
           }
           return;
@@ -105,16 +104,18 @@ export function useUpdater(): UpdaterController {
         if (result.available) {
           setModalOpen(true);
           setStatusMessage(
-            `Update v${result.version ?? "new"} is available.`
+            tStore("updater.updateAvailableMsg", {
+              version: result.version ?? "new",
+            })
           );
         } else if (!silent) {
-          const msg = `Portus v${
-            result.currentVersion ?? info.appVersion
-          } is up to date.`;
+          const msg = tStore("updater.upToDateMsg", {
+            version: result.currentVersion ?? info.appVersion,
+          });
           setStatusMessage(msg);
           pushToast({
             kind: "info",
-            title: "No updates available",
+            title: tStore("updater.noUpdatesTitle"),
             message: msg,
           });
         }
@@ -124,7 +125,7 @@ export function useUpdater(): UpdaterController {
           setError(msg);
           pushToast({
             kind: "error",
-            title: "Update check failed",
+            title: tStore("updater.checkFailedTitle"),
             message: msg,
           });
         }
@@ -198,7 +199,7 @@ export function useUpdater(): UpdaterController {
       setError(msg);
       pushToast({
         kind: "error",
-        title: "Relaunch failed",
+        title: tStore("updater.relaunchFailed"),
         message: msg,
       });
     }

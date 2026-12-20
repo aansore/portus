@@ -11,11 +11,13 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { keyDeployPublicKey, keyGenerateEd25519 } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { SshKey, SshKeyType } from "../types";
 
 export const KeychainView: React.FC = () => {
+  const { t } = useI18n();
   const keys = usePortusStore((s) => s.keys);
   const hosts = usePortusStore((s) => s.hosts);
   const saveKey = usePortusStore((s) => s.saveKey);
@@ -78,12 +80,12 @@ export const KeychainView: React.FC = () => {
       setGenComment("");
       pushToast({
         kind: "success",
-        title: "Ed25519 keypair generated",
+        title: t("keychain.generated"),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Key generation failed",
+        title: t("keychain.genFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -118,12 +120,12 @@ export const KeychainView: React.FC = () => {
       setImpCert("");
       pushToast({
         kind: "success",
-        title: editingKey ? "SSH key updated" : "SSH key saved to vault",
+        title: editingKey ? t("keychain.updatedToast") : t("keychain.saved"),
       });
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Failed to save key",
+        title: t("keychain.saveFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -139,14 +141,14 @@ export const KeychainView: React.FC = () => {
       const res = await keyDeployPublicKey(deployHostId, deployKey.id);
       pushToast({
         kind: res.success ? "success" : "error",
-        title: res.success ? "Public key deployed" : "Deploy failed",
+        title: res.success ? t("keychain.deployed") : t("keychain.deployFailed"),
         message: res.message,
       });
       if (res.success) setDeployKey(null);
     } catch (err) {
       pushToast({
         kind: "error",
-        title: "Deploy failed",
+        title: t("keychain.deployFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -159,11 +161,10 @@ export const KeychainView: React.FC = () => {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-base font-semibold text-slate-100">
-            SSH Keychain
+            {t("keychain.title")}
           </h1>
           <p className="mt-0.5 text-xs text-slate-400">
-            Encrypted private keys, Ed25519 generator, and 1-click{" "}
-            <span className="font-mono">ssh-copy-id</span> deployment.
+            {t("keychain.subtitle")}
           </p>
         </div>
 
@@ -174,7 +175,7 @@ export const KeychainView: React.FC = () => {
             className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111622] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#1a2234]"
           >
             <Upload className="h-3.5 w-3.5" />
-            Import Key
+            {t("keychain.import")}
           </button>
           <button
             type="button"
@@ -182,7 +183,7 @@ export const KeychainView: React.FC = () => {
             className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Generate Ed25519
+            {t("keychain.generate")}
           </button>
         </div>
       </div>
@@ -192,10 +193,10 @@ export const KeychainView: React.FC = () => {
           <div className="col-span-full rounded-xl border border-dashed border-slate-800 bg-[#111622]/50 py-12 text-center">
             <KeyRound className="mx-auto h-8 w-8 text-slate-600" />
             <p className="mt-2 text-sm font-medium text-slate-300">
-              No SSH keys in keychain
+              {t("keychain.emptyTitle")}
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Generate a fresh Ed25519 keypair or import an existing private key.
+              {t("keychain.emptyHint")}
             </p>
           </div>
         ) : (
@@ -224,7 +225,7 @@ export const KeychainView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => openKeyModal(key)}
-                    title="Edit key & certificate"
+                    title={t("keychain.editTitle")}
                     className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
@@ -232,7 +233,7 @@ export const KeychainView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void deleteKey(key.id)}
-                    title="Delete key"
+                    title={t("keychain.deleteTitle")}
                     className="rounded-md p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -241,13 +242,13 @@ export const KeychainView: React.FC = () => {
               </div>
 
               <div className="mt-3 rounded-lg border border-slate-800 bg-[#0b0e14] p-2.5 font-mono text-[11px] text-slate-300 break-all line-clamp-2">
-                {key.publicKey || "(Public key derived from private key)"}
+                {key.publicKey || t("keychain.pubDerivedHint")}
               </div>
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-500">
-                  {key.passphrase ? "Passphrase protected" : "No passphrase"}
-                  {key.certificate ? " • Certificate attached" : ""}
+                  {key.passphrase ? t("keychain.passProtected") : t("keychain.noPass")}
+                  {key.certificate ? ` • ${t("keychain.certAttached")}` : ""}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -260,7 +261,7 @@ export const KeychainView: React.FC = () => {
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
-                    {copiedId === key.id ? "Copied" : "Copy Pub"}
+                    {copiedId === key.id ? t("common.copied") : t("keychain.copyPubShort")}
                   </button>
                   <button
                     type="button"
@@ -271,7 +272,7 @@ export const KeychainView: React.FC = () => {
                     className="flex items-center gap-1 rounded-lg bg-sky-600/20 px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-600/30"
                   >
                     <Send className="h-3.5 w-3.5" />
-                    Deploy to Host
+                    {t("keychain.deployToHost")}
                   </button>
                 </div>
               </div>
@@ -289,7 +290,7 @@ export const KeychainView: React.FC = () => {
           >
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-sm font-semibold text-slate-100">
-                Generate Ed25519 Keypair
+                {t("keychain.genModalTitle")}
               </h2>
               <button
                 type="button"
@@ -302,7 +303,7 @@ export const KeychainView: React.FC = () => {
             <div className="mt-4 space-y-3">
               <div>
                 <label className="mb-1 block text-xs text-slate-300">
-                  Key Name *
+                  {t("keychain.keyNameReq")}
                 </label>
                 <input
                   type="text"
@@ -315,7 +316,7 @@ export const KeychainView: React.FC = () => {
               </div>
               <div>
                 <label className="mb-1 block text-xs text-slate-300">
-                  Comment (optional)
+                  {t("keychain.comment")}
                 </label>
                 <input
                   type="text"
@@ -327,13 +328,13 @@ export const KeychainView: React.FC = () => {
               </div>
               <div>
                 <label className="mb-1 block text-xs text-slate-300">
-                  Passphrase (optional)
+                  {t("keychain.passphrase")}
                 </label>
                 <input
                   type="password"
                   value={genPassphrase}
                   onChange={(e) => setGenPassphrase(e.target.value)}
-                  placeholder="Leave blank for unencrypted key in vault"
+                  placeholder={t("keychain.genPassPlaceholder")}
                   className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
                 />
               </div>
@@ -344,14 +345,14 @@ export const KeychainView: React.FC = () => {
                 onClick={() => setGenOpen(false)}
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
                 disabled={genBusy || !genName.trim()}
                 className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
               >
-                {genBusy ? "Generating..." : "Generate Key"}
+                {genBusy ? t("keychain.generating") : t("keychain.genBtn")}
               </button>
             </div>
           </form>
@@ -368,8 +369,8 @@ export const KeychainView: React.FC = () => {
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-sm font-semibold text-slate-100">
                 {editingKey
-                  ? `Edit SSH Key — ${editingKey.name}`
-                  : "Import Existing SSH Key"}
+                  ? t("keychain.editModalTitle", { name: editingKey.name })
+                  : t("keychain.importModalTitle")}
               </h2>
               <button
                 type="button"
@@ -386,7 +387,7 @@ export const KeychainView: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    Key Name *
+                    {t("keychain.keyNameReq")}
                   </label>
                   <input
                     type="text"
@@ -398,7 +399,7 @@ export const KeychainView: React.FC = () => {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    Algorithm
+                    {t("keychain.algorithm")}
                   </label>
                   <select
                     value={impType}
@@ -413,7 +414,7 @@ export const KeychainView: React.FC = () => {
               </div>
               <div>
                 <label className="mb-1 block text-xs text-slate-300">
-                  Private Key (PEM / OpenSSH) *
+                  {t("keychain.privKeyLabel")}
                 </label>
                 <textarea
                   rows={5}
@@ -425,7 +426,7 @@ export const KeychainView: React.FC = () => {
               </div>
               <div>
                 <label className="mb-1 block text-xs text-slate-300">
-                  Public Key (.pub)
+                  {t("keychain.pubKeyLabel")}
                 </label>
                 <input
                   type="text"
@@ -438,7 +439,7 @@ export const KeychainView: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    Passphrase (opt)
+                    {t("keychain.passOptShort")}
                   </label>
                   <input
                     type="password"
@@ -449,7 +450,7 @@ export const KeychainView: React.FC = () => {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs text-slate-300">
-                    Certificate (opt)
+                    {t("keychain.certOptShort")}
                   </label>
                   <input
                     type="text"
@@ -466,7 +467,7 @@ export const KeychainView: React.FC = () => {
                 onClick={() => setImportOpen(false)}
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
@@ -474,7 +475,7 @@ export const KeychainView: React.FC = () => {
                 className="flex items-center gap-1 rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5" />
-                {impBusy ? "Saving..." : "Save Key"}
+                {impBusy ? t("common.saving") : t("keychain.saveKeyBtn")}
               </button>
             </div>
           </form>
@@ -490,7 +491,7 @@ export const KeychainView: React.FC = () => {
           >
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h2 className="text-sm font-semibold text-slate-100">
-                Deploy Public Key (ssh-copy-id)
+                {t("keychain.deployModalTitle")}
               </h2>
               <button
                 type="button"
@@ -501,20 +502,18 @@ export const KeychainView: React.FC = () => {
               </button>
             </div>
             <p className="mt-3 text-xs text-slate-400">
-              Appends <span className="font-semibold text-slate-200">{deployKey.name}</span>{" "}
-              to <span className="font-mono">~/.ssh/authorized_keys</span> on the
-              selected host using its configured credentials.
+              {t("keychain.deployDesc", { name: deployKey.name })}
             </p>
             <div className="mt-3">
               <label className="mb-1 block text-xs text-slate-300">
-                Target Host
+                {t("keychain.targetHost")}
               </label>
               <select
                 value={deployHostId}
                 onChange={(e) => setDeployHostId(e.target.value)}
                 className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
               >
-                <option value="">Choose host...</option>
+                <option value="">{t("keychain.chooseHost")}</option>
                 {hosts.map((h) => (
                   <option key={h.id} value={h.id}>
                     {h.name} ({h.username}@{h.hostname})
@@ -528,14 +527,14 @@ export const KeychainView: React.FC = () => {
                 onClick={() => setDeployKey(null)}
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
                 disabled={deployBusy || !deployHostId}
                 className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
               >
-                {deployBusy ? "Deploying..." : "Deploy Key"}
+                {deployBusy ? t("keychain.deploying") : t("keychain.deploy")}
               </button>
             </div>
           </form>

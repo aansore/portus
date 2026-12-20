@@ -1,6 +1,6 @@
 [package]
 name = "portus"
-version = "0.2.4"
+version = "0.2.5"
 description = "Portus - Self-Hosted E2EE Cross-Platform SSH, Mosh, SFTP & Tunnel Client"
 authors = ["Portus"]
 edition = "2021"
@@ -42,3 +42,10 @@ dirs = "5"
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
 portable-pty = "0.9"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

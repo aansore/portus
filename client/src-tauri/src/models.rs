@@ -164,6 +164,10 @@ pub struct SftpEntry {
     pub modified_at: String,
 }
 
+fn default_language() -> String {
+    "en".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -176,6 +180,8 @@ pub struct AppSettings {
     pub custom_updater_url: String,
     pub auto_check_updates: bool,
     pub virtual_keyboard_keys: Vec<String>,
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for AppSettings {
@@ -206,6 +212,7 @@ impl Default for AppSettings {
                 "Home".to_string(),
                 "End".to_string(),
             ],
+            language: default_language(),
         }
     }
 }
@@ -586,4 +593,26 @@ pub struct WsSyncAvailableMessage {
     pub msg_type: String,
     pub server_cursor: i64,
     pub from_device_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_settings_legacy_json_defaults_language_to_en() {
+        let legacy = r#"{
+            "theme": "tokyo-night",
+            "fontFamily": "\"JetBrains Mono\", monospace",
+            "fontSize": 14,
+            "copyOnSelect": false,
+            "scrollback": 5000,
+            "customServerUrl": "",
+            "customUpdaterUrl": "",
+            "autoCheckUpdates": true,
+            "virtualKeyboardKeys": ["Esc", "Tab"]
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).expect("parse legacy AppSettings");
+        assert_eq!(parsed.language, "en");
+    }
 }

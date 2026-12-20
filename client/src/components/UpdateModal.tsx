@@ -8,6 +8,7 @@ import {
   X,
 } from "lucide-react";
 import type { UpdaterController } from "../hooks/useUpdater";
+import { useI18n } from "../i18n";
 
 interface UpdateModalProps {
   updater: UpdaterController;
@@ -26,6 +27,7 @@ function formatBytes(bytes: number): string {
 }
 
 export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
+  const { t } = useI18n();
   const {
     modalOpen,
     setModalOpen,
@@ -60,7 +62,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
             </div>
             <div>
               <h2 className="text-sm font-semibold text-slate-100">
-                Portus Update Available
+                {t("updater.availableTitle")}
               </h2>
               <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-400">
                 {updateInfo.currentVersion && (
@@ -82,7 +84,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
             type="button"
             onClick={() => setModalOpen(false)}
             className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
-            aria-label="Close update dialog"
+            aria-label={t("updater.closeDialog")}
           >
             <X className="h-4 w-4" />
           </button>
@@ -91,10 +93,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
         <div className="space-y-4 px-5 py-4">
           <div>
             <div className="mb-1.5 text-xs font-medium uppercase tracking-wider text-slate-400">
-              Release Notes
+              {t("updater.releaseNotes")}
             </div>
             <div className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-800 bg-[#0b0e14] p-3 font-mono text-xs leading-relaxed text-slate-300">
-              {updateInfo.notes?.trim() || "Bug fixes, security hardening, and performance improvements."}
+              {updateInfo.notes?.trim() || t("updater.defaultNotes")}
             </div>
           </div>
 
@@ -105,17 +107,17 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
                   {isReady ? (
                     <>
                       <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                      Package verified &amp; ready to install
+                      {t("updater.verifiedReady")}
                     </>
                   ) : progress?.status === "error" ? (
                     <>
                       <AlertTriangle className="h-4 w-4 text-rose-400" />
-                      Download error
+                      {t("updater.downloadError")}
                     </>
                   ) : (
                     <>
                       <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-400" />
-                      Downloading signed update...
+                      {t("updater.downloading")}
                     </>
                   )}
                 </span>
@@ -160,7 +162,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
             onClick={() => setModalOpen(false)}
             className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800"
           >
-            Later
+            {t("updater.later")}
           </button>
           {isReady ? (
             <button
@@ -169,7 +171,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
               className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              Restart &amp; Install Now / 立即重启安装
+              {t("updater.restartNow")}
             </button>
           ) : (
             <button
@@ -179,7 +181,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
               className="flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Download className="h-3.5 w-3.5" />
-              {installing ? "Downloading..." : "Download & Install"}
+              {installing
+                ? t("updater.downloadingBtn")
+                : t("updater.downloadInstall")}
             </button>
           )}
         </div>

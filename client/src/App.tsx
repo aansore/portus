@@ -22,6 +22,7 @@ import { UpdateModal } from "./components/UpdateModal";
 import { VaultGate } from "./components/VaultGate";
 import { useMobileKeyboard } from "./hooks/useMobileKeyboard";
 import { useUpdater } from "./hooks/useUpdater";
+import { useI18n } from "./i18n";
 import {
   onAuthRevoked,
   vaultTouchActivity,
@@ -30,6 +31,7 @@ import {
 import { usePortusStore } from "./store/usePortusStore";
 
 export const App: React.FC = () => {
+  const { t } = useI18n();
   const bootstrapped = usePortusStore((s) => s.bootstrapped);
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
   const syncStatus = usePortusStore((s) => s.syncStatus);
@@ -113,7 +115,7 @@ export const App: React.FC = () => {
           const store = usePortusStore.getState();
           store.pushToast({
             kind: "info",
-            title: "Session locked due to inactivity",
+            title: t("common.sessionLockedIdle"),
           });
           void store.lockVault();
         }
@@ -128,6 +130,7 @@ export const App: React.FC = () => {
     vaultStatus.unlocked,
     vaultStatus.lockTimeoutMinutes,
     vaultStatus.sessionExpiresAt,
+    t,
   ]);
 
   useEffect(() => {
@@ -192,7 +195,7 @@ export const App: React.FC = () => {
             <Anchor className="h-6 w-6 animate-pulse" />
           </div>
           <span className="text-xs font-medium tracking-wide text-slate-400">
-            Initializing Portus Workspace...
+            {t("common.initializing")}
           </span>
         </div>
       ) : !vaultStatus.unlocked ? (

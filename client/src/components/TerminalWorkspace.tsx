@@ -10,6 +10,7 @@ import {
   TerminalSquare,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import { isTauriRuntime } from "../lib/tauri";
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
@@ -42,6 +43,7 @@ interface TerminalWorkspaceProps {
 export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   keyboardOpen = false,
 }) => {
+  const { t } = useI18n();
   const isTauri = isTauriRuntime();
   const tabs = usePortusStore((s) => s.tabs);
   const activeTabId = usePortusStore((s) => s.activeTabId);
@@ -58,6 +60,9 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   const closeTab = usePortusStore((s) => s.closeTab);
   const connectHostTerminal = usePortusStore((s) => s.connectHostTerminal);
   const openLocalTerminal = usePortusStore((s) => s.openLocalTerminal);
+
+  const canUseLocalTerminal =
+    isTauri && Boolean(platform?.isDesktop) && !platform?.isMobile;
 
   const [hostPickerOpen, setHostPickerOpen] = useState(false);
   const [splitTarget, setSplitTarget] = useState<{
@@ -153,6 +158,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   };
 
   const handlePickLocal = async () => {
+    if (!canUseLocalTerminal) return;
     const target = splitTarget;
     setHostPickerOpen(false);
     setSplitTarget(null);
@@ -211,7 +217,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                     void closeTab(tab.id);
                   }}
                   className="ml-auto rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-200"
-                  title="Close tab"
+                  title={t("terminal.closeTab")}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -226,10 +232,10 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
               setHostPickerOpen(true);
             }}
             className="flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-slate-400 transition hover:bg-[#161c2c] hover:text-slate-100"
-            title="New Terminal Tab"
+            title={t("terminal.newTabTitle")}
           >
             <Plus className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">New Tab</span>
+            <span className="hidden sm:inline">{t("terminal.newTab")}</span>
           </button>
         </div>
 
@@ -249,8 +255,8 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                 if (Date.now() < suppressedFontClickUntilRef.current) return;
                 setFontSize(fontSize - 1);
               }}
-              title="Decrease Font Size (Ctrl/Cmd+-)"
-              aria-label="Decrease font size"
+              title={t("terminal.decFont")}
+              aria-label={t("terminal.decFontAria")}
               className="portus-vkb-key rounded px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
             >
               A-
@@ -264,8 +270,10 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                 if (Date.now() < suppressedFontClickUntilRef.current) return;
                 setFontSize(DEFAULT_TERMINAL_FONT_SIZE);
               }}
-              title={`Reset Font Size to ${DEFAULT_TERMINAL_FONT_SIZE}px (Ctrl/Cmd+0)`}
-              aria-label="Reset font size"
+              title={t("terminal.resetFont", {
+                size: DEFAULT_TERMINAL_FONT_SIZE,
+              })}
+              aria-label={t("terminal.resetFontAria")}
               className="portus-vkb-key tabular-nums rounded px-1.5 py-0.5 font-mono text-[10px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
             >
               {fontSize}px
@@ -280,8 +288,8 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                 if (Date.now() < suppressedFontClickUntilRef.current) return;
                 setFontSize(fontSize + 1);
               }}
-              title="Increase Font Size (Ctrl/Cmd++)"
-              aria-label="Increase font size"
+              title={t("terminal.incFont")}
+              aria-label={t("terminal.incFontAria")}
               className="portus-vkb-key rounded px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
             >
               A+
@@ -299,7 +307,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                     "horizontal"
                   )
                 }
-                title="Split Right"
+                title={t("terminal.splitRight")}
                 className="hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 sm:inline-flex"
               >
                 <SplitSquareHorizontal className="h-4 w-4" />
@@ -313,7 +321,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                     "vertical"
                   )
                 }
-                title="Split Down"
+                title={t("terminal.splitDown")}
                 className="hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 sm:inline-flex"
               >
                 <SplitSquareVertical className="h-4 w-4" />
@@ -324,7 +332,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => setBroadcastEnabled(!broadcastEnabled)}
-            title="Broadcast input to multiple sessions"
+            title={t("terminal.broadcastTitle")}
             className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
               broadcastEnabled
                 ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
@@ -332,13 +340,13 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
             }`}
           >
             <Radio className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Broadcast</span>
+            <span className="hidden sm:inline">{t("terminal.broadcast")}</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowVkbOverride(!showVirtualKeyboard)}
-            title="Toggle Virtual Keyboard Bar"
+            title={t("terminal.toggleVkb")}
             className={`rounded-md p-1.5 transition ${
               showVirtualKeyboard
                 ? "bg-sky-500/20 text-sky-300"
@@ -358,35 +366,35 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
           <div className="flex h-full flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-[#111622]/40 p-6 text-center">
             <TerminalSquare className="h-10 w-10 text-slate-600" />
             <h3 className="mt-3 text-sm font-semibold text-slate-200">
-              No Active Terminal Sessions
+              {t("terminal.noActiveSessions")}
             </h3>
             <p className="mt-1 max-w-sm text-xs text-slate-400">
-              {isTauri
-                ? "Connect to a saved SSH/Mosh host or launch a local PTY shell. Supports side-by-side splits, WebGL rendering, and multi-session broadcast."
-                : "Connect to a saved SSH host. Supports side-by-side splits, WebGL rendering, and multi-session broadcast."}
+              {canUseLocalTerminal
+                ? t("terminal.emptyDesktop")
+                : t("terminal.emptyRemoteOnly")}
             </p>
             <div className="mt-4 flex flex-wrap justify-center gap-2.5">
-              {isTauri && (
+              {canUseLocalTerminal && (
                 <button
                   type="button"
                   onClick={() => void openLocalTerminal()}
                   className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500"
                 >
                   <Terminal className="h-3.5 w-3.5" />
-                  Local Terminal
+                  {t("nav.localTerminal")}
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setHostPickerOpen(true)}
                 className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold ${
-                  isTauri
+                  canUseLocalTerminal
                     ? "border border-slate-700 bg-[#161c2c] font-medium text-slate-200 hover:bg-[#1d2538]"
                     : "bg-sky-600 text-white hover:bg-sky-500"
                 }`}
               >
                 <Server className="h-3.5 w-3.5" />
-                Pick Host
+                {t("terminal.pickHost")}
               </button>
             </div>
           </div>
@@ -464,12 +472,13 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
               <h3 className="text-sm font-semibold text-slate-100">
                 {splitTarget
-                  ? `Split Pane (${
-                      splitTarget.direction === "horizontal"
-                        ? "Right"
-                        : "Bottom"
-                    })`
-                  : "Open Terminal Session"}
+                  ? t("terminal.splitPaneTitle", {
+                      dir:
+                        splitTarget.direction === "horizontal"
+                          ? t("terminal.dirRight")
+                          : t("terminal.dirBottom"),
+                    })
+                  : t("terminal.openSession")}
               </h3>
               <button
                 type="button"
@@ -483,7 +492,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
               </button>
             </div>
             <div className="max-h-80 space-y-1.5 overflow-y-auto p-3">
-              {isTauri && (
+              {canUseLocalTerminal && (
                 <button
                   type="button"
                   onClick={() => void handlePickLocal()}
@@ -492,10 +501,10 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                   <Terminal className="h-4 w-4 text-sky-400" />
                   <div>
                     <div className="text-xs font-semibold text-sky-200">
-                      Local Terminal (PTY)
+                      {t("terminal.localPtyTitle")}
                     </div>
                     <div className="text-[11px] text-sky-300/70">
-                      Open system shell on this machine
+                      {t("terminal.localPtyDesc")}
                     </div>
                   </div>
                 </button>

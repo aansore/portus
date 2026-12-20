@@ -6,9 +6,10 @@ use std::{
     time::{Instant, UNIX_EPOCH},
 };
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Utc};
 use russh_sftp::{
-    client::SftpSession,
+    client::{fs::File as SftpRemoteFile, SftpSession},
     protocol::{FileAttributes, OpenFlags},
 };
 use tauri::{AppHandle, Emitter};
@@ -33,9 +34,20 @@ pub struct ActiveSftpSession {
     pub home_dir: String,
 }
 
+struct ActiveStreamUpload {
+    sftp_id: String,
+    file: SftpRemoteFile,
+    local_name: String,
+    remote_path: String,
+    bytes_transferred: u64,
+    total_bytes: u64,
+    last_emit: Instant,
+}
+
 #[derive(Default)]
 pub struct SftpManager {
     sessions: Mutex<HashMap<String, Arc<ActiveSftpSession>>>,
+    stream_uploads: Mutex<HashMap<String, Arc<Mutex<ActiveStreamUpload>>>>,
 }
 
 impl SftpManager {
@@ -89,6 +101,23 @@ impl SftpManager {
     }
 
     pub async fn close(&self, sftp_id: &str) -> Result<()> {
+        {
+            let mut uploads = self.stream_uploads.lock().await;
+            let stale: Vec<String> = {
+                let mut ids = Vec::new();
+                for (tid, entry) in uploads.iter() {
+                    if let Ok(guard) = entry.try_lock() {
+                        if guard.sftp_id == sftp_id {
+                            ids.push(tid.clone());
+                        }
+                    }
+                }
+                ids
+            };
+            for tid in stale {
+                uploads.remove(&tid);
+            }
+        }
         if let Some(sess) = self.sessions.lock().await.remove(sftp_id) {
             let _ = sess.sftp.close().await;
             if let Some(chain) = sess.chain.lock().await.take() {
@@ -672,6 +701,195 @@ impl SftpManager {
         );
         Ok(())
     }
+
+    async fn get_stream_upload(&self, transfer_id: &str) -> Result<Arc<Mutex<ActiveStreamUpload>>> {
+        self.stream_uploads
+            .lock()
+            .await
+            .get(transfer_id)
+            .cloned()
+            .ok_or_else(|| {
+                PortusError::NotFound(format!("Upload stream '{transfer_id}' not found"))
+            })
+    }
+
+    async fn take_stream_upload(
+        &self,
+        transfer_id: &str,
+    ) -> Result<Arc<Mutex<ActiveStreamUpload>>> {
+        self.stream_uploads
+            .lock()
+            .await
+            .remove(transfer_id)
+            .ok_or_else(|| {
+                PortusError::NotFound(format!("Upload stream '{transfer_id}' not found"))
+            })
+    }
+
+    pub async fn upload_stream_start(
+        &self,
+        app: AppHandle,
+        sftp_id: &str,
+        transfer_id: &str,
+        local_name: &str,
+        remote_path: &str,
+        total_bytes: u64,
+    ) -> Result<()> {
+        let sess = self.get_session(sftp_id).await?;
+        let file = sess.sftp.create(remote_path).await.map_err(|e| {
+            let err = format!("Failed to create remote file '{remote_path}': {e}");
+            emit_progress(
+                &app,
+                transfer_id,
+                "upload",
+                local_name,
+                remote_path,
+                0,
+                total_bytes,
+                "error",
+                Some(err.clone()),
+            );
+            PortusError::Sftp(err)
+        })?;
+
+        self.stream_uploads.lock().await.insert(
+            transfer_id.to_string(),
+            Arc::new(Mutex::new(ActiveStreamUpload {
+                sftp_id: sftp_id.to_string(),
+                file,
+                local_name: local_name.to_string(),
+                remote_path: remote_path.to_string(),
+                bytes_transferred: 0,
+                total_bytes,
+                last_emit: Instant::now(),
+            })),
+        );
+
+        emit_progress(
+            &app,
+            transfer_id,
+            "upload",
+            local_name,
+            remote_path,
+            0,
+            total_bytes,
+            "running",
+            None,
+        );
+        Ok(())
+    }
+
+    pub async fn upload_stream_chunk(
+        &self,
+        app: AppHandle,
+        transfer_id: &str,
+        data_base64: &str,
+    ) -> Result<u64> {
+        let entry = self.get_stream_upload(transfer_id).await?;
+        let bytes = BASE64
+            .decode(data_base64)
+            .map_err(|e| PortusError::Sftp(format!("Invalid upload chunk encoding: {e}")))?;
+
+        let mut guard = entry.lock().await;
+        if let Err(e) = guard.file.write_all(&bytes).await {
+            let err = format!("Remote write failed: {e}");
+            let local_name = guard.local_name.clone();
+            let remote_path = guard.remote_path.clone();
+            let transferred = guard.bytes_transferred;
+            let total_bytes = guard.total_bytes;
+            drop(guard);
+            let _ = self.stream_uploads.lock().await.remove(transfer_id);
+            emit_progress(
+                &app,
+                transfer_id,
+                "upload",
+                &local_name,
+                &remote_path,
+                transferred,
+                total_bytes,
+                "error",
+                Some(err.clone()),
+            );
+            return Err(PortusError::Sftp(err));
+        }
+
+        guard.bytes_transferred += bytes.len() as u64;
+        if guard.last_emit.elapsed().as_millis() >= 80
+            || (guard.total_bytes > 0 && guard.bytes_transferred >= guard.total_bytes)
+        {
+            emit_progress(
+                &app,
+                transfer_id,
+                "upload",
+                &guard.local_name,
+                &guard.remote_path,
+                guard.bytes_transferred,
+                guard.total_bytes,
+                "running",
+                None,
+            );
+            guard.last_emit = Instant::now();
+        }
+        Ok(guard.bytes_transferred)
+    }
+
+    pub async fn upload_stream_finish(
+        &self,
+        app: AppHandle,
+        transfer_id: &str,
+        cancel: bool,
+    ) -> Result<()> {
+        let entry = self.take_stream_upload(transfer_id).await?;
+        let mut guard = entry.lock().await;
+        let local_name = guard.local_name.clone();
+        let remote_path = guard.remote_path.clone();
+        let transferred = guard.bytes_transferred;
+        let total_bytes = guard.total_bytes.max(transferred);
+
+        if cancel {
+            emit_progress(
+                &app,
+                transfer_id,
+                "upload",
+                &local_name,
+                &remote_path,
+                transferred,
+                total_bytes,
+                "error",
+                Some("Upload cancelled".to_string()),
+            );
+            return Ok(());
+        }
+
+        if let Err(e) = guard.file.shutdown().await {
+            let err = format!("Failed to finalize upload: {e}");
+            emit_progress(
+                &app,
+                transfer_id,
+                "upload",
+                &local_name,
+                &remote_path,
+                transferred,
+                total_bytes,
+                "error",
+                Some(err.clone()),
+            );
+            return Err(PortusError::Sftp(err));
+        }
+
+        emit_progress(
+            &app,
+            transfer_id,
+            "upload",
+            &local_name,
+            &remote_path,
+            transferred,
+            total_bytes,
+            "completed",
+            None,
+        );
+        Ok(())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -826,5 +1044,20 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn stream_upload_lookup_returns_not_found_for_unknown_transfer_id() {
+        let mgr = SftpManager::default();
+        assert!(matches!(
+            mgr.get_stream_upload("missing-id").await,
+            Err(PortusError::NotFound(_))
+        ));
+        assert!(matches!(
+            mgr.take_stream_upload("missing-id").await,
+            Err(PortusError::NotFound(_))
+        ));
+        // Closing a non-existent session should succeed cleanly even with empty stream_uploads.
+        mgr.close("non-existent-sftp").await.expect("close ok");
     }
 }
