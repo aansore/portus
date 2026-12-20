@@ -1,5 +1,7 @@
 # Portus
 
+English | [Chinese](README_ZH.md)
+
 **Portus** is a self-hosted, zero-knowledge end-to-end encrypted (E2EE) cross-platform SSH, Mosh, SFTP, and port-forwarding client designed as an open-source alternative to Termius.
 
 Built with **Tauri v2**, **Rust**, **React 18 + xterm.js**, and a lightweight **Go 1.24** self-hosted sync, Web UI & updater server, Portus keeps your credentials encrypted locally with **SQLCipher** and **AES-256-GCM** while synchronizing hosts, keys, snippets, and tunnel rules across **Web, Linux, Windows, macOS, Android, and iOS**.
@@ -72,7 +74,7 @@ flowchart TB
 | **Access Control** | Private-first: closed public registration + Admin User/Device Management UI | Team plans |
 | **Vault Encryption & Sync** | Local SQLCipher + client-side AES-256-GCM E2EE sync with debounced push & WebSocket live sync | Cloud E2EE sync (proprietary) |
 | **Remote Device Revocation** | Built-in per-device JWT/refresh & live WS/SSH invalidation | Paid plans |
-| **Terminal Engine** | `xterm.js` (WebGL + Canvas fallback), 6 classic themes, bundled fonts (`JetBrains Mono`, `Source Code Pro`, `Hack`, `Fira Code`, `IBM Plex Mono`), search, clickable links, long-press key repeat (incl. macOS press-and-hold override & mobile hold-to-repeat) | Custom terminal renderer |
+| **Terminal Engine** | `xterm.js` (WebGL + Canvas fallback), 6 classic themes, bundled fonts (`JetBrains Mono`, `Source Code Pro`, `Hack`, `Fira Code`, `IBM Plex Mono`), toolbar font-size buttons (`A-`/`A+`, `Ctrl/Cmd + =/-/0`), search, clickable links, long-press key repeat (incl. macOS press-and-hold override & mobile hold-to-repeat), auto-closing tabs/panes on normal `logout`/`exit` | Custom terminal renderer |
 | **Split Panes & Broadcast** | Unlimited recursive horizontal/vertical splits + multi-session broadcast bar | Paid plans |
 | **Local Terminal** | Built-in desktop local shell (`portable-pty`) | Paid plans |
 | **SSH Authentication** | Password, Ed25519/RSA/ECDSA keys, certificates, SSH agent forwarding | Yes |
@@ -84,7 +86,7 @@ flowchart TB
 | **SSH Config Compatibility** | Import & export standard `~/.ssh/config` | Yes |
 | **Platforms** | Web Browser, Linux, Windows, macOS (Apple Silicon & Intel), Android, iOS | Desktop, Mobile & Web |
 | **Auto-Updater** | Self-hosted GitHub Releases proxy (`UPDATER_PROXY_DOWNLOAD` optional) | Vendor-managed |
-| **Mobile Ergonomics** | Bottom nav, touch scrollback, pinch-to-zoom, IME-docked `Esc`/`Tab`/`Ctrl`/`Alt` bar | Yes |
+| **Mobile Ergonomics** | Bottom nav, touch scrollback, pinch-to-zoom, IME-docked `Esc`/`Tab`/`Ctrl`/`Alt` and arrow virtual key buttons with IME-stable hold-to-repeat | Yes |
 
 ---
 
@@ -99,6 +101,7 @@ portus/
 │       └── release.yml                  # Multi-arch GHCR Docker image (Web UI + Server), Desktop, Android, and iOS builds
 ├── .gitignore
 ├── README.md
+├── README_ZH.md
 ├── docs/
 │   ├── CI_CD_SETUP.md                   # Secrets reference, branch protection, and tag release guide
 │   └── UPDATER_SETUP.md                 # Tauri signing keys, Go updater config, and endpoint verification
@@ -113,7 +116,8 @@ portus/
 │   ├── vite.config.ts
 │   ├── scripts/
 │   │   ├── patch-android-ime.mjs        # Android edge-to-edge IME WindowInsets resize & JS bridge
-│   │   └── test-key-repeat.mjs          # Unit tests for TerminalKeyRepeatController
+│   │   ├── test-key-repeat.mjs          # Unit tests for TerminalKeyRepeatController
+│   │   └── test-terminal-ux.mjs         # Unit tests for mobile virtual key touch repeat & terminal tab/pane auto-close
 │   ├── src/
 │   │   ├── App.tsx
 │   │   ├── index.css
@@ -147,6 +151,8 @@ portus/
 │   │   │   ├── keyRepeat.ts             # Cross-platform long-press terminal key-repeat fallback controller
 │   │   │   ├── tauri.ts                 # Dual-runtime (Tauri IPC + Web browser) typed client API
 │   │   │   ├── terminalStreamHub.ts     # Base64 terminal data stream dispatcher
+│   │   │   ├── terminalTabs.ts          # Pure terminal split-pane & tab removal helpers
+│   │   │   ├── virtualKeyTouch.ts       # Mobile virtual key repeat, swipe-cancel & arrow key mapping controller
 │   │   │   ├── webBackend.ts            # Pure-browser E2EE vault sync, 7d cookie session, WebSSH WS, Web SFTP & Exec
 │   │   │   └── webCrypto.ts             # Pure-JS @noble Argon2id, HKDF-SHA256 & AES-256-GCM (HTTP-safe)
 │   │   ├── store/
@@ -211,75 +217,75 @@ portus/
 
 ---
 
-## Quick Start & Connection Guide (服务端部署、网页版与客户端连接完整流程)
+## Quick Start & Connection Guide
 
-### 1. 自托管服务端与网页版部署 (Self-Hosted Server + Bundled Web UI via GHCR)
+### 1. Self-Hosted Server & Bundled Web UI Deployment (GHCR)
 
-`server/docker-compose.yml` 直接拉取 GHCR 预构建的多架构镜像 `ghcr.io/aansore/portus-server`（支持 `linux/amd64` 与 `linux/arm64`），**镜像内已自带完整 Portus 网页版前端（静态 SPA + WebSSH/SFTP 网关）**，无需额外部署 Nginx/Node 容器；宿主机反代（Caddy / Nginx）按需单独配置即可。
+`server/docker-compose.yml` pulls the prebuilt multi-arch GHCR image `ghcr.io/aansore/portus-server` (`linux/amd64` and `linux/arm64`). **The image already bundles the full Portus Web UI (static SPA + WebSSH/SFTP gateway)**, so no separate Nginx/Node container is required; configure a host reverse proxy (Caddy / Nginx) separately as needed.
 
-#### 步骤 1：准备配置文件
+#### Step 1: Prepare Configuration File
 
 ```bash
 cd server
 cp .env.example .env
 ```
 
-编辑 `server/.env`（重点核对以下参数）：
+Edit `server/.env` (pay close attention to the settings below):
 
-| 环境变量 | 默认值 | 说明 |
+| Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.4`） |
-| `PORTUS_ENV` | `production` | 运行环境；`production` 下强制校验 `JWT_SECRET` |
-| `PORTUS_BIND` | `0.0.0.0` | 宿主机监听地址；**直接 IP/局域网访问填 `0.0.0.0`**，本机前置 Caddy/Nginx 反代建议填 `127.0.0.1` |
-| `PORT` | `8080` | **宿主机对外映射端口**（默认 `8080`，可按需修改如 `18080`；容器内始终监听 `8080` 并兼听 `$PORT`） |
-| `JWT_SECRET` | **必填** | JWT 签名密钥；执行 `openssl rand -hex 32` 生成 64 位随机十六进制字符串填入 |
-| `ACCESS_TOKEN_TTL` | `720h` | 原生端（桌面/移动）访问令牌与不活跃过期阈值（默认 `720h` = 30 天滑动活跃续期；Web 端强制上限 7 天） |
-| `REFRESH_TOKEN_TTL` | `720h` | 刷新令牌默认有效期与不活跃过期时间（`720h` = 30 天，活跃使用自动顺延） |
-| `ALLOW_PUBLIC_REGISTRATION` | `false` | 是否允许公开自助注册；**私有部署默认关闭 (`false`)**，由管理员后台添加账号 |
-| `ADMIN_EMAIL` | `admin@portus.local` | 默认管理员邮箱；若库中尚无管理员，启动时自动创建该管理员（或将匹配该邮箱的既有用户提升为管理员） |
-| `ADMIN_PASSWORD` | 空（自动生成） | 可选初始管理员密码；若留空且首次创建管理员，将在启动日志中**一次性打印随机 18 位强密码** |
-| `DB_DRIVER` | `sqlite` | 数据库后端；默认嵌入式 `sqlite`（持久化于 `/data/portus.db`），团队版可改为 `postgres` |
-| `UPDATER_GITHUB_REPO` | `aansore/portus` | 客户端检查更新的 GitHub 仓库 |
-| `UPDATER_PROXY_DOWNLOAD` | `false` | 设为 `true` 时可通过自托管服务端代理转发更新安装包下载流量（需同步设置 `UPDATER_PUBLIC_BASE_URL`） |
+| `PORTUS_VERSION` | `latest` | Container image tag (recommended: `latest` or pinned to `0.2.4`) |
+| `PORTUS_ENV` | `production` | Runtime environment; `production` strictly requires `JWT_SECRET` |
+| `PORTUS_BIND` | `0.0.0.0` | Host bind address; use `0.0.0.0` for direct LAN/IP access, or `127.0.0.1` behind a host Caddy/Nginx reverse proxy |
+| `PORT` | `8080` | **Host-exposed port** (default `8080`, customizable e.g. `18080`; inside Docker the server always listens on `8080` and also binds `$PORT` if different) |
+| `JWT_SECRET` | **Required** | JWT signing secret; generate a 64-char hex string with `openssl rand -hex 32` |
+| `ACCESS_TOKEN_TTL` | `720h` | Native client (desktop/mobile) access token and inactivity expiration threshold (default `720h` = 30-day sliding window; Web sessions are capped at 7 days) |
+| `REFRESH_TOKEN_TTL` | `720h` | Refresh token lifetime and inactivity timeout (`720h` = 30 days, extended automatically while active) |
+| `ALLOW_PUBLIC_REGISTRATION` | `false` | Whether to allow public self-registration; **disabled by default (`false`)** for private deployments so accounts are created by an admin |
+| `ADMIN_EMAIL` | `admin@portus.local` | Default administrator email; if no admin exists yet on startup, this account is created (or an existing user with the same email is promoted) |
+| `ADMIN_PASSWORD` | empty (auto-generated) | Optional initial admin password; if left empty on first boot, a random 18-character strong password is **printed once** in container logs |
+| `DB_DRIVER` | `sqlite` | Database backend; defaults to embedded `sqlite` (persisted at `/data/portus.db`), or `postgres` for team deployments |
+| `UPDATER_GITHUB_REPO` | `aansore/portus` | GitHub repository used by desktop clients to check for updates |
+| `UPDATER_PROXY_DOWNLOAD` | `false` | Set to `true` to proxy update binary downloads through the self-hosted server (requires `UPDATER_PUBLIC_BASE_URL`) |
 
-快速生成密钥并写入 `.env` 示例：
+Quickly generate `JWT_SECRET` and write it into `.env`:
 
 ```bash
 sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" .env
 ```
 
-#### 步骤 2：启动服务端并获取初始管理员凭证
+#### Step 2: Start Server & Retrieve Initial Admin Credentials
 
 ```bash
-# 拉取最新镜像并后台启动（默认 SQLite）
+# Pull the latest image and start in the background (default SQLite)
 docker compose pull
 docker compose up -d
 ```
 
-如团队使用 **PostgreSQL 16**，请在 `.env` 中设置 `DB_DRIVER=postgres` 与 `DATABASE_URL=postgres://portus:<password>@postgres:5432/portus?sslmode=disable`，然后执行：
+For team deployments using **PostgreSQL 16**, set `DB_DRIVER=postgres` and `DATABASE_URL=postgres://portus:<password>@postgres:5432/portus?sslmode=disable` in `.env`, then run:
 
 ```bash
 docker compose --profile postgres pull
 docker compose --profile postgres up -d
 ```
 
-查看启动日志、管理员初始密码，并验证 `/health` 与网页版：
+Inspect startup logs, retrieve the initial admin password, and verify `/health` and the Web UI:
 
 ```bash
-# 1. 确认容器状态为 Up (healthy)
+# 1. Confirm container status is Up (healthy)
 docker compose ps
 
-# 2. 查看日志（若 ADMIN_PASSWORD 留空，首次启动会在此打印默认管理员 Email 与 Password）
+# 2. View logs (if ADMIN_PASSWORD is empty, the initial admin Email and Password are printed once here)
 docker compose logs portus-server
 
-# 3. 本机健康检查（加 --noproxy '*' 避免宿主机代理环境变量干扰）
+# 3. Local health check (--noproxy '*' avoids interference from host proxy env vars)
 curl --noproxy '*' -i http://127.0.0.1:${PORT:-8080}/health
 
-# 4. 验证网页版首页已内置返回 HTML
+# 4. Verify the bundled Web UI returns HTML
 curl --noproxy '*' -I http://127.0.0.1:${PORT:-8080}/
 ```
 
-健康检查成功返回示例：
+Example successful health check response:
 
 ```http
 HTTP/1.1 200 OK
@@ -288,11 +294,11 @@ Content-Type: application/json
 {"status":"ok","db":"sqlite"}
 ```
 
-#### 步骤 3（生产环境推荐）：配置反向代理与自动 HTTPS
+#### Step 3 (Recommended for Production): Configure Reverse Proxy & Automatic HTTPS
 
-同步流量、Web UI（`/`）、WebSocket（`/api/v1/sync/ws` 与 `/api/v1/web/ssh/ws`）及 Web SFTP 上传建议在公网环境下通过 **Caddy 2** 或 **Nginx** 终结 HTTPS（默认反代本机 `8080` 端口）：
+For public deployments, terminate HTTPS in front of port `8080` using **Caddy 2** or **Nginx** to serve sync traffic, the Web UI (`/`), WebSockets (`/api/v1/sync/ws` and `/api/v1/web/ssh/ws`), and Web SFTP uploads:
 
-**Caddy 2 参考配置 (`/etc/caddy/Caddyfile`)：**
+**Caddy 2 reference config (`/etc/caddy/Caddyfile`):**
 
 ```caddyfile
 sync.example.com {
@@ -311,9 +317,9 @@ sync.example.com {
 }
 ```
 
-> 修改后务必执行校验并重载：`sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`。
+> Always validate and reload after editing: `sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`.
 
-**Nginx 参考配置：**
+**Nginx reference config:**
 
 ```nginx
 server {
@@ -331,7 +337,7 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
 
-        # WebSocket (/api/v1/sync/ws & /api/v1/web/ssh/ws) 与下载流透传必需
+        # Required for WebSocket (/api/v1/sync/ws & /api/v1/web/ssh/ws) and streaming downloads
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_buffering off;
@@ -341,51 +347,51 @@ server {
 ```
 
 > [!TIP]
-> - 反代目标端口需与 `.env` 中 `PORT=` 保持一致（默认为 `8080`）。
-> - 若反代运行在宿主机，建议 `.env` 中设 `PORTUS_BIND=127.0.0.1`，防火墙只放行 `80`/`443`；若需局域网/公网 IP 直连，设 `PORTUS_BIND=0.0.0.0` 并放行 `${PORT}`。
+> - Keep the reverse-proxy upstream port aligned with `PORT=` in `.env` (default `8080`).
+> - If the reverse proxy runs on the same host, set `PORTUS_BIND=127.0.0.1` in `.env` and expose only ports `80`/`443` through the firewall. For direct LAN/public IP access, set `PORTUS_BIND=0.0.0.0` and allow `${PORT}`.
 
 ---
 
-### 2. 网页版使用与管理员用户管理 (Web App & Admin Management)
+### 2. Web App Usage & Administrator User Management
 
-1. **打开网页版**：浏览器访问 `https://sync.example.com`（或局域网 `http://<服务器IP>:${PORT}`）。
-2. **管理员首次登录**：由于公开注册已关闭，登录页仅提供登录表单。使用 `ADMIN_EMAIL`（默认 `admin@portus.local`）与初始密码登录（设备名称由浏览器自动识别）。
-3. **7 天会话保持与超时锁定**：网页版登录后通过 `HttpOnly` 刷新 Cookie 在同台设备最长保持 **7 天** 登录状态（7 天到期后强制重新输入邮箱与主密码登录）。可在 **Settings -> Session & Auto-Lock** 中设置页面刷新与无操作锁定超时时间（或设为永不超时，超时/锁定后仅需重新输入主密码解锁）。
-4. **立即修改主密码**：若使用系统自动生成的随机密码，登录后会引导前往 **Settings -> Change Master Password**。输入当前密码与新主密码后，客户端会在本地重新派生密钥并原子重加密上传 Vault。
-5. **添加与管理成员账号（仅管理员可见）**：点击左侧导航栏（或移动端底部菜单）的 **Users**：
-   - **创建账号**：点击 **Add User**，输入邮箱、显示名、角色（`user` / `admin`）与初始密码（支持一键生成高强度密码并复制，勾选「首次登录要求修改密码」）。
-   - **成员生命周期管控**：支持一键切换角色、**禁用/启用账号**（禁用后服务端会立刻踢下线该账号的所有 Sync 与 WebSSH WebSocket 会话）、重置密码（支持可选清空其旧 Vault 以便重新初始化）、查看/远程吊销成员的任意已登录设备、**永久删除已吊销 (Revoked) 的设备记录**及删除账号。
-   - **已吊销设备强制重新认证**：在用户设置或管理员后台手动吊销设备后，对应设备会自动下线锁定并要求重新使用邮箱与主密码完整登录。
-6. **网页版操作能力**：
-   - 支持主机/分组管理、Tag 与置顶、`Cmd/Ctrl + K` 全局搜索、SSH Config 导入导出。
-   - 支持浏览器内直接打开 WebSocket SSH 终端（`xterm.js`、真彩色、多标签、自由分屏、广播输入、终端工具栏字号调整 `A-`/`A+` 及 `Ctrl/Cmd + =/-/0` 快捷键、`logout`/`exit` 正常退出自动关闭标签或分屏、移动端箭头虚拟键盘条长按连发不收起键盘）。
-   - 支持 Web SFTP 远程文件浏览、创建目录、重命名、权限 `chmod`、在线文本编辑、拖拽/批量上传（最大 256 MiB）及文件流式下载。
-   - 支持代码片段（占位符变量）与多主机并发批量执行（最大并发 8）。
-   - 支持密钥链管理（服务端生成 Ed25519 密钥对、`ssh-copy-id` 一键部署公钥）及同步设备管理。
-   - *原生端专属功能说明*：本地 Shell 终端（PTY）、本机端口绑定转发（`-L/-R/-D` 实际流量监听，规则可正常同步）及桌面自动更新仅限原生客户端。
+1. **Open the Web App**: Visit `https://sync.example.com` (or `http://<server-ip>:${PORT}` on a LAN).
+2. **Initial Administrator Sign-In**: Because public registration is disabled by default, only the sign-in form is shown. Sign in using `ADMIN_EMAIL` (default `admin@portus.local`) and the initial password (device name is detected automatically from the browser).
+3. **7-Day Session Persistence & Auto-Lock**: Web sessions persist for up to **7 days** on the same device via an `HttpOnly` refresh cookie (after 7 days, full email + Master Password sign-in is required). Configure page-reload and inactivity lock timeouts (or choose Never) under **Settings -> Session & Auto-Lock**; inside the 7-day window, unlocking only requires your Master Password.
+4. **Change the Temporary Master Password**: If you signed in with the auto-generated random password, navigate to **Settings -> Change Master Password**. After entering your current and new passwords, the client re-derives keys locally and atomically re-encrypts and uploads the vault.
+5. **Create & Manage User Accounts (Admin Only)**: Open **Users** in the left sidebar (or mobile bottom menu):
+   - **Add Users**: Click **Add User**, enter email, display name, role (`user` / `admin`), and initial password (supports one-click strong password generation & copy, plus an option to require password change on first login).
+   - **Lifecycle Management**: Toggle roles, **disable/enable accounts** (disabling immediately kicks all active Sync and WebSSH WebSocket sessions), reset passwords (with optional old vault wipe for re-initialization), inspect/remotely revoke any authorized device, **permanently delete revoked device records**, and delete accounts.
+   - **Forced Re-Authentication on Revocation**: Once a device is manually revoked from User Settings or the Admin console, that device is logged out and locked, requiring full email + Master Password sign-in again.
+6. **Web App Capabilities**:
+   - Hosts/groups management, tags & pinning, `Cmd/Ctrl + K` global search, and SSH config import/export.
+   - In-browser WebSocket SSH terminal (`xterm.js`, TrueColor, multiple tabs, recursive split panes, broadcast input, terminal toolbar font-size buttons `A-`/`A+` and `Ctrl/Cmd + =/-/0` shortcuts, automatic tab/pane close on normal `logout`/`exit`, and IME-stable mobile arrow virtual keyboard bar with hold-to-repeat).
+   - Web SFTP remote file browser, mkdir, rename, `chmod`, inline text editor, drag-and-drop / batch upload (up to 256 MiB), and streaming downloads.
+   - Snippets (with placeholder variables) and parallel multi-host batch execution (up to 8 concurrent hosts).
+   - Keychain management (server-side Ed25519 key pair generation, one-click `ssh-copy-id` public key deployment) and authorized device management.
+   - *Native-only features*: Local shell terminal (PTY), local port-forwarding listeners (`-L/-R/-D` live traffic binding; rules still sync across Web), and desktop auto-updates are exclusive to native clients.
 
 ---
 
-### 3. 桌面端与移动端客户端接入流程 (Native Client Setup)
+### 3. Desktop & Mobile Native Client Setup
 
-由于服务端默认关闭公开注册（`ALLOW_PUBLIC_REGISTRATION=false`），客户端界面中不再展示公开注册入口，**账号需由管理员在网页版 `Users` 中预先创建**。
+Because public self-registration is disabled by default (`ALLOW_PUBLIC_REGISTRATION=false`), native clients do not display a public registration form. **Accounts must be pre-created by an administrator in the Web UI under `Users`.**
 
-1. 打开桌面端或移动端 Portus，在 **Portus Vault** 页面切换至 **Sync Server** 标签页（若已在本地建库，则进入 **Settings -> E2EE Self-Hosted Sync Server**）。
-2. **Self-Hosted Sync Server URL**：填写服务端**纯基础地址**（例如 `https://sync.example.com` 或内网直连 `http://192.168.1.10:8080`），**不要**自行在末尾拼接 `/health` 或 `/api/v1`。服务器地址一经验证或登录即会**永久保存在本地**，后续锁定、退出或重登均无需重复输入。
-3. 点击右侧 **Test Connection**，确认返回绿色 `Connected (... • status: ok, db: sqlite)`。
-4. 输入管理员为你创建的 **Email** 与 **Master Password**（设备名称会自动获取当前主机名/设备型号），点击 **Sign In & Pull Encrypted Vault**。
-5. 客户端向服务端拉取账号 `kdf_salt` 与参数后，在本地通过 `Argon2id + HKDF-SHA256` 派生 `db_key` 与 `sync_enc_key`，初始化本地加密库并拉取解密你的 Hosts、Groups、SSH Keys、Snippets 与 Tunnel 规则，同时建立 WebSocket 实时增量同步。
-6. **客户端自动锁定设置**：可在 **Settings -> Session & Auto-Lock** 中设置应用退出/空闲自动锁定超时时间或设为「永不锁定」，避免每次重启应用都重复输入主密码。
-7. **临时密码改密**：若管理员勾选了首次登录改密，请在登录后前往 **Settings -> Change Master Password** 设置你的专属主密码。
-8. **桌面端自托管在线更新（可选）**：进入 **Settings -> Updates & About Portus -> Custom Self-Hosted Updater Server URL** 填入服务端基础地址即可。
+1. Open the desktop or mobile Portus app and switch to the **Sync Server** tab on the **Portus Vault** screen (if a local vault already exists, open **Settings -> E2EE Self-Hosted Sync Server**).
+2. **Self-Hosted Sync Server URL**: Enter the server's **bare base origin** (for example `https://sync.example.com` or `http://192.168.1.10:8080`) — do **not** append `/health` or `/api/v1`. Once verified or signed in, the server URL is **permanently persisted locally** so you never have to re-enter it across locks, restarts, or re-logins.
+3. Click **Test Connection** and verify the green status `Connected (... • status: ok, db: sqlite)`.
+4. Enter the **Email** and **Master Password** created by your admin (the device name is detected automatically from the hostname/device model), then click **Sign In & Pull Encrypted Vault**.
+5. The client fetches the account's `kdf_salt` and KDF parameters, derives `db_key` and `sync_enc_key` locally via `Argon2id + HKDF-SHA256`, initializes the encrypted local database, decrypts your Hosts, Groups, SSH Keys, Snippets, and Tunnel rules, and establishes real-time WebSocket incremental sync.
+6. **Client Auto-Lock Settings**: Configure app-exit and idle auto-lock timeouts (or choose Never Lock) in **Settings -> Session & Auto-Lock** to avoid re-entering the Master Password on every launch.
+7. **Temporary Password Rotation**: If the administrator required a password change on first login, go to **Settings -> Change Master Password** to set your personal Master Password.
+8. **Optional Desktop Self-Hosted Updater**: Enter your server's base origin under **Settings -> Updates & About Portus -> Custom Self-Hosted Updater Server URL**.
 
-#### 无 Docker 环境直接源码运行
+#### Running from Source Without Docker
 
 ```bash
-# 1. 先构建网页版静态资源（可选，若需要内置网页版）
+# 1. Build the Web UI static bundle first (optional, if you want the bundled Web app)
 cd client && npm install && npm run build
 
-# 2. 启动 Go 服务端
+# 2. Start the Go server
 cd ../server
 JWT_SECRET=$(openssl rand -hex 32) \
   WEB_DIST_DIR=../client/dist \
@@ -395,35 +401,35 @@ JWT_SECRET=$(openssl rand -hex 32) \
 
 ---
 
-### 4. 常见问题排查 (Troubleshooting)
+### 4. Troubleshooting
 
 1. **`Sync error: Server health check received an empty HTTP 200 OK response from https://.../health`**
-   - **原因**：Portus 自身的 `/health` 接口**永远会返回 JSON**（`{"status":"ok","db":"sqlite"}`），绝不会返回空响应体 200 OK。当看到该报错时，说明外部反向代理（如 Caddy / Nginx / CDN / 负载均衡）自己直接返回了空 HTTP 200 OK，**请求并没有真正转发到 Portus 后端**（常见于 Caddyfile 中对应域名块缺失或写错了 `reverse_proxy`、存在空的站点块、或者路由 matcher 未命中）。
-   - **排查步骤**：
-     1. 先绕过反代验证本机后端正常：
+   - **Cause**: Portus's own `/health` endpoint **always returns JSON** (`{"status":"ok","db":"sqlite"}`) and never emits an empty 200 OK body. This error means an external reverse proxy (Caddy / Nginx / CDN / load balancer) answered directly with an empty HTTP 200 OK instead of forwarding the request to Portus (common when a site block in Caddyfile is empty, missing `reverse_proxy`, or a route matcher does not match).
+   - **Checklist**:
+     1. Bypass the reverse proxy and test the local backend directly:
         ```bash
         curl --noproxy '*' -i http://127.0.0.1:8080/health
         ```
-        此处必须看到 `{"status":"ok","db":"sqlite"}`。
-     2. 再检查通过域名的实际响应头与响应体：
+        This must return `{"status":"ok","db":"sqlite"}`.
+     2. Check the response headers and body through your domain:
         ```bash
         curl -i https://sync.example.com/health
         ```
-        观察是否缺少 `{"status":"ok",...}` 且存在多余或异常的 `Server` 响应头。
-     3. 核对 `/etc/caddy/Caddyfile` 包含完整 `reverse_proxy 127.0.0.1:8080`（若 `.env` 修改过 `PORT`，需保持端口一致，参考上文第 3 步），运行 `sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`。
+        Look for a missing `{"status":"ok",...}` body and unexpected `Server` headers.
+     3. Verify `/etc/caddy/Caddyfile` includes `reverse_proxy 127.0.0.1:8080` (matching `PORT` in `.env` if customized; see Step 3 above), then run `sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`.
 
-2. **`curl: (56) Recv failure: Connection reset by peer`（例如 `curl --noproxy '*' -i http://127.0.0.1:8080/health`）**
-   - **端口错位（最常见于旧版 `docker-compose.yml`）**：旧配置中若把宿主自定义端口（如 `PORT=18080`）直接传入容器环境变量且只映射 `18080:8080`，会导致容器内监听 `18080` 而宿主机把流量转往容器 `8080`，外部访问立即被 RST 重置。服务端现已在容器内默认强制绑定 IPv4 `0.0.0.0` + best-effort IPv6 `[::]`，并在 `PORTUS_IN_DOCKER=true` 且 `PORT!=8080` 时同时兼听 `8080` 与 `$PORT`。仍建议同步更新至最新版 `server/docker-compose.yml` 后执行 `docker compose pull && docker compose up -d`。
-   - **缺少 `JWT_SECRET` 导致重启循环**：`PORTUS_ENV=production` 下未设置 `JWT_SECRET` 会让进程退出重启；请用 `docker compose logs portus-server` 查看日志，并确认 `.env` 已写入 `openssl rand -hex 32` 生成的 64 位密钥。
-   - **协议混用**：请勿用 `http://` 请求仅开放 HTTPS 的反代端口。
+2. **`curl: (56) Recv failure: Connection reset by peer` (e.g. `curl --noproxy '*' -i http://127.0.0.1:8080/health`)**
+   - **Port mismatch (common with older `docker-compose.yml`)**: Passing a custom host port (e.g. `PORT=18080`) into the container while mapping `18080:8080` caused the server to bind `18080` inside the container while Docker forwarded to `8080`, resetting connections immediately. The server now binds IPv4 `0.0.0.0` + best-effort IPv6 `[::]` by default, and when `PORTUS_IN_DOCKER=true` and `PORT!=8080` it listens on both `8080` and `$PORT`. Still, update to the latest `server/docker-compose.yml` and run `docker compose pull && docker compose up -d`.
+   - **Restart loop from missing `JWT_SECRET`**: In `PORTUS_ENV=production`, omitting `JWT_SECRET` causes the process to exit and restart. Check `docker compose logs portus-server` and ensure `.env` contains a 64-char hex secret generated with `openssl rand -hex 32`.
+   - **Protocol mismatch**: Do not send plain `http://` requests to an HTTPS-only reverse-proxy port.
 
-3. **客户端提示 `expected JSON ... but received HTML` 或 403/405**
-   - 确认填写的 Sync Server URL 是**纯根域名**，而非子路径或另一套服务。
-   - 若反代把 `http://` 301/302 重定向到 `https://`，`POST` 登录请求会被转成 `GET` 而失败；客户端 URL 请直接填写 `https://...`。
-   - 若服务端 `ALLOW_PUBLIC_REGISTRATION=false`，公开注册将返回 `403 public registration is disabled by server administrator` 提示，请使用管理员创建的账号通过 **Sign In & Pull** 登录。
+3. **Client reports `expected JSON ... but received HTML` or 403/405**
+   - Verify the configured Sync Server URL is the **bare root origin**, not a subpath or a different service.
+   - If the reverse proxy 301/302-redirects `http://` to `https://`, `POST` login requests are downgraded to `GET` and fail; enter `https://...` directly in the client.
+   - When `ALLOW_PUBLIC_REGISTRATION=false`, public registration returns `403 public registration is disabled by server administrator`; sign in with an admin-created account via **Sign In & Pull**.
 
-4. **Docker 运行报 `sqlite: unable to open database file: out of memory (14)`**
-   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.4` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
+4. **Docker fails with `sqlite: unable to open database file: out of memory (14)`**
+   - The host-mounted `/data` directory is not writable by UID/GID `10001:10001`, preventing SQLite WAL file creation. Upgrade to the `0.2.4` / `latest` image (which includes `docker-entrypoint.sh` to fix directory ownership automatically).
 
 ---
 
