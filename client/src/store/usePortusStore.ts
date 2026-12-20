@@ -49,6 +49,14 @@ import {
 } from "../lib/tauri";
 import { randomUuid } from "../lib/webCrypto";
 import { terminalStreamHub } from "../lib/terminalStreamHub";
+import {
+  collectPaneIds,
+  collectSessionIds,
+  removePaneFromTree,
+  removeSessionFromWorkspaceState,
+  splitLeafInTree,
+  updateRatioInTree,
+} from "../lib/terminalTabs";
 import type {
   ActiveSection,
   AppSettings,
@@ -61,7 +69,6 @@ import type {
   SftpTransferItem,
   Snippet,
   SplitDirection,
-  SplitPaneNode,
   SshKey,
   SyncDevice,
   SyncStatus,
@@ -80,10 +87,14 @@ export interface ToastNotice {
   message?: string;
 }
 
+export const MIN_TERMINAL_FONT_SIZE = 10;
+export const MAX_TERMINAL_FONT_SIZE = 26;
+export const DEFAULT_TERMINAL_FONT_SIZE = 14;
+
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "tokyo-night",
   fontFamily: '"JetBrains Mono", monospace',
-  fontSize: 14,
+  fontSize: DEFAULT_TERMINAL_FONT_SIZE,
   copyOnSelect: false,
   scrollback: 5000,
   customServerUrl: "",
@@ -114,108 +125,6 @@ function genId(prefix: string): string {
   } catch {
     return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
   }
-}
-
-function collectSessionIds(node: SplitPaneNode): string[] {
-  if (node.type === "leaf") return [node.sessionId];
-  return [
-    ...collectSessionIds(node.first),
-    ...collectSessionIds(node.second),
-  ];
-}
-
-function collectPaneIds(node: SplitPaneNode): string[] {
-  if (node.type === "leaf") return [node.paneId];
-  return [...collectPaneIds(node.first), ...collectPaneIds(node.second)];
-}
-
-function splitLeafInTree(
-  node: SplitPaneNode,
-  targetPaneId: string,
-  direction: SplitDirection,
-  newPaneId: string,
-  newSessionId: string
-): SplitPaneNode {
-  if (node.type === "leaf") {
-    if (node.paneId !== targetPaneId) return node;
-    return {
-      type: "split",
-      id: genId("split"),
-      direction,
-      ratio: 0.5,
-      first: node,
-      second: {
-        type: "leaf",
-        paneId: newPaneId,
-        sessionId: newSessionId,
-      },
-    };
-  }
-  return {
-    ...node,
-    first: splitLeafInTree(
-      node.first,
-      targetPaneId,
-      direction,
-      newPaneId,
-      newSessionId
-    ),
-    second: splitLeafInTree(
-      node.second,
-      targetPaneId,
-      direction,
-      newPaneId,
-      newSessionId
-    ),
-  };
-}
-
-function updateRatioInTree(
-  node: SplitPaneNode,
-  splitId: string,
-  ratio: number
-): SplitPaneNode {
-  if (node.type === "leaf") return node;
-  const clamped = Math.min(0.85, Math.max(0.15, ratio));
-  if (node.id === splitId) {
-    return { ...node, ratio: clamped };
-  }
-  return {
-    ...node,
-    first: updateRatioInTree(node.first, splitId, clamped),
-    second: updateRatioInTree(node.second, splitId, clamped),
-  };
-}
-
-function removePaneFromTree(
-  node: SplitPaneNode,
-  targetPaneId: string
-): { node: SplitPaneNode | null; removedSessionId?: string } {
-  if (node.type === "leaf") {
-    if (node.paneId === targetPaneId) {
-      return { node: null, removedSessionId: node.sessionId };
-    }
-    return { node };
-  }
-  const leftRes = removePaneFromTree(node.first, targetPaneId);
-  if (leftRes.removedSessionId) {
-    return {
-      node: leftRes.node
-        ? { ...node, first: leftRes.node }
-        : node.second,
-      removedSessionId: leftRes.removedSessionId,
-    };
-  }
-  const rightRes = removePaneFromTree(node.second, targetPaneId);
-  if (rightRes.removedSessionId) {
-    return {
-      node: rightRes.node
-        ? { ...node, second: rightRes.node }
-        : node.first,
-      removedSessionId: rightRes.removedSessionId,
-    };
-  }
-  return { node };
 }
 
 interface PortusStore {
@@ -279,6 +188,7 @@ interface PortusStore {
   startTunnel: (ruleId: string) => Promise<void>;
   stopTunnel: (ruleId: string) => Promise<void>;
   saveSettings: (settings: AppSettings) => Promise<void>;
+  setFontSize: (fontSize: number) => void;
   triggerSyncNow: () => Promise<void>;
   backgroundSync: () => Promise<void>;
   refreshSyncState: () => Promise<void>;
@@ -331,6 +241,14 @@ interface PortusStore {
 }
 
 let listenersRegistered = false;
+let settingsSaveSeq = 0;
+let fontSizePersistTimer: ReturnType<typeof setTimeout> | null = null;
+const clearPendingFontSizePersist = () => {
+  if (fontSizePersistTimer !== null) {
+    clearTimeout(fontSizePersistTimer);
+    fontSizePersistTimer = null;
+  }
+};
 const pendingTerminalStatuses = new Map<
   string,
   { status: TerminalStatusState; message?: string | null }
@@ -346,6 +264,34 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     });
 
     await onTerminalStatus(({ sessionId, status, message }) => {
+      if (status === "disconnected") {
+        const current = get().sessions[sessionId];
+        if (!current) {
+          pendingTerminalStatuses.set(sessionId, { status, message });
+          return;
+        }
+        if (current.status !== "error") {
+          terminalStreamHub.clearSession(sessionId);
+          set((state) => {
+            const removed = removeSessionFromWorkspaceState(
+              state.tabs,
+              state.activeTabId,
+              state.sessions,
+              state.broadcastSessionIds,
+              sessionId
+            );
+            if (!removed.changed) return state;
+            return {
+              tabs: removed.tabs,
+              activeTabId: removed.activeTabId,
+              sessions: removed.sessions,
+              broadcastSessionIds: removed.broadcastSessionIds,
+            };
+          });
+        }
+        return;
+      }
+
       set((state) => {
         const existing = state.sessions[sessionId];
         if (!existing) {
@@ -427,6 +373,10 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     if (pending) {
       pendingTerminalStatuses.delete(info.sessionId);
     }
+    if (pending?.status === "disconnected") {
+      terminalStreamHub.clearSession(info.sessionId);
+      return;
+    }
     const meta: TerminalSessionMeta = {
       sessionId: info.sessionId,
       title: info.hostName || title,
@@ -461,6 +411,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
               tab.root,
               options.splitPaneId!,
               options.splitDirection!,
+              genId("split"),
               newPaneId,
               info.sessionId
             ),
@@ -721,6 +672,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     },
 
     handleAuthRevoked: async (reason?: string) => {
+      clearPendingFontSizePersist();
       const activeIds = Object.keys(get().sessions);
       await Promise.allSettled(activeIds.map((id) => terminalClose(id)));
       activeIds.forEach((id) => terminalStreamHub.clearSession(id));
@@ -765,6 +717,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     },
 
     lockVault: async () => {
+      clearPendingFontSizePersist();
       const activeIds = Object.keys(get().sessions);
       await Promise.allSettled(activeIds.map((id) => terminalClose(id)));
       activeIds.forEach((id) => terminalStreamHub.clearSession(id));
@@ -946,8 +899,52 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     },
 
     saveSettings: async (newSettings) => {
-      const saved = await settingsSave(newSettings);
-      set({ settings: saved });
+      clearPendingFontSizePersist();
+      const seq = ++settingsSaveSeq;
+      const optimistic: AppSettings = {
+        ...DEFAULT_SETTINGS,
+        ...newSettings,
+        virtualKeyboardKeys:
+          newSettings.virtualKeyboardKeys?.length > 0
+            ? newSettings.virtualKeyboardKeys
+            : DEFAULT_SETTINGS.virtualKeyboardKeys,
+      };
+      set({ settings: optimistic });
+      const saved = await settingsSave(optimistic);
+      if (seq === settingsSaveSeq) {
+        set({ settings: saved });
+      }
+    },
+
+    setFontSize: (fontSize) => {
+      const clamped = Math.min(
+        MAX_TERMINAL_FONT_SIZE,
+        Math.max(MIN_TERMINAL_FONT_SIZE, Math.round(fontSize))
+      );
+      if (get().settings.fontSize === clamped) return;
+      set((state) => ({
+        settings: { ...state.settings, fontSize: clamped },
+      }));
+      clearPendingFontSizePersist();
+      const seq = ++settingsSaveSeq;
+      fontSizePersistTimer = setTimeout(() => {
+        fontSizePersistTimer = null;
+        if (seq !== settingsSaveSeq) return;
+        const snapshot = get().settings;
+        void settingsSave(snapshot)
+          .then((saved) => {
+            if (seq === settingsSaveSeq) {
+              set({ settings: saved });
+            }
+          })
+          .catch((err) => {
+            get().pushToast({
+              kind: "error",
+              title: "Failed to save font size",
+              message: err instanceof Error ? err.message : String(err),
+            });
+          });
+      }, 350);
     },
 
     triggerSyncNow: async () => {

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Keyboard,
   Plus,
@@ -11,7 +11,12 @@ import {
   X,
 } from "lucide-react";
 import { isTauriRuntime } from "../lib/tauri";
-import { usePortusStore } from "../store/usePortusStore";
+import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  MAX_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  usePortusStore,
+} from "../store/usePortusStore";
 import type { SplitDirection, SplitPaneNode } from "../types";
 import { BroadcastBar } from "./BroadcastBar";
 import { SplitPaneTree } from "./SplitPaneTree";
@@ -42,6 +47,8 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   const activeTabId = usePortusStore((s) => s.activeTabId);
   const hosts = usePortusStore((s) => s.hosts);
   const platform = usePortusStore((s) => s.platform);
+  const fontSize = usePortusStore((s) => s.settings.fontSize);
+  const setFontSize = usePortusStore((s) => s.setFontSize);
   const broadcastEnabled = usePortusStore((s) => s.broadcastEnabled);
   const setBroadcastEnabled = usePortusStore((s) => s.setBroadcastEnabled);
   const setActiveTab = usePortusStore((s) => s.setActiveTab);
@@ -61,6 +68,63 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   const [showVkbOverride, setShowVkbOverride] = useState<boolean | null>(null);
   const [stickyCtrl, setStickyCtrl] = useState(false);
   const [stickyAlt, setStickyAlt] = useState(false);
+  const fontControlsRef = useRef<HTMLDivElement>(null);
+  const suppressedFontClickUntilRef = useRef(0);
+
+  const applyFontAction = (action: string | null) => {
+    const cur = usePortusStore.getState().settings.fontSize;
+    if (action === "dec") {
+      usePortusStore.getState().setFontSize(cur - 1);
+    } else if (action === "inc") {
+      usePortusStore.getState().setFontSize(cur + 1);
+    } else if (action === "reset") {
+      usePortusStore.getState().setFontSize(DEFAULT_TERMINAL_FONT_SIZE);
+    }
+  };
+
+  useEffect(() => {
+    const el = fontControlsRef.current;
+    if (!el) return;
+    let activeAction: string | null = null;
+    let activeTouchId: number | null = null;
+
+    const onTouchStart = (e: TouchEvent) => {
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+        "[data-font-action]"
+      );
+      if (!btn) return;
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      e.preventDefault();
+      activeAction = btn.getAttribute("data-font-action");
+      activeTouchId = touch.identifier;
+      suppressedFontClickUntilRef.current = Date.now() + 600;
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (activeTouchId === null || !activeAction) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === activeTouchId) {
+          const action = activeAction;
+          activeAction = null;
+          activeTouchId = null;
+          if (e.type !== "touchcancel") {
+            applyFontAction(action);
+          }
+          break;
+        }
+      }
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+    };
+  }, [tabs.length]);
 
   const isMobileViewport =
     platform?.isMobile ||
@@ -171,6 +235,59 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
 
         {/* Workspace Controls */}
         <div className="flex shrink-0 items-center gap-1">
+          <div
+            ref={fontControlsRef}
+            className="flex shrink-0 items-center rounded-md border border-slate-800 bg-[#111622] p-0.5"
+          >
+            <button
+              type="button"
+              tabIndex={-1}
+              data-font-action="dec"
+              disabled={fontSize <= MIN_TERMINAL_FONT_SIZE}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (Date.now() < suppressedFontClickUntilRef.current) return;
+                setFontSize(fontSize - 1);
+              }}
+              title="Decrease Font Size (Ctrl/Cmd+-)"
+              aria-label="Decrease font size"
+              className="portus-vkb-key rounded px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-font-action="reset"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (Date.now() < suppressedFontClickUntilRef.current) return;
+                setFontSize(DEFAULT_TERMINAL_FONT_SIZE);
+              }}
+              title={`Reset Font Size to ${DEFAULT_TERMINAL_FONT_SIZE}px (Ctrl/Cmd+0)`}
+              aria-label="Reset font size"
+              className="portus-vkb-key tabular-nums rounded px-1.5 py-0.5 font-mono text-[10px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+            >
+              {fontSize}px
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-font-action="inc"
+              disabled={fontSize >= MAX_TERMINAL_FONT_SIZE}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                if (Date.now() < suppressedFontClickUntilRef.current) return;
+                setFontSize(fontSize + 1);
+              }}
+              title="Increase Font Size (Ctrl/Cmd++)"
+              aria-label="Increase font size"
+              className="portus-vkb-key rounded px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
+            >
+              A+
+            </button>
+          </div>
+
           {activeTab && (
             <>
               <button

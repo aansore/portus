@@ -27,7 +27,11 @@ import {
   syncLogout,
   syncRevokeDevice,
 } from "../lib/tauri";
-import { usePortusStore } from "../store/usePortusStore";
+import {
+  MAX_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  usePortusStore,
+} from "../store/usePortusStore";
 import {
   matchFontPreset,
   TERMINAL_FONT_PRESETS,
@@ -41,6 +45,7 @@ interface SettingsViewProps {
 export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const settings = usePortusStore((s) => s.settings);
   const saveSettings = usePortusStore((s) => s.saveSettings);
+  const setFontSize = usePortusStore((s) => s.setFontSize);
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
   const lockVault = usePortusStore((s) => s.lockVault);
   const setLockTimeout = usePortusStore((s) => s.setLockTimeout);
@@ -403,14 +408,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               </label>
               <input
                 type="range"
-                min={10}
-                max={24}
+                min={MIN_TERMINAL_FONT_SIZE}
+                max={MAX_TERMINAL_FONT_SIZE}
                 value={settings.fontSize}
-                onChange={(e) =>
-                  void handleAppearanceSave({
-                    fontSize: Number(e.target.value),
-                  })
-                }
+                onChange={(e) => setFontSize(Number(e.target.value))}
                 className="mt-2 w-full accent-sky-500"
               />
             </div>
@@ -877,7 +878,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 Updates &amp; About Portus
               </div>
               <div className="rounded-md border border-slate-800 bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-slate-300">
-                v{platform?.appVersion ?? "0.2.3"} • {platform?.os ?? "desktop"}{" "}
+                v{platform?.appVersion ?? "0.2.4"} • {platform?.os ?? "desktop"}{" "}
                 ({platform?.arch ?? "x86_64"})
               </div>
             </div>

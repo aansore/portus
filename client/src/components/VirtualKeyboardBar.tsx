@@ -1,6 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, SlidersHorizontal, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ChevronDown,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
 import { terminalWrite } from "../lib/tauri";
+import {
+  getArrowDirection,
+  getVirtualKeyAriaLabel,
+  VIRTUAL_KEY_SEQUENCES,
+  VirtualKeyTouchController,
+} from "../lib/virtualKeyTouch";
 import { usePortusStore } from "../store/usePortusStore";
 
 interface VirtualKeyboardBarProps {
@@ -26,24 +40,6 @@ const NON_REPEATABLE_KEYS = new Set<string>([
   "^Z",
   "^L",
 ]);
-
-const SPECIAL_KEY_SEQUENCES: Record<string, string> = {
-  Esc: "\x1b",
-  Tab: "\t",
-  Up: "\x1b[A",
-  Down: "\x1b[B",
-  Right: "\x1b[C",
-  Left: "\x1b[D",
-  Home: "\x1b[H",
-  End: "\x1b[F",
-  PgUp: "\x1b[5~",
-  PgDn: "\x1b[6~",
-  Enter: "\r",
-  "^C": "\x03",
-  "^D": "\x04",
-  "^Z": "\x1a",
-  "^L": "\x0c",
-};
 
 const PRESET_POOL = [
   "Esc",
@@ -81,6 +77,21 @@ interface HoldRepeatState {
   intervalTimer: number | null;
 }
 
+function renderKeyContent(label: string): React.ReactNode {
+  switch (getArrowDirection(label)) {
+    case "up":
+      return <ArrowUp className="h-3.5 w-3.5" />;
+    case "down":
+      return <ArrowDown className="h-3.5 w-3.5" />;
+    case "left":
+      return <ArrowLeft className="h-3.5 w-3.5" />;
+    case "right":
+      return <ArrowRight className="h-3.5 w-3.5" />;
+    default:
+      return label;
+  }
+}
+
 export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   visible,
   keyboardOpen = false,
@@ -98,18 +109,27 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [customInput, setCustomInput] = useState("");
+  const [pressedKey, setPressedKey] = useState<string | null>(null);
+
+  const keysStripRef = useRef<HTMLDivElement>(null);
 
   const latestRef = useRef({
     activeSessionId,
+    keyboardOpen,
     stickyCtrl,
     stickyAlt,
+    onToggleCtrl,
+    onToggleAlt,
     onConsumeModifiers,
     onRefocusTerminal,
   });
   latestRef.current = {
     activeSessionId,
+    keyboardOpen,
     stickyCtrl,
     stickyAlt,
+    onToggleCtrl,
+    onToggleAlt,
     onConsumeModifiers,
     onRefocusTerminal,
   };
@@ -118,15 +138,32 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   const suppressedClickRef = useRef<{ label: string; untilMs: number } | null>(
     null
   );
+  const touchCtrlRef = useRef<VirtualKeyTouchController | null>(null);
+
+  const maybeRefocusTerminal = useCallback((source: "touch" | "pointer") => {
+    const ctx = latestRef.current;
+    const activeEl =
+      typeof document !== "undefined" ? document.activeElement : null;
+    const terminalAlreadyFocused =
+      activeEl instanceof HTMLTextAreaElement &&
+      activeEl.classList.contains("xterm-helper-textarea");
+    if (terminalAlreadyFocused) return;
+    if (source === "touch" && !ctx.keyboardOpen) return;
+    ctx.onRefocusTerminal?.();
+  }, []);
 
   const sendVirtualKey = useCallback(
-    (label: string, applyStickyModifiers: boolean) => {
+    (
+      label: string,
+      applyStickyModifiers: boolean,
+      source: "touch" | "pointer"
+    ) => {
       const ctx = latestRef.current;
       if (!ctx.activeSessionId) {
-        ctx.onRefocusTerminal?.();
+        maybeRefocusTerminal(source);
         return;
       }
-      let seq = SPECIAL_KEY_SEQUENCES[label] ?? label;
+      let seq = VIRTUAL_KEY_SEQUENCES[label] ?? label;
       if (applyStickyModifiers) {
         if (ctx.stickyCtrl && seq.length === 1) {
           const code = seq.toUpperCase().charCodeAt(0);
@@ -142,9 +179,27 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
         }
       }
       void terminalWrite(ctx.activeSessionId, seq);
-      ctx.onRefocusTerminal?.();
+      maybeRefocusTerminal(source);
     },
-    []
+    [maybeRefocusTerminal]
+  );
+
+  const triggerKeyPress = useCallback(
+    (label: string, source: "touch" | "pointer") => {
+      const ctx = latestRef.current;
+      if (label === "Ctrl") {
+        ctx.onToggleCtrl();
+        maybeRefocusTerminal(source);
+        return;
+      }
+      if (label === "Alt") {
+        ctx.onToggleAlt();
+        maybeRefocusTerminal(source);
+        return;
+      }
+      sendVirtualKey(label, true, source);
+    },
+    [maybeRefocusTerminal, sendVirtualKey]
   );
 
   const clearHold = useCallback((recordSuppressedIfRepeated: boolean) => {
@@ -163,21 +218,119 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       };
     }
     holdRef.current = null;
+    setPressedKey(null);
   }, []);
 
   useEffect(() => {
-    const onBlur = () => clearHold(true);
+    const ctrl = new VirtualKeyTouchController({
+      initialDelayMs: 380,
+      repeatIntervalMs: 65,
+      dragThresholdPx: 8,
+      onSendKey: (label, applySticky) =>
+        sendVirtualKey(label, applySticky, "touch"),
+      onTapKey: (label) => triggerKeyPress(label, "touch"),
+      onPressedChange: (label) => setPressedKey(label),
+    });
+    touchCtrlRef.current = ctrl;
+
+    const onBlur = () => {
+      clearHold(true);
+      ctrl.cancel();
+    };
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("blur", onBlur);
       clearHold(false);
+      ctrl.dispose();
+      touchCtrlRef.current = null;
     };
-  }, [clearHold]);
+  }, [clearHold, sendVirtualKey, triggerKeyPress]);
 
+  // Register non-passive touch listeners so mobile WebViews never blur the xterm textarea
+  // or trigger long-press selection/IME dismissal while tapping or holding virtual keys.
   useEffect(() => {
     if (!visible) {
       clearHold(false);
+      touchCtrlRef.current?.cancel();
+      return;
     }
+    const stripEl = keysStripRef.current;
+    if (!stripEl) return;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest<HTMLElement>("[data-vkey]");
+      if (!btn) return;
+      const label = btn.getAttribute("data-vkey");
+      if (!label) return;
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+
+      e.preventDefault();
+      clearHold(false);
+      suppressedClickRef.current = {
+        label,
+        untilMs: Date.now() + 600,
+      };
+      touchCtrlRef.current?.handleTouchStart({
+        identifier: touch.identifier,
+        label,
+        clientX: touch.clientX,
+        clientY: touch.clientY,
+        scrollLeft: stripEl.scrollLeft,
+        repeatable:
+          !NON_REPEATABLE_KEYS.has(label) &&
+          Boolean(latestRef.current.activeSessionId),
+      });
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      const ctrl = touchCtrlRef.current;
+      if (!ctrl) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const touch = e.changedTouches[i];
+        const res = ctrl.handleTouchMove({
+          identifier: touch.identifier,
+          clientX: touch.clientX,
+          clientY: touch.clientY,
+        });
+        if (res) {
+          e.preventDefault();
+          stripEl.scrollLeft = res.scrollLeft;
+          break;
+        }
+      }
+    };
+
+    const handleTouchEndOrCancel = (e: TouchEvent) => {
+      const ctrl = touchCtrlRef.current;
+      if (!ctrl) return;
+      const cancelled = e.type === "touchcancel";
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const touch = e.changedTouches[i];
+        ctrl.handleTouchEnd({
+          identifier: touch.identifier,
+          cancelled,
+        });
+      }
+    };
+
+    stripEl.addEventListener("touchstart", handleTouchStart, { passive: false });
+    stripEl.addEventListener("touchmove", handleTouchMove, { passive: false });
+    stripEl.addEventListener("touchend", handleTouchEndOrCancel, {
+      passive: true,
+    });
+    stripEl.addEventListener("touchcancel", handleTouchEndOrCancel, {
+      passive: true,
+    });
+
+    return () => {
+      stripEl.removeEventListener("touchstart", handleTouchStart);
+      stripEl.removeEventListener("touchmove", handleTouchMove);
+      stripEl.removeEventListener("touchend", handleTouchEndOrCancel);
+      stripEl.removeEventListener("touchcancel", handleTouchEndOrCancel);
+      touchCtrlRef.current?.cancel();
+    };
   }, [visible, clearHold]);
 
   const keys = settings.virtualKeyboardKeys;
@@ -189,31 +342,17 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
 
   if (!visible) return null;
 
-  const handleKeyPress = async (label: string) => {
-    if (label === "Ctrl") {
-      onToggleCtrl();
-      onRefocusTerminal?.();
-      return;
-    }
-    if (label === "Alt") {
-      onToggleAlt();
-      onRefocusTerminal?.();
-      return;
-    }
-    sendVirtualKey(label, true);
-  };
-
   const handlePointerDownKey = (
     label: string,
     e: React.PointerEvent<HTMLButtonElement>
   ) => {
-    if (e.pointerType !== "touch") {
-      e.preventDefault();
-    }
+    if (e.pointerType === "touch") return;
+    e.preventDefault();
     clearHold(false);
     suppressedClickRef.current = null;
 
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    setPressedKey(label);
     if (NON_REPEATABLE_KEYS.has(label) || !activeSessionId) return;
 
     const hold: HoldRepeatState = {
@@ -230,15 +369,16 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       hold.delayTimer = null;
       if (holdRef.current !== hold) return;
       hold.didRepeat = true;
-      sendVirtualKey(label, true);
+      sendVirtualKey(label, true, "pointer");
       hold.intervalTimer = window.setInterval(() => {
         if (holdRef.current !== hold) return;
-        sendVirtualKey(label, false);
+        sendVirtualKey(label, false, "pointer");
       }, 65);
     }, 380);
   };
 
   const handlePointerMoveKey = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.pointerType === "touch") return;
     const hold = holdRef.current;
     if (!hold) return;
     const dist = Math.hypot(e.clientX - hold.startX, e.clientY - hold.startY);
@@ -249,12 +389,16 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
 
   const handleKeyClick = (label: string) => {
     const suppressed = suppressedClickRef.current;
-    if (suppressed && suppressed.label === label && Date.now() <= suppressed.untilMs) {
+    if (
+      suppressed &&
+      suppressed.label === label &&
+      Date.now() <= suppressed.untilMs
+    ) {
       suppressedClickRef.current = null;
       return;
     }
     suppressedClickRef.current = null;
-    void handleKeyPress(label);
+    triggerKeyPress(label, "pointer");
   };
 
   const togglePoolKey = async (keyLabel: string) => {
@@ -279,48 +423,62 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   return (
     <>
       <div
-        className={`flex shrink-0 items-center gap-1 overflow-x-auto border-t border-slate-700/90 bg-[#0e131d] px-2 py-1.5 ${
+        className={`flex shrink-0 items-center gap-1 border-t border-slate-700/90 bg-[#0e131d] px-2 py-1.5 ${
           keyboardOpen ? "shadow-[0_-4px_16px_rgba(0,0,0,0.45)]" : "pb-safe"
         }`}
       >
-        {displayKeys.map((k) => {
-          const isCtrlActive = k === "Ctrl" && stickyCtrl;
-          const isAltActive = k === "Alt" && stickyAlt;
-          const active = isCtrlActive || isAltActive;
-          const isPrimaryNav =
-            k === "Esc" || k === "Tab" || k === "Ctrl" || k === "Alt";
-          return (
-            <button
-              key={k}
-              type="button"
-              tabIndex={-1}
-              onMouseDown={(e) => e.preventDefault()}
-              onPointerDown={(e) => handlePointerDownKey(k, e)}
-              onPointerMove={handlePointerMoveKey}
-              onPointerUp={() => clearHold(true)}
-              onPointerCancel={() => clearHold(true)}
-              onPointerLeave={() => clearHold(true)}
-              onClick={() => handleKeyClick(k)}
-              className={`min-w-[40px] shrink-0 select-none rounded-md border px-2.5 py-1.5 font-mono text-xs font-medium transition active:scale-95 ${
-                active
-                  ? "border-sky-400 bg-sky-500/30 text-sky-100"
-                  : isPrimaryNav
-                    ? "border-slate-600/90 bg-[#1a2235] text-sky-200 hover:bg-[#222c44]"
-                    : "border-slate-700/80 bg-[#161c2c] text-slate-200 hover:bg-[#1e263b]"
-              }`}
-            >
-              {k}
-            </button>
-          );
-        })}
+        <div
+          ref={keysStripRef}
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+        >
+          {displayKeys.map((k) => {
+            const isCtrlActive = k === "Ctrl" && stickyCtrl;
+            const isAltActive = k === "Alt" && stickyAlt;
+            const active = isCtrlActive || isAltActive;
+            const pressed = pressedKey === k;
+            const isPrimaryNav =
+              k === "Esc" || k === "Tab" || k === "Ctrl" || k === "Alt";
+            const ariaLabel = getVirtualKeyAriaLabel(k);
+            return (
+              <button
+                key={k}
+                type="button"
+                tabIndex={-1}
+                data-vkey={k}
+                aria-label={ariaLabel}
+                title={ariaLabel}
+                onContextMenu={(e) => e.preventDefault()}
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerDown={(e) => handlePointerDownKey(k, e)}
+                onPointerMove={handlePointerMoveKey}
+                onPointerUp={() => clearHold(true)}
+                onPointerCancel={() => clearHold(true)}
+                onPointerLeave={() => clearHold(true)}
+                onClick={() => handleKeyClick(k)}
+                className={`portus-vkb-key inline-flex h-[30px] min-w-[38px] shrink-0 items-center justify-center rounded-md border px-2.5 font-mono text-xs font-medium transition ${
+                  pressed ? "scale-95 border-sky-400/80 bg-[#24304a]" : ""
+                } ${
+                  active
+                    ? "border-sky-400 bg-sky-500/30 text-sky-100"
+                    : isPrimaryNav
+                      ? "border-slate-600/90 bg-[#1a2235] text-sky-200 hover:bg-[#222c44]"
+                      : "border-slate-700/80 bg-[#161c2c] text-slate-200 hover:bg-[#1e263b]"
+                }`}
+              >
+                {renderKeyContent(k)}
+              </button>
+            );
+          })}
+        </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-1 pl-1">
+        <div className="ml-1 flex shrink-0 items-center gap-1">
           <button
             type="button"
             tabIndex={-1}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setEditorOpen(true)}
             title="Customize Virtual Keyboard Keys"
+            aria-label="Customize Virtual Keyboard Keys"
             className="shrink-0 rounded-md border border-slate-700/80 bg-[#111622] p-1.5 text-slate-400 hover:text-slate-200"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -365,18 +523,21 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
               <div className="flex flex-wrap gap-1.5">
                 {Array.from(new Set([...PRESET_POOL, ...keys])).map((k) => {
                   const enabled = keys.includes(k);
+                  const ariaLabel = getVirtualKeyAriaLabel(k);
                   return (
                     <button
                       key={k}
                       type="button"
+                      aria-label={ariaLabel}
+                      title={ariaLabel}
                       onClick={() => void togglePoolKey(k)}
-                      className={`rounded-md border px-2.5 py-1 font-mono text-xs transition ${
+                      className={`inline-flex h-7 min-w-[36px] items-center justify-center rounded-md border px-2.5 font-mono text-xs transition ${
                         enabled
                           ? "border-sky-500/50 bg-sky-500/20 text-sky-200"
                           : "border-slate-800 bg-[#0b0e14] text-slate-400"
                       }`}
                     >
-                      {k}
+                      {renderKeyContent(k)}
                     </button>
                   );
                 })}

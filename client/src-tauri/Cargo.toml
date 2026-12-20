@@ -1,6 +1,6 @@
 [package]
 name = "portus"
-version = "0.2.3"
+version = "0.2.4"
 description = "Portus - Self-Hosted E2EE Cross-Platform SSH, Mosh, SFTP & Tunnel Client"
 authors = ["Portus"]
 edition = "2021"

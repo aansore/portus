@@ -42,7 +42,7 @@ import type {
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.2.3";
+const APP_VERSION = "0.2.4";
 
 const WEB_SESSION_KEY = "portus_web_session_v1";
 const WEB_LOCK_TIMEOUT_KEY = "portus_web_lock_timeout_minutes_v1";
@@ -200,6 +200,7 @@ interface ActiveSshSession {
   historyId: string;
   closedByClient: boolean;
   terminalErrorEmitted: boolean;
+  terminalDisconnectedEmitted: boolean;
 }
 
 interface WebSessionState {
@@ -2689,6 +2690,7 @@ export async function webSshConnect(
     historyId,
     closedByClient: false,
     terminalErrorEmitted: false,
+    terminalDisconnectedEmitted: false,
   };
   sshSessions.set(sessionId, session);
 
@@ -2755,6 +2757,9 @@ export async function webSshConnect(
           dataBase64: msg.dataBase64,
         });
       } else if (msg.type === "status" && msg.status) {
+        if (msg.status === "disconnected") {
+          session.terminalDisconnectedEmitted = true;
+        }
         const hist = state.history.find((h) => h.id === session.historyId);
         if (hist) {
           hist.status = msg.status;
@@ -2794,7 +2799,12 @@ export async function webSshConnect(
         Math.round((Date.now() - session.connectedAtMs) / 1000)
       );
     }
-    if (!session.closedByClient && !session.terminalErrorEmitted) {
+    if (
+      !session.closedByClient &&
+      !session.terminalErrorEmitted &&
+      !session.terminalDisconnectedEmitted
+    ) {
+      session.terminalDisconnectedEmitted = true;
       emitWebEvent<TerminalStatusEvent>("terminal:status", {
         sessionId,
         status: "disconnected",
@@ -2854,6 +2864,7 @@ export async function webTerminalClose(sessionId: string): Promise<void> {
   const sess = sshSessions.get(sessionId);
   if (!sess) return;
   sess.closedByClient = true;
+  sess.terminalDisconnectedEmitted = true;
   sshSessions.delete(sessionId);
   try {
     if (sess.ws.readyState === WebSocket.OPEN) {

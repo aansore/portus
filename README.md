@@ -228,7 +228,7 @@ cp .env.example .env
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.3`） |
+| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.4`） |
 | `PORTUS_ENV` | `production` | 运行环境；`production` 下强制校验 `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | 宿主机监听地址；**直接 IP/局域网访问填 `0.0.0.0`**，本机前置 Caddy/Nginx 反代建议填 `127.0.0.1` |
 | `PORT` | `8080` | **宿主机对外映射端口**（默认 `8080`，可按需修改如 `18080`；容器内始终监听 `8080` 并兼听 `$PORT`） |
@@ -358,7 +358,7 @@ server {
    - **已吊销设备强制重新认证**：在用户设置或管理员后台手动吊销设备后，对应设备会自动下线锁定并要求重新使用邮箱与主密码完整登录。
 6. **网页版操作能力**：
    - 支持主机/分组管理、Tag 与置顶、`Cmd/Ctrl + K` 全局搜索、SSH Config 导入导出。
-   - 支持浏览器内直接打开 WebSocket SSH 终端（`xterm.js`、真彩色、多标签、自由分屏、广播输入、移动端虚拟键盘条）。
+   - 支持浏览器内直接打开 WebSocket SSH 终端（`xterm.js`、真彩色、多标签、自由分屏、广播输入、终端工具栏字号调整 `A-`/`A+` 及 `Ctrl/Cmd + =/-/0` 快捷键、`logout`/`exit` 正常退出自动关闭标签或分屏、移动端箭头虚拟键盘条长按连发不收起键盘）。
    - 支持 Web SFTP 远程文件浏览、创建目录、重命名、权限 `chmod`、在线文本编辑、拖拽/批量上传（最大 256 MiB）及文件流式下载。
    - 支持代码片段（占位符变量）与多主机并发批量执行（最大并发 8）。
    - 支持密钥链管理（服务端生成 Ed25519 密钥对、`ssh-copy-id` 一键部署公钥）及同步设备管理。
@@ -423,7 +423,7 @@ JWT_SECRET=$(openssl rand -hex 32) \
    - 若服务端 `ALLOW_PUBLIC_REGISTRATION=false`，公开注册将返回 `403 public registration is disabled by server administrator` 提示，请使用管理员创建的账号通过 **Sign In & Pull** 登录。
 
 4. **Docker 运行报 `sqlite: unable to open database file: out of memory (14)`**
-   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.3` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
+   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.4` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
 
 ---
 

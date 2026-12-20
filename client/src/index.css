@@ -70,3 +70,11 @@
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
 }
+
+/* Prevent mobile WebView callout/selection/blur flicker when holding virtual keys */
+.portus-vkb-key {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
+}

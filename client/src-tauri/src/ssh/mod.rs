@@ -302,7 +302,10 @@ pub async fn open_ssh_terminal_session(
             );
 
             let mut user_closed = false;
-            let mut clean_remote_exit = false;
+            let mut saw_exit_status = false;
+            let mut saw_remote_eof = false;
+            let mut saw_remote_close = false;
+            let mut eof_deadline: Option<tokio::time::Instant> = None;
 
             loop {
                 tokio::select! {
@@ -314,14 +317,33 @@ pub async fn open_ssh_terminal_session(
                             Some(ChannelMsg::ExtendedData { data, .. }) => {
                                 emit_terminal_data(&app, &session_id_bg, &data);
                             }
-                            Some(ChannelMsg::ExitStatus { .. }) => {
-                                clean_remote_exit = true;
+                            Some(ChannelMsg::ExitStatus { .. }) | Some(ChannelMsg::ExitSignal { .. }) => {
+                                saw_exit_status = true;
                             }
-                            Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
+                            Some(ChannelMsg::Eof) => {
+                                saw_remote_eof = true;
+                                if eof_deadline.is_none() {
+                                    eof_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(600));
+                                }
+                            }
+                            Some(ChannelMsg::Close) => {
+                                saw_remote_close = true;
+                                break;
+                            }
+                            None => {
                                 break;
                             }
                             _ => {}
                         }
+                    }
+                    _ = async {
+                        if let Some(deadline) = eof_deadline {
+                            tokio::time::sleep_until(deadline).await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {
+                        break;
                     }
                     cmd = cmd_rx.recv() => {
                         match cmd {
@@ -354,28 +376,47 @@ pub async fn open_ssh_terminal_session(
 
             chain.disconnect_all().await;
 
-            if user_closed || clean_remote_exit || !host.auto_reconnect {
-                emit_terminal_status(
-                    &app,
-                    &session_id_bg,
-                    "disconnected",
-                    Some("SSH session closed".to_string()),
-                );
-                break;
-            }
+            match classify_channel_exit(
+                user_closed,
+                saw_exit_status,
+                saw_remote_eof,
+                saw_remote_close,
+            ) {
+                ChannelLoopOutcome::UserClosed | ChannelLoopOutcome::CleanRemoteExit => {
+                    emit_terminal_status(
+                        &app,
+                        &session_id_bg,
+                        "disconnected",
+                        Some("SSH session closed".to_string()),
+                    );
+                    break;
+                }
+                ChannelLoopOutcome::TransportDropped => {
+                    if !host.auto_reconnect {
+                        final_status = "error";
+                        emit_terminal_status(
+                            &app,
+                            &session_id_bg,
+                            "error",
+                            Some("SSH connection lost".to_string()),
+                        );
+                        break;
+                    }
 
-            reconnect_attempts += 1;
-            if reconnect_attempts > 3 {
-                final_status = "disconnected";
-                emit_terminal_status(
-                    &app,
-                    &session_id_bg,
-                    "disconnected",
-                    Some("Connection lost after reconnect attempts".to_string()),
-                );
-                break;
+                    reconnect_attempts += 1;
+                    if reconnect_attempts > 3 {
+                        final_status = "error";
+                        emit_terminal_status(
+                            &app,
+                            &session_id_bg,
+                            "error",
+                            Some("Connection lost after reconnect attempts".to_string()),
+                        );
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
         }
 
         registry.remove(&session_id_bg);
@@ -518,6 +559,28 @@ fn render_snippet_template(template: &str, variables: &HashMap<String, String>) 
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChannelLoopOutcome {
+    UserClosed,
+    CleanRemoteExit,
+    TransportDropped,
+}
+
+fn classify_channel_exit(
+    user_closed: bool,
+    saw_exit_status: bool,
+    saw_remote_eof: bool,
+    _saw_remote_close: bool,
+) -> ChannelLoopOutcome {
+    if user_closed {
+        return ChannelLoopOutcome::UserClosed;
+    }
+    if saw_exit_status || saw_remote_eof {
+        return ChannelLoopOutcome::CleanRemoteExit;
+    }
+    ChannelLoopOutcome::TransportDropped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,6 +594,33 @@ mod tests {
         assert_eq!(
             render_snippet_template(cmd, &vars),
             "docker logs portus-api --tail 100 {{unknown}}"
+        );
+    }
+
+    #[test]
+    fn classify_channel_exit_handles_eof_before_exit_status_and_drops() {
+        assert_eq!(
+            classify_channel_exit(true, false, false, false),
+            ChannelLoopOutcome::UserClosed
+        );
+        // Eof -> ExitStatus -> Close
+        assert_eq!(
+            classify_channel_exit(false, true, true, true),
+            ChannelLoopOutcome::CleanRemoteExit
+        );
+        // Eof -> Close (OpenSSH servers that omit exit-status)
+        assert_eq!(
+            classify_channel_exit(false, false, true, true),
+            ChannelLoopOutcome::CleanRemoteExit
+        );
+        // Unexpected transport drop without EOF or exit status
+        assert_eq!(
+            classify_channel_exit(false, false, false, false),
+            ChannelLoopOutcome::TransportDropped
+        );
+        assert_eq!(
+            classify_channel_exit(false, false, false, true),
+            ChannelLoopOutcome::TransportDropped
         );
     }
 }

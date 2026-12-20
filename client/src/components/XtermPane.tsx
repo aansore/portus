@@ -16,7 +16,12 @@ import {
 import { terminalResize, terminalWrite } from "../lib/tauri";
 import { TerminalKeyRepeatController } from "../lib/keyRepeat";
 import { terminalStreamHub } from "../lib/terminalStreamHub";
-import { usePortusStore } from "../store/usePortusStore";
+import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  MAX_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  usePortusStore,
+} from "../store/usePortusStore";
 import { getTerminalTheme } from "../themes/terminalThemes";
 
 interface XtermPaneProps {
@@ -66,7 +71,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   onClose,
 }) => {
   const settings = usePortusStore((s) => s.settings);
-  const saveSettings = usePortusStore((s) => s.saveSettings);
+  const setFontSize = usePortusStore((s) => s.setFontSize);
   const session = usePortusStore((s) => s.sessions[sessionId]);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -74,6 +79,11 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   const fitRef = useRef<FitAddon | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const webglRef = useRef<WebglAddon | null>(null);
+  const lastSentSizeRef = useRef<{ cols: number; rows: number } | null>(null);
+  const fitRafRef = useRef<number | null>(null);
+  const resizeSendTimerRef = useRef<number | null>(null);
+  const needsRefitRef = useRef(false);
+  const scheduleFitRef = useRef<(debounceResizeMs?: number) => void>(() => {});
 
   const modifiersRef = useRef({ ctrl: stickyCtrl, alt: stickyAlt });
   modifiersRef.current = { ctrl: stickyCtrl, alt: stickyAlt };
@@ -91,6 +101,8 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
 
   const fontSizeRef = useRef(settings.fontSize);
   fontSizeRef.current = settings.fontSize;
+  const setFontSizeRef = useRef(setFontSize);
+  setFontSizeRef.current = setFontSize;
   const pinchStartRef = useRef<{ dist: number; fontSize: number } | null>(null);
 
   const themePreset = getTerminalTheme(settings.theme);
@@ -153,25 +165,63 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     fitRef.current = fitAddon;
     searchRef.current = searchAddon;
 
-    const syncFit = () => {
-      if (el.clientWidth === 0 || el.clientHeight === 0) return;
-      try {
-        fitAddon.fit();
-        if (term.cols > 0 && term.rows > 0) {
-          void terminalResize(sessionId, term.cols, term.rows);
-        }
-      } catch {
-        // ignore layout fit race during unmount
-      }
+    const flushResize = () => {
+      resizeSendTimerRef.current = null;
+      if (term.cols <= 0 || term.rows <= 0) return;
+      const last = lastSentSizeRef.current;
+      if (last && last.cols === term.cols && last.rows === term.rows) return;
+      lastSentSizeRef.current = { cols: term.cols, rows: term.rows };
+      void terminalResize(sessionId, term.cols, term.rows);
     };
 
-    requestAnimationFrame(syncFit);
+    const scheduleFit = (debounceResizeMs = 0) => {
+      if (el.clientWidth === 0 || el.clientHeight === 0) {
+        needsRefitRef.current = true;
+        return;
+      }
+      if (fitRafRef.current !== null) {
+        window.cancelAnimationFrame(fitRafRef.current);
+      }
+      fitRafRef.current = window.requestAnimationFrame(() => {
+        fitRafRef.current = null;
+        if (el.clientWidth === 0 || el.clientHeight === 0) {
+          needsRefitRef.current = true;
+          return;
+        }
+        needsRefitRef.current = false;
+        try {
+          fitAddon.fit();
+        } catch {
+          // ignore layout fit race during unmount
+          return;
+        }
+        if (debounceResizeMs > 0) {
+          if (resizeSendTimerRef.current !== null) {
+            window.clearTimeout(resizeSendTimerRef.current);
+          }
+          resizeSendTimerRef.current = window.setTimeout(
+            flushResize,
+            debounceResizeMs
+          );
+        } else {
+          if (resizeSendTimerRef.current !== null) {
+            window.clearTimeout(resizeSendTimerRef.current);
+            resizeSendTimerRef.current = null;
+          }
+          flushResize();
+        }
+      });
+    };
+    scheduleFitRef.current = scheduleFit;
+
+    scheduleFit(0);
     if (typeof document !== "undefined" && "fonts" in document) {
       document.fonts
         .load(`${initialSettings.fontSize}px ${initialSettings.fontFamily}`)
         .then(() => {
+          if (termRef.current !== term) return;
           term.clearTextureAtlas();
-          syncFit();
+          scheduleFit(0);
         })
         .catch(() => {});
     }
@@ -198,28 +248,40 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     });
 
     term.attachCustomKeyEventHandler((ev) => {
-      if (
-        ev.type === "keydown" &&
-        (ev.metaKey || ev.ctrlKey) &&
-        ev.key.toLowerCase() === "f"
-      ) {
-        ev.preventDefault();
-        keyRepeat.cancel();
-        setSearchOpen(true);
-        return false;
-      }
-      if (
-        ev.type === "keydown" &&
-        (ev.metaKey || ev.ctrlKey) &&
-        ev.shiftKey &&
-        ev.key.toLowerCase() === "c"
-      ) {
-        keyRepeat.cancel();
-        const text = term.getSelection();
-        if (text) {
-          navigator.clipboard?.writeText(text).catch(() => {});
+      if (ev.type === "keydown" && (ev.metaKey || ev.ctrlKey)) {
+        const lower = ev.key.toLowerCase();
+        if (lower === "f") {
+          ev.preventDefault();
+          keyRepeat.cancel();
+          setSearchOpen(true);
+          return false;
         }
-        return false;
+        if (ev.shiftKey && lower === "c") {
+          keyRepeat.cancel();
+          const text = term.getSelection();
+          if (text) {
+            navigator.clipboard?.writeText(text).catch(() => {});
+          }
+          return false;
+        }
+        if (!ev.altKey && (ev.key === "=" || ev.key === "+")) {
+          ev.preventDefault();
+          keyRepeat.cancel();
+          setFontSizeRef.current(fontSizeRef.current + 1);
+          return false;
+        }
+        if (!ev.altKey && (ev.key === "-" || ev.key === "_")) {
+          ev.preventDefault();
+          keyRepeat.cancel();
+          setFontSizeRef.current(fontSizeRef.current - 1);
+          return false;
+        }
+        if (!ev.altKey && ev.key === "0") {
+          ev.preventDefault();
+          keyRepeat.cancel();
+          setFontSizeRef.current(DEFAULT_TERMINAL_FONT_SIZE);
+          return false;
+        }
       }
       return true;
     });
@@ -268,28 +330,35 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     );
 
     const resizeObserver = new ResizeObserver(() => {
-      requestAnimationFrame(syncFit);
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        scheduleFit(0);
+      }
     });
     resizeObserver.observe(el);
 
     let settleTimer: number | undefined;
     const handleViewportChange = () => {
-      requestAnimationFrame(() => {
-        syncFit();
+      scheduleFit(0);
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
         term.scrollToBottom();
-      });
+      }
       if (settleTimer !== undefined) {
         window.clearTimeout(settleTimer);
       }
       settleTimer = window.setTimeout(() => {
-        syncFit();
-        term.scrollToBottom();
+        scheduleFit(0);
+        if (el.clientWidth > 0 && el.clientHeight > 0) {
+          term.scrollToBottom();
+        }
       }, 120);
     };
 
     const handleFocusTerminal = (ev: Event) => {
       const detail = (ev as CustomEvent<{ sessionId?: string }>).detail;
       if (!detail?.sessionId || detail.sessionId === sessionId) {
+        if (term.textarea && document.activeElement === term.textarea) {
+          return;
+        }
         term.focus();
       }
     };
@@ -298,6 +367,14 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     window.addEventListener("portus:focus-terminal", handleFocusTerminal);
 
     return () => {
+      if (fitRafRef.current !== null) {
+        window.cancelAnimationFrame(fitRafRef.current);
+        fitRafRef.current = null;
+      }
+      if (resizeSendTimerRef.current !== null) {
+        window.clearTimeout(resizeSendTimerRef.current);
+        resizeSendTimerRef.current = null;
+      }
       if (settleTimer !== undefined) {
         window.clearTimeout(settleTimer);
       }
@@ -326,54 +403,64 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       termRef.current = null;
       fitRef.current = null;
       searchRef.current = null;
+      lastSentSizeRef.current = null;
+      scheduleFitRef.current = () => {};
     };
   }, [sessionId, paneId]);
 
-  // Live reactive settings updates (theme, fontSize, fontFamily, scrollback)
+  // Split reactive option updates so font-size tweaks never rebuild texture atlas or reload fonts
   useEffect(() => {
     const term = termRef.current;
-    const fitAddon = fitRef.current;
     if (!term) return;
-
     term.options.theme = getTerminalTheme(settings.theme).theme;
-    term.options.fontSize = settings.fontSize;
-    term.options.fontFamily = settings.fontFamily;
+  }, [settings.theme]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
     term.options.scrollback = settings.scrollback;
-    term.clearTextureAtlas();
+  }, [settings.scrollback]);
 
-    const refit = () => {
-      if (!fitAddon) return;
-      try {
-        fitAddon.fit();
-        if (term.cols > 0 && term.rows > 0) {
-          void terminalResize(sessionId, term.cols, term.rows);
-        }
-      } catch {
-        // ignore
-      }
-    };
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    if (term.options.fontSize !== settings.fontSize) {
+      term.options.fontSize = settings.fontSize;
+    }
+    scheduleFitRef.current(80);
+  }, [settings.fontSize, sessionId]);
 
-    requestAnimationFrame(refit);
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    if (term.options.fontFamily === settings.fontFamily) return;
+    let active = true;
+    term.options.fontFamily = settings.fontFamily;
+    scheduleFitRef.current(80);
     if (typeof document !== "undefined" && "fonts" in document) {
       document.fonts
-        .load(`${settings.fontSize}px ${settings.fontFamily}`)
+        .load(`${fontSizeRef.current}px ${settings.fontFamily}`)
         .then(() => {
+          if (!active || termRef.current !== term) return;
           term.clearTextureAtlas();
-          refit();
+          scheduleFitRef.current(80);
         })
         .catch(() => {});
     }
-  }, [
-    settings.theme,
-    settings.fontSize,
-    settings.fontFamily,
-    settings.scrollback,
-    sessionId,
-  ]);
+    return () => {
+      active = false;
+    };
+  }, [settings.fontFamily, sessionId]);
 
   useEffect(() => {
     if (isFocused) {
-      termRef.current?.focus();
+      const term = termRef.current;
+      if (term && (!term.textarea || document.activeElement !== term.textarea)) {
+        term.focus();
+      }
+      if (needsRefitRef.current) {
+        scheduleFitRef.current(0);
+      }
     }
   }, [isFocused]);
 
@@ -395,11 +482,14 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       const dist = Math.hypot(dx, dy);
       const scale = dist / Math.max(1, pinchStartRef.current.dist);
       const nextSize = Math.min(
-        26,
-        Math.max(9, Math.round(pinchStartRef.current.fontSize * scale))
+        MAX_TERMINAL_FONT_SIZE,
+        Math.max(
+          MIN_TERMINAL_FONT_SIZE,
+          Math.round(pinchStartRef.current.fontSize * scale)
+        )
       );
-      if (nextSize !== settings.fontSize) {
-        void saveSettings({ ...settings, fontSize: nextSize });
+      if (nextSize !== fontSizeRef.current) {
+        setFontSize(nextSize);
       }
     }
   };
