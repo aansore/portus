@@ -11,7 +11,6 @@ import {
   Mail,
   RefreshCw,
   Server,
-  ShieldCheck,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import {
@@ -22,6 +21,7 @@ import {
   syncLogout,
 } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
+import { PortusLogo } from "./PortusLogo";
 
 export const VaultGate: React.FC = () => {
   const { lang, t } = useI18n();
@@ -255,9 +255,7 @@ export const VaultGate: React.FC = () => {
       <div className="w-full max-w-md rounded-2xl border border-slate-800/90 bg-[#111622] p-6 shadow-2xl sm:p-7">
         {/* Header */}
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-sky-500/20 bg-sky-500/10 text-sky-400">
-            <ShieldCheck className="h-6 w-6" />
-          </div>
+          <PortusLogo className="h-12 w-12" />
           <h1 className="mt-4 text-xl font-semibold tracking-tight text-slate-100">
             {t("auth.vaultTitle")}
           </h1>

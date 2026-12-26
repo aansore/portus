@@ -2,7 +2,6 @@ import React, { useEffect, useRef } from "react";
 import {
   AlertCircle,
   AlertTriangle,
-  Anchor,
   CheckCircle2,
   Info,
   X,
@@ -13,6 +12,7 @@ import { HostsView } from "./components/HostsView";
 import { KeychainView } from "./components/KeychainView";
 import { MobileHeader, MobileNav } from "./components/MobileNav";
 import { PortForwardView } from "./components/PortForwardView";
+import { PortusLogo } from "./components/PortusLogo";
 import { SettingsView } from "./components/SettingsView";
 import { SftpView } from "./components/SftpView";
 import { Sidebar } from "./components/Sidebar";
@@ -191,9 +191,7 @@ export const App: React.FC = () => {
     >
       {!bootstrapped ? (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
-            <Anchor className="h-6 w-6 animate-pulse" />
-          </div>
+          <PortusLogo className="h-11 w-11 animate-pulse" />
           <span className="text-xs font-medium tracking-wide text-slate-400">
             {t("common.initializing")}
           </span>

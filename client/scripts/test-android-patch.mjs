@@ -11,10 +11,13 @@ const patchScript = path.join(__dirname, "patch-android-ime.mjs");
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "portus-android-patch-test-"));
 const mainDir = path.join(tmpRoot, "app", "src", "main");
 const pkgDir = path.join(mainDir, "java", "com", "portus", "app");
+const valuesDir = path.join(mainDir, "res", "values");
 fs.mkdirSync(pkgDir, { recursive: true });
+fs.mkdirSync(valuesDir, { recursive: true });
 
 const manifestPath = path.join(mainDir, "AndroidManifest.xml");
 const mainActivityPath = path.join(pkgDir, "MainActivity.kt");
+const icBgPath = path.join(valuesDir, "ic_launcher_background.xml");
 
 const initialManifest = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -38,22 +41,32 @@ const initialMainActivity = `package com.portus.app
 class MainActivity : TauriActivity()
 `;
 
+const initialIcBg = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+</resources>
+`;
+
 try {
   fs.writeFileSync(manifestPath, initialManifest, "utf8");
   fs.writeFileSync(mainActivityPath, initialMainActivity, "utf8");
+  fs.writeFileSync(icBgPath, initialIcBg, "utf8");
 
   const env = { ...process.env, PORTUS_ANDROID_MAIN_DIR: mainDir };
   execFileSync(process.execPath, [patchScript], { env, stdio: "inherit" });
   const manifestOnce = fs.readFileSync(manifestPath, "utf8");
   const activityOnce = fs.readFileSync(mainActivityPath, "utf8");
+  const icBgOnce = fs.readFileSync(icBgPath, "utf8");
 
   // Run a second time to verify idempotency
   execFileSync(process.execPath, [patchScript], { env, stdio: "inherit" });
   const manifestTwice = fs.readFileSync(manifestPath, "utf8");
   const activityTwice = fs.readFileSync(mainActivityPath, "utf8");
+  const icBgTwice = fs.readFileSync(icBgPath, "utf8");
 
   assert.equal(manifestTwice, manifestOnce, "AndroidManifest.xml patch must be idempotent");
   assert.equal(activityTwice, activityOnce, "MainActivity.kt patch must be idempotent");
+  assert.equal(icBgTwice, icBgOnce, "ic_launcher_background.xml patch must be idempotent");
 
   // Manifest assertions
   assert.match(manifestOnce, /xmlns:tools="http:\/\/schemas\.android\.com\/tools"/);
@@ -74,10 +87,19 @@ try {
   }
   assert.match(manifestOnce, /tools:ignore="ScopedStorage"/);
 
+  // Adaptive icon background assertion
+  assert.match(icBgOnce, /<color name="ic_launcher_background">#0E1628<\/color>/);
+  assert.doesNotMatch(icBgOnce, /#FFFFFF/);
+
   // Basic XML well-formedness check via python3
   execFileSync(
     "python3",
-    ["-c", "import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])", manifestPath],
+    [
+      "-c",
+      "import sys, xml.etree.ElementTree as ET; [ET.parse(p) for p in sys.argv[1:]]",
+      manifestPath,
+      icBgPath,
+    ],
     { stdio: "inherit" }
   );
 
@@ -93,7 +115,7 @@ try {
   assert.match(activityOnce, /ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION/);
   assert.match(activityOnce, /portus:storage-permission/);
 
-  console.log("Android patch idempotency, XML validity, and storage bridge checks passed.");
+  console.log("Android patch idempotency, XML validity, adaptive icon, and storage bridge checks passed.");
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }

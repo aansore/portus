@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
-  ArrowUpCircle,
   Clock,
   Cloud,
   Eye,
@@ -19,6 +18,7 @@ import {
 } from "lucide-react";
 import type { UpdaterController } from "../hooks/useUpdater";
 import { useI18n } from "../i18n";
+import { PortusLogo } from "./PortusLogo";
 import {
   appSaveServerUrl,
   authChangePassword,
@@ -947,11 +947,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
           <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                <ArrowUpCircle className="h-4 w-4 text-sky-400" />
+                <PortusLogo className="h-5 w-5 shrink-0" />
                 {t("settings.updaterTitle")}
               </div>
               <div className="rounded-md border border-slate-800 bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-slate-300">
-                v{platform?.appVersion ?? "0.2.5"} • {platform?.os ?? "desktop"}{" "}
+                v{platform?.appVersion ?? "0.2.6"} • {platform?.os ?? "desktop"}{" "}
                 ({platform?.arch ?? "x86_64"})
               </div>
             </div>

@@ -1,6 +1,5 @@
 import React, { useState } from "react";
 import {
-  Anchor,
   Cloud,
   Code2,
   FolderSync,
@@ -21,6 +20,7 @@ import { useI18n } from "../i18n";
 import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ActiveSection } from "../types";
+import { PortusLogo } from "./PortusLogo";
 
 export const MobileHeader: React.FC = () => {
   const { t } = useI18n();
@@ -49,9 +49,7 @@ export const MobileHeader: React.FC = () => {
   return (
     <header className="pt-safe flex h-12 shrink-0 items-center justify-between border-b border-slate-800/80 bg-[#0e131d] px-3 md:hidden">
       <div className="flex items-center gap-2">
-        <div className="flex h-7 w-7 items-center justify-center rounded-md bg-sky-500/15 text-sky-400">
-          <Anchor className="h-4 w-4" />
-        </div>
+        <PortusLogo className="h-7 w-7 shrink-0" />
         <span className="text-sm font-semibold text-slate-100">
           {titles[activeSection]}
         </span>

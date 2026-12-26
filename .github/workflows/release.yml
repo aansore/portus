@@ -374,6 +374,10 @@ jobs:
         working-directory: client
         run: npx tauri android init --ci
 
+      - name: Generate unified Android app icons
+        working-directory: client
+        run: npx tauri icon --ios-color "#0e1628" src-tauri/icons/app-icon.png
+
       - name: Patch Android IME, WindowInsets & Storage Permissions
         working-directory: client
         run: node scripts/patch-android-ime.mjs
@@ -548,6 +552,12 @@ jobs:
         run: |
           unset FORCE_COLOR
           npx tauri ios init --ci
+
+      - name: Generate unified iOS app icons
+        working-directory: client
+        run: |
+          unset FORCE_COLOR
+          npx tauri icon --ios-color "#0e1628" src-tauri/icons/app-icon.png
 
       - name: Import Apple signing certificate and provisioning profile
         if: steps.apple_signing.outputs.enabled == 'true'

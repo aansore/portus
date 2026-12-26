@@ -87,7 +87,8 @@ flowchart TB
 | **Localization (i18n)** | Built-in English (`en`) and Simplified Chinese (`zh`) switchable in Settings & Vault lock screen (synced via E2EE vault) | Partial |
 | **Platforms** | Web Browser, Linux, Windows, macOS (Apple Silicon & Intel), Android (slim per-ABI APKs + universal AAB), iOS | Desktop, Mobile & Web |
 | **Auto-Updater** | Self-hosted GitHub Releases proxy (`UPDATER_PROXY_DOWNLOAD` optional) | Vendor-managed |
-| **Mobile Ergonomics** | Bottom nav, touch scrollback, pinch-to-zoom, IME-docked `Esc`/`Tab`/`Ctrl`/`Alt` and arrow virtual key buttons with IME-stable hold-to-repeat | Yes |
+| **Mobile Ergonomics** | Bottom nav, compact collapsible Host Groups bar, touch scrollback, pinch-to-zoom, IME-docked `Esc`/`Tab`/`Ctrl`/`Alt` and arrow virtual key buttons with IME-stable hold-to-repeat | Yes |
+| **Brand Identity & Layout** | Unified Portus anchor logo across Web, Desktop, Android, iOS & in-app UI; collapsible desktop navigation sidebar and collapsible Host Groups rail/drawer with persisted state | Yes |
 
 ---
 
@@ -115,12 +116,15 @@ portus/
 │   ├── tsconfig.json
 │   ├── tsconfig.node.json
 │   ├── vite.config.ts
+│   ├── public/                          # Unified web favicons, Apple touch icon, PWA icons & manifest.webmanifest
 │   ├── scripts/
-│   │   ├── patch-android-ime.mjs        # Android edge-to-edge IME WindowInsets resize & storage permission JS bridge
-│   │   ├── test-android-patch.mjs       # Idempotency, XML validity & storage bridge checks for Android patch script
+│   │   ├── generate-brand-icons.py      # 4x supersampled unified icon generator for Web, Desktop & Mobile
+│   │   ├── patch-android-ime.mjs        # Android edge-to-edge IME WindowInsets resize, storage JS bridge & adaptive icon bg
+│   │   ├── test-android-patch.mjs       # Idempotency, XML validity, adaptive icon & storage bridge checks for Android patch script
 │   │   ├── test-i18n.mjs                # Unit tests for en/zh translation key parity & interpolation
 │   │   ├── test-key-repeat.mjs          # Unit tests for TerminalKeyRepeatController
-│   │   └── test-terminal-ux.mjs         # Unit tests for mobile virtual key touch repeat & terminal tab/pane auto-close
+│   │   ├── test-terminal-ux.mjs         # Unit tests for mobile virtual key touch repeat & terminal tab/pane auto-close
+│   │   └── test-ui-layout.mjs           # Unit tests for hostGroupsUi helpers & unified brand icon/manifest/Dockerfile checks
 │   ├── src/
 │   │   ├── App.tsx
 │   │   ├── index.css
@@ -135,14 +139,15 @@ portus/
 │   │   │   ├── BroadcastBar.tsx         # Multi-session terminal input broadcast bar
 │   │   │   ├── CommandPalette.tsx       # Cmd/Ctrl+K global search across hosts, groups, snippets, tunnels
 │   │   │   ├── HostModal.tsx            # Host, ProxyJump, HTTP/SOCKS5, auth, and protocol editor
-│   │   │   ├── HostsView.tsx            # Nested group tree, tags, pinned hosts, connection history
+│   │   │   ├── HostsView.tsx            # Collapsible nested group rail/drawer, tags, pinned hosts, connection history
 │   │   │   ├── KeychainView.tsx         # SSH key vault, Ed25519 generator, ssh-copy-id deployment
 │   │   │   ├── MobileNav.tsx            # Touch-first mobile navigation bar
 │   │   │   ├── PortForwardView.tsx      # -L / -R / -D tunnel CRUD and live TX/RX byte telemetry
+│   │   │   ├── PortusLogo.tsx           # Unified inline SVG Portus brand logo component
 │   │   │   ├── RemoteEditorModal.tsx    # Built-in SFTP remote text editor
 │   │   │   ├── SettingsView.tsx         # Language, themes, built-in fonts, session auto-lock, E2EE sync, password rotation, devices, updater
 │   │   │   ├── SftpView.tsx             # Dual-pane native / Web SFTP browser with disconnect, Android storage access, chmod, upload/download & drag-and-drop
-│   │   │   ├── Sidebar.tsx              # Desktop navigation sidebar
+│   │   │   ├── Sidebar.tsx              # Collapsible desktop navigation sidebar with persisted state
 │   │   │   ├── SnippetsView.tsx         # Grouped snippets with {{var}} prompts & multi-host execution
 │   │   │   ├── SplitPaneTree.tsx        # Recursive horizontal/vertical split-pane layout tree
 │   │   │   ├── SshConfigModal.tsx       # ~/.ssh/config import/export modal
@@ -156,6 +161,7 @@ portus/
 │   │   │   ├── useMobileKeyboard.ts     # Mobile IME & visualViewport tracking
 │   │   │   └── useUpdater.ts
 │   │   ├── lib/
+│   │   │   ├── hostGroupsUi.ts          # Pure host groups collapse persistence & active group summary helpers
 │   │   │   ├── keyRepeat.ts             # Cross-platform long-press terminal key-repeat fallback controller
 │   │   │   ├── tauri.ts                 # Dual-runtime (Tauri IPC + Web browser) typed client API
 │   │   │   ├── terminalStreamHub.ts     # Base64 terminal data stream dispatcher
@@ -242,7 +248,7 @@ Edit `server/.env` (pay close attention to the settings below):
 
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | Container image tag (recommended: `latest` or pinned to `0.2.5`) |
+| `PORTUS_VERSION` | `latest` | Container image tag (recommended: `latest` or pinned to `0.2.6`) |
 | `PORTUS_ENV` | `production` | Runtime environment; `production` strictly requires `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | Host bind address; use `0.0.0.0` for direct LAN/IP access, or `127.0.0.1` behind a host Caddy/Nginx reverse proxy |
 | `PORT` | `8080` | **Host-exposed port** (default `8080`, customizable e.g. `18080`; inside Docker the server always listens on `8080` and also binds `$PORT` if different) |
@@ -437,7 +443,7 @@ JWT_SECRET=$(openssl rand -hex 32) \
    - When `ALLOW_PUBLIC_REGISTRATION=false`, public registration returns `403 public registration is disabled by server administrator`; sign in with an admin-created account via **Sign In & Pull**.
 
 4. **Docker fails with `sqlite: unable to open database file: out of memory (14)`**
-   - The host-mounted `/data` directory is not writable by UID/GID `10001:10001`, preventing SQLite WAL file creation. Upgrade to the `0.2.5` / `latest` image (which includes `docker-entrypoint.sh` to fix directory ownership automatically).
+   - The host-mounted `/data` directory is not writable by UID/GID `10001:10001`, preventing SQLite WAL file creation. Upgrade to the `0.2.6` / `latest` image (which includes `docker-entrypoint.sh` to fix directory ownership automatically).
 
 ---
 

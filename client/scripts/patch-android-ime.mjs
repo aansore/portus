@@ -284,3 +284,19 @@ fs.writeFileSync(mainActivityPath, patchedKotlin, "utf8");
 console.log(
   `Patched ${mainActivityPath} (${pkgLine}) with WindowInsets IME listener and AndroidStorageBridge`
 );
+
+// 3. Patch Android adaptive icon background color idempotently to match unified Portus brand icon
+const icBgPath = path.join(androidMainDir, "res", "values", "ic_launcher_background.xml");
+if (fs.existsSync(icBgPath)) {
+  const originalBg = fs.readFileSync(icBgPath, "utf8");
+  const patchedBg = originalBg.replace(
+    /<color\s+name="ic_launcher_background">[^<]*<\/color>/,
+    '<color name="ic_launcher_background">#0E1628</color>'
+  );
+  if (patchedBg !== originalBg) {
+    fs.writeFileSync(icBgPath, patchedBg, "utf8");
+    console.log(`Patched ${icBgPath} ic_launcher_background -> #0E1628`);
+  } else {
+    console.log(`Verified ${icBgPath} ic_launcher_background already #0E1628 (or unchanged)`);
+  }
+}

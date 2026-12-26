@@ -8,6 +8,7 @@ COPY client/package.json client/package-lock.json ./
 RUN npm ci
 
 COPY client/index.html client/postcss.config.js client/tailwind.config.js client/tsconfig.json client/tsconfig.node.json client/vite.config.ts ./
+COPY client/public ./public
 COPY client/src ./src
 RUN npm run build
 

@@ -87,7 +87,8 @@ flowchart TB
 | **多语言支持 (i18n)** | 内置英文（`en`）与简体中文（`zh`），可在设置页及保险库解锁页实时切换（随 E2EE 保险库同步） | 部分支持 |
 | **支持平台** | 浏览器网页版、Linux、Windows、macOS（Apple Silicon 与 Intel）、Android（按架构拆分瘦身 APK + 通用 AAB）、iOS | 桌面端、移动端与网页版 |
 | **自动更新** | 自托管 GitHub Releases 代理（可选 `UPDATER_PROXY_DOWNLOAD`） | 厂商托管 |
-| **移动端体验** | 底部导航栏、触控滚动缓冲、双指捏合缩放字号、贴合软键盘顶部的 `Esc`/`Tab`/`Ctrl`/`Alt` 与箭头图标虚拟按键（长按连发不收起键盘） | 支持 |
+| **移动端体验** | 底部导航栏、紧凑可收起主机分组栏、触控滚动缓冲、双指捏合缩放字号、贴合软键盘顶部的 `Esc`/`Tab`/`Ctrl`/`Alt` 与箭头图标虚拟按键（长按连发不收起键盘） | 支持 |
+| **品牌标识与布局** | Web、桌面端、Android、iOS 与应用内界面统一 Portus 锚点 LOGO；桌面端侧边导航栏与全平台主机分组栏均支持收起/展开并持久化状态 | 支持 |
 
 ---
 
@@ -115,12 +116,15 @@ portus/
 │   ├── tsconfig.json
 │   ├── tsconfig.node.json
 │   ├── vite.config.ts
+│   ├── public/                          # 统一网页版 Favicon、Apple Touch 图标、PWA 图标与 manifest.webmanifest
 │   ├── scripts/
-│   │   ├── patch-android-ime.mjs        # Android 全面屏 IME WindowInsets 高度调整与存储权限 JS 桥接
-│   │   ├── test-android-patch.mjs       # Android 补丁脚本幂等性、XML 合法性与存储桥接单元测试
+│   │   ├── generate-brand-icons.py      # 4 倍超采样统一品牌图标生成脚本（Web、桌面端与移动端）
+│   │   ├── patch-android-ime.mjs        # Android 全面屏 IME WindowInsets 高度调整、存储桥接与自适应图标背景色补丁
+│   │   ├── test-android-patch.mjs       # Android 补丁脚本幂等性、XML 合法性、自适应图标与存储桥接单元测试
 │   │   ├── test-i18n.mjs                # 中英文翻译键一致性与占位符插值单元测试
 │   │   ├── test-key-repeat.mjs          # TerminalKeyRepeatController 单元测试
-│   │   └── test-terminal-ux.mjs         # 移动端虚拟按键长按连发与终端标签/分屏自动关闭单元测试
+│   │   ├── test-terminal-ux.mjs         # 移动端虚拟按键长按连发与终端标签/分屏自动关闭单元测试
+│   │   └── test-ui-layout.mjs           # hostGroupsUi 辅助函数与统一品牌图标/清单/Dockerfile 校验测试
 │   ├── src/
 │   │   ├── App.tsx
 │   │   ├── index.css
@@ -135,14 +139,15 @@ portus/
 │   │   │   ├── BroadcastBar.tsx         # 多会话终端同步广播输入栏
 │   │   │   ├── CommandPalette.tsx       # Cmd/Ctrl+K 全局搜索（主机、分组、代码片段、隧道）
 │   │   │   ├── HostModal.tsx            # 主机、ProxyJump、HTTP/SOCKS5、认证与协议编辑弹窗
-│   │   │   ├── HostsView.tsx            # 无限层级分组树、标签、置顶主机与连接历史
+│   │   │   ├── HostsView.tsx            # 可收起嵌套分组栏/抽屉、标签、置顶主机与连接历史
 │   │   │   ├── KeychainView.tsx         # SSH 密钥库、Ed25519 生成器与 ssh-copy-id 部署
 │   │   │   ├── MobileNav.tsx            # 触控优先的移动端导航栏
 │   │   │   ├── PortForwardView.tsx      # -L / -R / -D 隧道管理与实时 TX/RX 字节统计
+│   │   │   ├── PortusLogo.tsx           # 统一内联 SVG Portus 品牌 LOGO 组件
 │   │   │   ├── RemoteEditorModal.tsx    # 内置 SFTP 远程文本编辑器
 │   │   │   ├── SettingsView.tsx         # 语言、主题、内置字体、会话自动锁定、E2EE 同步、改密、设备与更新设置
 │   │   │   ├── SftpView.tsx             # 原生端双栏 / 网页端 SFTP 浏览，支持关闭连接、Android 存储访问、chmod、上传下载与拖拽
-│   │   │   ├── Sidebar.tsx              # 桌面端侧边导航栏
+│   │   │   ├── Sidebar.tsx              # 可收起桌面端侧边导航栏（状态持久化）
 │   │   │   ├── SnippetsView.tsx         # 分组代码片段、{{var}} 参数提示与多主机执行
 │   │   │   ├── SplitPaneTree.tsx        # 递归水平/垂直分屏布局树
 │   │   │   ├── SshConfigModal.tsx       # ~/.ssh/config 导入/导出弹窗
@@ -156,6 +161,7 @@ portus/
 │   │   │   ├── useMobileKeyboard.ts     # 移动端 IME 与 visualViewport 监听
 │   │   │   └── useUpdater.ts
 │   │   ├── lib/
+│   │   │   ├── hostGroupsUi.ts          # 主机分组收起状态持久化与当前筛选摘要纯函数工具
 │   │   │   ├── keyRepeat.ts             # 跨平台终端长按连发回退控制器
 │   │   │   ├── tauri.ts                 # 双运行时（Tauri IPC + 浏览器）强类型客户端 API
 │   │   │   ├── terminalStreamHub.ts     # Base64 终端数据流分发中心
@@ -242,7 +248,7 @@ cp .env.example .env
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.5`） |
+| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.6`） |
 | `PORTUS_ENV` | `production` | 运行环境；`production` 下强制校验 `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | 宿主机监听地址；**直接 IP/局域网访问填 `0.0.0.0`**，本机前置 Caddy/Nginx 反代建议填 `127.0.0.1` |
 | `PORT` | `8080` | **宿主机对外映射端口**（默认 `8080`，可按需修改如 `18080`；容器内始终监听 `8080` 并兼听 `$PORT`） |
@@ -437,7 +443,7 @@ JWT_SECRET=$(openssl rand -hex 32) \
    - 若服务端 `ALLOW_PUBLIC_REGISTRATION=false`，公开注册将返回 `403 public registration is disabled by server administrator` 提示，请使用管理员创建的账号通过 **Sign In & Pull** 登录。
 
 4. **Docker 运行报 `sqlite: unable to open database file: out of memory (14)`**
-   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.5` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
+   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.6` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
 
 ---
 

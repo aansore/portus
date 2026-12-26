@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from "react";
 import {
-  Anchor,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -22,6 +21,17 @@ import { useI18n } from "../i18n";
 import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ActiveSection } from "../types";
+import { PortusLogo } from "./PortusLogo";
+
+const SIDEBAR_COLLAPSED_KEY = "portus_sidebar_collapsed";
+
+function readSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 interface NavItem {
   id: ActiveSection;
@@ -31,7 +41,19 @@ interface NavItem {
 
 export const Sidebar: React.FC = () => {
   const { t } = useI18n();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(readSidebarCollapsed);
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {
+        // Ignore storage write failures (e.g., restricted webview storage)
+      }
+      return next;
+    });
+  };
 
   const activeSection = usePortusStore((s) => s.activeSection);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
@@ -76,35 +98,51 @@ export const Sidebar: React.FC = () => {
       }`}
     >
       {/* Brand + Collapse */}
-      <div className="flex h-14 items-center justify-between border-b border-slate-800/70 px-3">
-        <div className="flex items-center gap-2.5 overflow-hidden">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
-            <Anchor className="h-4 w-4" />
-          </div>
-          {!collapsed && (
+      {collapsed ? (
+        <div className="flex flex-col items-center justify-center gap-1.5 border-b border-slate-800/70 px-2 py-2.5">
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title={t("nav.expandSidebar")}
+            aria-label={t("nav.expandSidebar")}
+            className="flex shrink-0 items-center justify-center rounded-lg transition hover:opacity-90"
+          >
+            <PortusLogo className="h-8 w-8 shrink-0" />
+          </button>
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            className="flex w-full items-center justify-center rounded-md py-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+            title={t("nav.expandSidebar")}
+            aria-label={t("nav.expandSidebar")}
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : (
+        <div className="flex h-14 items-center justify-between border-b border-slate-800/70 px-3">
+          <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
+            <PortusLogo className="h-8 w-8 shrink-0" />
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold tracking-tight text-slate-100">
                 Portus
               </div>
               <div className="truncate font-mono text-[10px] text-slate-500">
-                v{platform?.appVersion ?? "0.2.5"}
+                v{platform?.appVersion ?? "0.2.6"}
               </div>
             </div>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={() => setCollapsed((c) => !c)}
-          className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
-          title={collapsed ? t("nav.expandSidebar") : t("nav.collapseSidebar")}
-        >
-          {collapsed ? (
-            <ChevronRight className="h-4 w-4" />
-          ) : (
+          </div>
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            className="shrink-0 rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+            title={t("nav.collapseSidebar")}
+            aria-label={t("nav.collapseSidebar")}
+          >
             <ChevronLeft className="h-4 w-4" />
-          )}
-        </button>
-      </div>
+          </button>
+        </div>
+      )}
 
       {/* Quick Actions */}
       <div className="space-y-1.5 p-2.5">

@@ -1,13 +1,16 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Clock,
   Edit3,
   FileCode,
   Folder,
   FolderPlus,
   FolderSync,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   PinOff,
   Plus,
@@ -16,29 +19,26 @@ import {
   Tag,
   Terminal,
   Trash2,
+  X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import {
+  collectDescendantGroupIds,
+  getActiveGroupSummary,
+  readHostGroupsCollapsed,
+  writeHostGroupsCollapsed,
+} from "../lib/hostGroupsUi";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ConnectionHistory, Host, HostGroup } from "../types";
 import { HostModal } from "./HostModal";
 import { SshConfigModal } from "./SshConfigModal";
 
-function collectDescendantGroupIds(
-  groups: HostGroup[],
-  rootId: string
-): Set<string> {
-  const result = new Set<string>([rootId]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const g of groups) {
-      if (g.parentId && result.has(g.parentId) && !result.has(g.id)) {
-        result.add(g.id);
-        changed = true;
-      }
-    }
+function getBrowserStorage(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
   }
-  return result;
 }
 
 export const HostsView: React.FC = () => {
@@ -60,6 +60,56 @@ export const HostsView: React.FC = () => {
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
     {}
   );
+  const [isDesktopLayout, setIsDesktopLayout] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(min-width: 1024px)").matches
+      : true
+  );
+  const [desktopCollapsed, setDesktopCollapsed] = useState<boolean>(() =>
+    readHostGroupsCollapsed(getBrowserStorage(), true)
+  );
+  const [mobileCollapsed, setMobileCollapsed] = useState<boolean>(() =>
+    readHostGroupsCollapsed(getBrowserStorage(), false)
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const handleChange = (e: MediaQueryListEvent) => {
+      setIsDesktopLayout(e.matches);
+    };
+    setIsDesktopLayout(mq.matches);
+    mq.addEventListener("change", handleChange);
+    return () => mq.removeEventListener("change", handleChange);
+  }, []);
+
+  const groupsCollapsed = isDesktopLayout ? desktopCollapsed : mobileCollapsed;
+
+  const setGroupsCollapsed = (next: boolean) => {
+    if (isDesktopLayout) {
+      setDesktopCollapsed(next);
+      writeHostGroupsCollapsed(getBrowserStorage(), true, next);
+    } else {
+      setMobileCollapsed(next);
+      writeHostGroupsCollapsed(getBrowserStorage(), false, next);
+    }
+  };
+
+  const toggleGroupsCollapsed = () => {
+    setGroupsCollapsed(!groupsCollapsed);
+  };
+
+  const selectGroupFilter = (filter: string) => {
+    setSelectedGroupFilter(filter);
+    if (!isDesktopLayout) {
+      setMobileCollapsed(true);
+      writeHostGroupsCollapsed(getBrowserStorage(), false, true);
+    }
+  };
+
+  const clearGroupAndTagFilter = () => {
+    setSelectedGroupFilter("ALL");
+    setSelectedTag(null);
+  };
 
   const [hostModalOpen, setHostModalOpen] = useState(false);
   const [editingHost, setEditingHost] = useState<Host | null>(null);
@@ -221,7 +271,7 @@ export const HostsView: React.FC = () => {
           >
             <button
               type="button"
-              onClick={() => setSelectedGroupFilter(group.id)}
+              onClick={() => selectGroupFilter(group.id)}
               className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
             >
               {hasChildren ? (
@@ -251,19 +301,20 @@ export const HostsView: React.FC = () => {
               </span>
             </button>
 
-            <div className="ml-1 flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+            <div className="ml-1 flex items-center gap-0.5 opacity-80 transition lg:opacity-0 lg:group-hover:opacity-100">
               <button
                 type="button"
                 title={t("hosts.addChildGroup")}
-                onClick={() =>
+                onClick={(e) => {
+                  e.stopPropagation();
                   setGroupPrompt({
                     open: true,
                     parentId: group.id,
                     editing: null,
                     name: "",
                     color: group.color || "#38bdf8",
-                  })
-                }
+                  });
+                }}
                 className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
               >
                 <Plus className="h-3 w-3" />
@@ -271,15 +322,16 @@ export const HostsView: React.FC = () => {
               <button
                 type="button"
                 title={t("hosts.editGroup")}
-                onClick={() =>
+                onClick={(e) => {
+                  e.stopPropagation();
                   setGroupPrompt({
                     open: true,
                     parentId: group.parentId ?? null,
                     editing: group,
                     name: group.name,
                     color: group.color || "#38bdf8",
-                  })
-                }
+                  });
+                }}
                 className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
               >
                 <Edit3 className="h-3 w-3" />
@@ -287,7 +339,8 @@ export const HostsView: React.FC = () => {
               <button
                 type="button"
                 title={t("hosts.deleteGroup")}
-                onClick={() => {
+                onClick={(e) => {
+                  e.stopPropagation();
                   if (selectedGroupFilter === group.id) {
                     setSelectedGroupFilter("ALL");
                   }
@@ -437,109 +490,294 @@ export const HostsView: React.FC = () => {
     );
   };
 
+  const activeGroupSummary = useMemo(
+    () => getActiveGroupSummary(selectedGroupFilter, groups, hosts),
+    [selectedGroupFilter, groups, hosts]
+  );
+  const hasActiveFilter = selectedGroupFilter !== "ALL" || selectedTag !== null;
+  const activeGroupLabel =
+    activeGroupSummary.kind === "ungrouped"
+      ? t("hosts.ungrouped")
+      : activeGroupSummary.kind === "group"
+        ? activeGroupSummary.name ?? t("hosts.allHosts")
+        : t("hosts.allHosts");
+
+  const openNewGroupPrompt = () =>
+    setGroupPrompt({
+      open: true,
+      parentId: null,
+      editing: null,
+      name: "",
+      color: "#38bdf8",
+    });
+
   return (
     <div className="flex h-full flex-col overflow-hidden lg:flex-row">
-      {/* Left Nested Groups Sidebar */}
-      <aside className="flex w-full shrink-0 flex-col border-b border-slate-800/80 bg-[#0e131d]/70 p-3 lg:w-64 lg:border-b-0 lg:border-r">
-        <div className="mb-2 flex items-center justify-between px-1">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            {t("hosts.hostGroups")}
-          </span>
-          <button
-            type="button"
-            onClick={() =>
-              setGroupPrompt({
-                open: true,
-                parentId: null,
-                editing: null,
-                name: "",
-                color: "#38bdf8",
-              })
-            }
-            className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-sky-400 hover:bg-sky-500/15"
-          >
-            <FolderPlus className="h-3.5 w-3.5" />
-            {t("hosts.newShort")}
-          </button>
-        </div>
-
-        <div className="space-y-0.5 overflow-y-auto max-h-40 lg:max-h-none lg:flex-1">
-          <button
-            type="button"
-            onClick={() => setSelectedGroupFilter("ALL")}
-            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-              selectedGroupFilter === "ALL"
-                ? "bg-[#1a2234] text-slate-100"
-                : "text-slate-400 hover:bg-[#141b29] hover:text-slate-200"
-            }`}
-          >
-            <span className="flex items-center gap-2">
-              <Server className="h-3.5 w-3.5 text-sky-400" />
-              {t("hosts.allHosts")}
-            </span>
-            <span className="font-mono text-[10px] text-slate-500">
-              {hosts.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSelectedGroupFilter("UNGROUPED")}
-            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-              selectedGroupFilter === "UNGROUPED"
-                ? "bg-[#1a2234] text-slate-100"
-                : "text-slate-400 hover:bg-[#141b29] hover:text-slate-200"
-            }`}
-          >
-            <span>{t("hosts.ungrouped")}</span>
-            <span className="font-mono text-[10px] text-slate-500">
-              {hosts.filter((h) => !h.groupId).length}
-            </span>
-          </button>
-
-          <div className="pt-1">{renderGroupTree(null, 0)}</div>
-        </div>
-
-        {allTags.length > 0 && (
-          <div className="mt-3 border-t border-slate-800/80 pt-3">
-            <div className="mb-1.5 flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              <span className="flex items-center gap-1">
-                <Tag className="h-3 w-3" /> {t("hosts.tags")}
+      {/* Left Nested Groups Sidebar (Desktop slim rail / Mobile compact bar) */}
+      <aside
+        className={`flex w-full shrink-0 flex-col border-b border-slate-800/80 bg-[#0e131d]/70 transition-all duration-200 lg:border-b-0 lg:border-r ${
+          desktopCollapsed ? "lg:w-12" : "lg:w-64"
+        }`}
+      >
+        {isDesktopLayout && desktopCollapsed ? (
+          <div className="flex flex-col items-center gap-2 py-2.5">
+            <button
+              type="button"
+              onClick={toggleGroupsCollapsed}
+              title={t("hosts.expandGroups")}
+              aria-label={t("hosts.expandGroups")}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleGroupsCollapsed}
+              title={
+                hasActiveFilter
+                  ? `${t("hosts.filteredBy")} ${activeGroupLabel}${
+                      selectedTag ? ` #${selectedTag}` : ""
+                    }`
+                  : activeGroupLabel
+              }
+              aria-label={t("hosts.expandGroups")}
+              className="relative flex h-8 w-8 items-center justify-center rounded-lg bg-[#141b29] transition hover:bg-[#1a2234]"
+            >
+              <Folder
+                className="h-4 w-4"
+                style={{ color: activeGroupSummary.color }}
+              />
+              {hasActiveFilter && (
+                <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-sky-400" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={openNewGroupPrompt}
+              title={t("hosts.newGroup")}
+              aria-label={t("hosts.newGroup")}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-sky-400 transition hover:bg-sky-500/15"
+            >
+              <FolderPlus className="h-4 w-4" />
+            </button>
+          </div>
+        ) : !isDesktopLayout && mobileCollapsed ? (
+          <div className="flex h-10 items-center justify-between gap-2 px-3">
+            <button
+              type="button"
+              onClick={toggleGroupsCollapsed}
+              aria-expanded={false}
+              aria-label={t("hosts.expandGroups")}
+              className="flex min-w-0 flex-1 items-center gap-2 py-1 text-left"
+            >
+              <Folder
+                className="h-4 w-4 shrink-0"
+                style={{ color: activeGroupSummary.color }}
+              />
+              <span className="truncate text-xs font-medium text-slate-100">
+                {activeGroupLabel}
+              </span>
+              <span className="shrink-0 rounded-full bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-slate-400">
+                {activeGroupSummary.count}
               </span>
               {selectedTag && (
+                <span className="shrink-0 truncate rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] text-sky-300">
+                  #{selectedTag}
+                </span>
+              )}
+              <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-slate-400" />
+            </button>
+            <div className="flex shrink-0 items-center gap-1">
+              {hasActiveFilter && (
                 <button
                   type="button"
-                  onClick={() => setSelectedTag(null)}
-                  className="text-[10px] font-normal text-sky-400 hover:underline"
+                  onClick={clearGroupAndTagFilter}
+                  title={t("hosts.clearFilter")}
+                  aria-label={t("hosts.clearFilter")}
+                  className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
                 >
-                  {t("hosts.clearTag")}
+                  <X className="h-3.5 w-3.5" />
                 </button>
               )}
+              <button
+                type="button"
+                onClick={openNewGroupPrompt}
+                title={t("hosts.newGroup")}
+                aria-label={t("hosts.newGroup")}
+                className="rounded-md p-1.5 text-sky-400 transition hover:bg-sky-500/15"
+              >
+                <FolderPlus className="h-4 w-4" />
+              </button>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {allTags.map((tag) => (
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-col p-3 lg:flex-1">
+            <div className="mb-2 flex items-center justify-between gap-2 px-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {!isDesktopLayout && (
+                  <button
+                    type="button"
+                    onClick={toggleGroupsCollapsed}
+                    aria-expanded={true}
+                    aria-label={t("hosts.collapseGroups")}
+                    title={t("hosts.collapseGroups")}
+                    className="rounded-md p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                  >
+                    <ChevronUp className="h-4 w-4" />
+                  </button>
+                )}
+                <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  {t("hosts.hostGroups")}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
                 <button
-                  key={tag}
                   type="button"
-                  onClick={() =>
-                    setSelectedTag((cur) => (cur === tag ? null : tag))
-                  }
-                  className={`rounded-md px-2 py-0.5 text-[11px] transition ${
-                    selectedTag === tag
-                      ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40"
-                      : "bg-slate-800/80 text-slate-400 hover:text-slate-200"
-                  }`}
+                  onClick={openNewGroupPrompt}
+                  className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium text-sky-400 hover:bg-sky-500/15"
                 >
-                  #{tag}
+                  <FolderPlus className="h-3.5 w-3.5" />
+                  {t("hosts.newShort")}
                 </button>
-              ))}
+                {isDesktopLayout && (
+                  <button
+                    type="button"
+                    onClick={toggleGroupsCollapsed}
+                    title={t("hosts.collapseGroups")}
+                    aria-label={t("hosts.collapseGroups")}
+                    className="rounded-md p-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+                  >
+                    <PanelLeftClose className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
+
+            <div className="max-h-48 space-y-0.5 overflow-y-auto lg:max-h-none lg:flex-1">
+              <button
+                type="button"
+                onClick={() => selectGroupFilter("ALL")}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                  selectedGroupFilter === "ALL"
+                    ? "bg-[#1a2234] text-slate-100"
+                    : "text-slate-400 hover:bg-[#141b29] hover:text-slate-200"
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Server className="h-3.5 w-3.5 text-sky-400" />
+                  {t("hosts.allHosts")}
+                </span>
+                <span className="font-mono text-[10px] text-slate-500">
+                  {hosts.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => selectGroupFilter("UNGROUPED")}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                  selectedGroupFilter === "UNGROUPED"
+                    ? "bg-[#1a2234] text-slate-100"
+                    : "text-slate-400 hover:bg-[#141b29] hover:text-slate-200"
+                }`}
+              >
+                <span>{t("hosts.ungrouped")}</span>
+                <span className="font-mono text-[10px] text-slate-500">
+                  {hosts.filter((h) => !h.groupId).length}
+                </span>
+              </button>
+
+              <div className="pt-1">{renderGroupTree(null, 0)}</div>
+            </div>
+
+            {allTags.length > 0 && (
+              <div className="mt-3 border-t border-slate-800/80 pt-3">
+                <div className="mb-1.5 flex items-center justify-between px-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  <span className="flex items-center gap-1">
+                    <Tag className="h-3 w-3" /> {t("hosts.tags")}
+                  </span>
+                  {selectedTag && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTag(null)}
+                      className="text-[10px] font-normal text-sky-400 hover:underline"
+                    >
+                      {t("hosts.clearTag")}
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {allTags.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() =>
+                        setSelectedTag((cur) => (cur === tag ? null : tag))
+                      }
+                      className={`rounded-md px-2 py-0.5 text-[11px] transition ${
+                        selectedTag === tag
+                          ? "bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40"
+                          : "bg-slate-800/80 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </aside>
 
       {/* Main Host Inventory & History */}
       <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+        {/* Active filter chips when desktop groups rail is collapsed */}
+        {isDesktopLayout && desktopCollapsed && hasActiveFilter && (
+          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-800/80 bg-[#0e131d]/70 px-3 py-1.5 text-xs">
+            <span className="text-[11px] text-slate-400">
+              {t("hosts.filteredBy")}
+            </span>
+            {selectedGroupFilter !== "ALL" && (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-[#141b29] px-2 py-0.5 text-[11px] text-slate-200">
+                <Folder
+                  className="h-3 w-3"
+                  style={{ color: activeGroupSummary.color }}
+                />
+                {activeGroupLabel}
+                <button
+                  type="button"
+                  onClick={() => setSelectedGroupFilter("ALL")}
+                  aria-label={t("hosts.clearFilter")}
+                  className="text-slate-400 hover:text-slate-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )}
+            {selectedTag && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/20 px-2 py-0.5 text-[11px] text-sky-300">
+                #{selectedTag}
+                <button
+                  type="button"
+                  onClick={() => setSelectedTag(null)}
+                  aria-label={t("hosts.clearTag")}
+                  className="text-sky-300/80 hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={clearGroupAndTagFilter}
+              className="ml-auto text-[11px] text-sky-400 hover:underline"
+            >
+              {t("hosts.clearFilter")}
+            </button>
+          </div>
+        )}
+
         {/* Top Toolbar */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative flex-1 max-w-md">
