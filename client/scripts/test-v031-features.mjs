@@ -183,8 +183,9 @@ for (const cls of ["fade", "forward", "backward", "push", "pop"]) {
 const appSrc = fs.readFileSync(path.join(srcDir, "App.tsx"), "utf8");
 for (const token of [
   "syncAndroidSafeInsetsToDocument",
-  "resolvePageTransition",
-  "pageTransitionClassName",
+  "createInitialNavTransition",
+  "advanceNavTransition",
+  "nextNavTransition.className",
   'window.addEventListener("contextmenu", onContextMenu, true)',
   'window.addEventListener("selectstart", onSelectStart, true)',
   'window.addEventListener("dragstart", onDragStart, true)',

@@ -87,9 +87,9 @@ try {
   }
   assert.match(manifestOnce, /tools:ignore="ScopedStorage"/);
 
-  // Adaptive icon background assertion (light default per v0.3.0)
-  assert.match(icBgOnce, /<color name="ic_launcher_background">#F0F5FC<\/color>/);
-  assert.doesNotMatch(icBgOnce, /#0E1628/);
+  // Adaptive icon background assertion (dark default per v0.3.2)
+  assert.match(icBgOnce, /<color name="ic_launcher_background">#0E1628<\/color>/);
+  assert.doesNotMatch(icBgOnce, /#F0F5FC/);
   assert.doesNotMatch(icBgOnce, /#FFFFFF/);
 
   // Basic XML well-formedness check via python3
@@ -120,6 +120,12 @@ try {
   assert.match(activityOnce, /PortusAndroidSystem/);
   assert.match(activityOnce, /setSystemBars/);
   assert.match(activityOnce, /getSafeInsetsJson/);
+  assert.equal(
+    activityOnce.includes('return """{"top":$lastSafeTopDp,"bottom":$lastSafeBottomDp,"left":$lastSafeLeftDp,"right":$lastSafeRightDp}"""'),
+    true,
+    "getSafeInsetsJson must emit valid Kotlin raw string JSON"
+  );
+  assert.doesNotMatch(activityOnce, /return "\{"top"/);
   assert.match(activityOnce, /isAppearanceLightStatusBars/);
   assert.match(activityOnce, /setDecorFitsSystemWindows\(window,\s*false\)/);
   assert.match(activityOnce, /LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS/);
@@ -134,7 +140,7 @@ try {
   assert.match(activityOnce, /__PORTUS_HANDLE_BACK__/);
   assert.match(activityOnce, /displayCutout/);
 
-  console.log("Android patch idempotency, XML validity, light adaptive icon, immersive status bar, safe insets, long-press, back handler, and storage bridge checks passed.");
+  console.log("Android patch idempotency, XML validity, dark adaptive icon, Kotlin raw string JSON, immersive status bar, safe insets, long-press, back handler, and storage bridge checks passed.");
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }

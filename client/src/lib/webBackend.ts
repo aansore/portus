@@ -47,7 +47,8 @@ import type {
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.3.1";
+const APP_VERSION = "0.3.2";
+export const MAX_CONNECTION_HISTORY_ITEMS = 15;
 
 const WEB_SESSION_KEY = "portus_web_session_v1";
 const WEB_LOCK_TIMEOUT_KEY = "portus_web_lock_timeout_minutes_v1";
@@ -880,6 +881,26 @@ function getMapForType(
   }
 }
 
+function pruneWebHistory(now: string, markDirty: boolean): void {
+  const activeHistory = Array.from(state.history.entries())
+    .filter(([, entry]) => !entry.deleted)
+    .sort((a, b) =>
+      b[1].entity.connectedAt.localeCompare(a[1].entity.connectedAt)
+    );
+  if (activeHistory.length <= MAX_CONNECTION_HISTORY_ITEMS) return;
+  for (const [oldId, oldEntry] of activeHistory.slice(
+    MAX_CONNECTION_HISTORY_ITEMS
+  )) {
+    state.history.set(oldId, {
+      entity: { ...oldEntry.entity, updatedAt: now },
+      version: oldEntry.version + 1,
+      deleted: true,
+      updatedAt: now,
+      dirty: markDirty,
+    });
+  }
+}
+
 function applyRemoteItem(
   itemType: SyncItemType,
   id: string,
@@ -937,6 +958,9 @@ function applyRemoteItem(
     updatedAt,
     dirty: false,
   });
+  if (itemType === "history") {
+    pruneWebHistory(nowIso(), false);
+  }
   return true;
 }
 
@@ -1779,6 +1803,7 @@ export async function webHostSave(host: Host): Promise<Host> {
     protocol: host.protocol || "ssh",
     authType: host.authType || "password",
     proxyType: host.proxyType || "none",
+    icon: host.icon ?? null,
     createdAt: host.createdAt || existing?.entity.createdAt || now,
     updatedAt: now,
   };
@@ -1868,12 +1893,15 @@ export async function webGroupDelete(id: string): Promise<void> {
   await webSyncNow();
 }
 
-export async function webHistoryList(limit = 50): Promise<ConnectionHistory[]> {
+export async function webHistoryList(
+  limit = MAX_CONNECTION_HISTORY_ITEMS
+): Promise<ConnectionHistory[]> {
+  const clamped = Math.min(MAX_CONNECTION_HISTORY_ITEMS, Math.max(1, limit));
   return Array.from(state.history.values())
     .filter((entry) => !entry.deleted)
     .map((entry) => entry.entity)
     .sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))
-    .slice(0, Math.max(1, limit));
+    .slice(0, clamped);
 }
 
 export async function webHistoryDelete(id: string): Promise<void> {
@@ -2158,6 +2186,7 @@ export async function webSshConfigImport(
       keepaliveIntervalSecs: blk.serverAliveInterval ?? 30,
       autoReconnect: true,
       notes: notesParts.length > 0 ? notesParts.join("\n") : null,
+      icon: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -2647,22 +2676,7 @@ export async function webSshConnect(
     updatedAt: now,
     dirty: true,
   });
-  const activeHistory = Array.from(state.history.entries())
-    .filter(([, entry]) => !entry.deleted)
-    .sort((a, b) =>
-      b[1].entity.connectedAt.localeCompare(a[1].entity.connectedAt)
-    );
-  if (activeHistory.length > 100) {
-    for (const [oldId, oldEntry] of activeHistory.slice(100)) {
-      state.history.set(oldId, {
-        entity: { ...oldEntry.entity, updatedAt: now },
-        version: oldEntry.version + 1,
-        deleted: true,
-        updatedAt: now,
-        dirty: true,
-      });
-    }
-  }
+  pruneWebHistory(now, true);
   void webSyncNow().catch(() => {
     // Offline or temporarily unreachable; dirty record will sync on next cycle.
   });

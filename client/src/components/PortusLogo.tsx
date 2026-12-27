@@ -8,7 +8,7 @@ interface PortusLogoProps {
 
 export const PortusLogo: React.FC<PortusLogoProps> = ({
   className = "h-8 w-8",
-  variant = "auto",
+  variant = "dark",
 }) => {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const resolvedTheme = useResolvedUiTheme();

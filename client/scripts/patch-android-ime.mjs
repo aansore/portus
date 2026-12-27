@@ -386,7 +386,7 @@ class MainActivity : TauriActivity() {
 
     @JavascriptInterface
     fun getSafeInsetsJson(): String {
-      return "{\"top\":$lastSafeTopDp,\"bottom\":$lastSafeBottomDp,\"left\":$lastSafeLeftDp,\"right\":$lastSafeRightDp}"
+      return """{"top":$lastSafeTopDp,"bottom":$lastSafeBottomDp,"left":$lastSafeLeftDp,"right":$lastSafeRightDp}"""
     }
 
     @JavascriptInterface
@@ -466,12 +466,12 @@ if (fs.existsSync(icBgPath)) {
   const originalBg = fs.readFileSync(icBgPath, "utf8");
   const patchedBg = originalBg.replace(
     /<color\s+name="ic_launcher_background">[^<]*<\/color>/,
-    '<color name="ic_launcher_background">#F0F5FC</color>'
+    '<color name="ic_launcher_background">#0E1628</color>'
   );
   if (patchedBg !== originalBg) {
     fs.writeFileSync(icBgPath, patchedBg, "utf8");
-    console.log(`Patched ${icBgPath} ic_launcher_background -> #F0F5FC`);
+    console.log(`Patched ${icBgPath} ic_launcher_background -> #0E1628`);
   } else {
-    console.log(`Verified ${icBgPath} ic_launcher_background already #F0F5FC (or unchanged)`);
+    console.log(`Verified ${icBgPath} ic_launcher_background already #0E1628 (or unchanged)`);
   }
 }

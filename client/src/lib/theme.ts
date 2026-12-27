@@ -134,14 +134,6 @@ export function applyUiThemeToDocument(resolved: "light" | "dark"): void {
     appleMeta.setAttribute("content", isDark ? "black-translucent" : "default");
   }
 
-  const svgIcon = document.querySelector('link[rel="icon"][type="image/svg+xml"]');
-  if (svgIcon) {
-    svgIcon.setAttribute(
-      "href",
-      isDark ? "/favicon-dark.svg" : "/favicon-light.svg"
-    );
-  }
-
   try {
     getPortusAndroidSystem()?.setSystemBars?.(isDark, bgHex);
   } catch {

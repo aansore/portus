@@ -46,6 +46,8 @@ pub struct Host {
     #[serde(default)]
     pub notes: Option<String>,
     #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,

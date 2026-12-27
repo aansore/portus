@@ -235,7 +235,7 @@ export function groupDelete(id: string): Promise<void> {
   return invokeCmd("group_delete", { id }, () => webGroupDelete(id));
 }
 
-export function historyList(limit = 50): Promise<ConnectionHistory[]> {
+export function historyList(limit = 15): Promise<ConnectionHistory[]> {
   return invokeCmd("history_list", { limit }, () => webHistoryList(limit));
 }
 

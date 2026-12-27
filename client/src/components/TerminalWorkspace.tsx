@@ -24,6 +24,7 @@ import {
 } from "../store/usePortusStore";
 import type { SplitDirection, SplitPaneNode, TerminalCursorStyle } from "../types";
 import { BroadcastBar } from "./BroadcastBar";
+import { HostIconBadge } from "./HostIconBadge";
 import { SplitPaneTree } from "./SplitPaneTree";
 import { VirtualKeyboardBar } from "./VirtualKeyboardBar";
 
@@ -645,14 +646,21 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                   key={h.id}
                   type="button"
                   onClick={() => void handlePickHost(h.id)}
-                  className="flex w-full items-center justify-between rounded-xl border border-line bg-surface-muted/70 px-3.5 py-2.5 text-left transition hover:border-line-strong hover:bg-surface-hover"
+                  className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-line bg-surface-muted/70 px-3.5 py-2.5 text-left transition hover:border-line-strong hover:bg-surface-hover"
                 >
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold text-ink">
-                      {h.name}
-                    </div>
-                    <div className="truncate font-mono text-[11px] text-ink-secondary">
-                      {h.username}@{h.hostname}:{h.port}
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <HostIconBadge
+                      icon={h.icon}
+                      seed={h.id || h.name}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-ink">
+                        {h.name}
+                      </div>
+                      <div className="truncate font-mono text-[11px] text-ink-secondary">
+                        {h.username}@{h.hostname}:{h.port}
+                      </div>
                     </div>
                   </div>
                   <span className="ml-2 shrink-0 rounded-full bg-surface px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-ink-secondary">

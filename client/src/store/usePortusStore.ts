@@ -634,7 +634,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           snippetList(),
           tunnelRuleList(),
           tunnelStatusList().catch(() => [] as TunnelStats[]),
-          historyList(50).catch(() => [] as ConnectionHistory[]),
+          historyList(15).catch(() => [] as ConnectionHistory[]),
           settingsGet().catch(() => DEFAULT_SETTINGS),
           fetchSyncStatus().catch(() => get().syncStatus),
         ]);
@@ -723,7 +723,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
             keyList(),
             snippetList(),
             tunnelRuleList(),
-            historyList(50).catch(() => get().history),
+            historyList(15).catch(() => get().history),
           ]);
         // Per-device settings are intentionally NOT overwritten by background sync.
         set({
@@ -1196,7 +1196,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
             : await sshConnect(host.id, cols, rows);
 
         attachSessionToWorkspace(info, host.name, host.id, options);
-        historyList(50)
+        historyList(15)
           .then((history) => set({ history }))
           .catch(() => {});
       } catch (err) {

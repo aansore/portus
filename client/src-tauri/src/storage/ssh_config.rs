@@ -267,6 +267,7 @@ pub fn parse_ssh_config(
             } else {
                 Some(notes_parts.join("\n"))
             },
+            icon: None,
             created_at: now.clone(),
             updated_at: now.clone(),
         };

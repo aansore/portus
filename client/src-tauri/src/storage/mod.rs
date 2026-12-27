@@ -31,6 +31,7 @@ const SESSION_WRAP_KEY_FILE: &str = ".session_wrap_key";
 const CANARY_PLAINTEXT: &[u8] = b"portus-vault-canary-v1";
 const CANARY_AAD: &[u8] = b"vault-canary";
 const SESSION_WRAP_AAD: &[u8] = b"portus-session-wrap-v1";
+pub const MAX_CONNECTION_HISTORY_ITEMS: usize = 15;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -618,7 +619,7 @@ impl VaultStorage {
                         protocol, auth_type, password, key_id, certificate, jump_host_id,
                         proxy_type, proxy_host, proxy_port, proxy_username, proxy_password,
                         agent_forwarding, keepalive_interval_secs, auto_reconnect, notes,
-                        created_at, updated_at
+                        created_at, updated_at, icon
                  FROM hosts
                  WHERE deleted = 0
                  ORDER BY pinned DESC, updated_at DESC",
@@ -639,7 +640,7 @@ impl VaultStorage {
                         protocol, auth_type, password, key_id, certificate, jump_host_id,
                         proxy_type, proxy_host, proxy_port, proxy_username, proxy_password,
                         agent_forwarding, keepalive_interval_secs, auto_reconnect, notes,
-                        created_at, updated_at
+                        created_at, updated_at, icon
                  FROM hosts WHERE id = ?1 AND deleted = 0",
                 params![id],
                 row_to_host,
@@ -1012,6 +1013,7 @@ impl VaultStorage {
                     now
                 ],
             )?;
+            prune_connection_history(conn, &now, true)?;
             Ok(id)
         })
     }
@@ -1033,9 +1035,12 @@ impl VaultStorage {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, host_id, host_name, hostname, port, username, protocol, connected_at, duration_secs, status, updated_at
-                 FROM connection_history WHERE deleted = 0 ORDER BY connected_at DESC LIMIT ?1",
+                 FROM connection_history WHERE deleted = 0 ORDER BY connected_at DESC, rowid DESC LIMIT ?1",
             )?;
-            let rows = stmt.query_map(params![limit.max(1) as i64], row_to_history)?;
+            let rows = stmt.query_map(
+                params![limit.clamp(1, MAX_CONNECTION_HISTORY_ITEMS) as i64],
+                row_to_history,
+            )?;
             let mut out = Vec::new();
             for row in rows {
                 out.push(row?);
@@ -1300,6 +1305,9 @@ impl VaultStorage {
                 false,
                 remote_updated_at,
             )?;
+            if item_type == "history" {
+                prune_connection_history(conn, remote_updated_at, false)?;
+            }
             Ok(true)
         })
     }
@@ -1316,14 +1324,14 @@ fn collect_sync_records(conn: &Connection, only_dirty: bool) -> Result<Vec<Local
                     protocol, auth_type, password, key_id, certificate, jump_host_id,
                     proxy_type, proxy_host, proxy_port, proxy_username, proxy_password,
                     agent_forwarding, keepalive_interval_secs, auto_reconnect, notes,
-                    created_at, updated_at, version, deleted
+                    created_at, updated_at, icon, version, deleted
              FROM hosts{dirty_clause}"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], |r| {
             let host = row_to_host(r)?;
-            let version: i64 = r.get(25)?;
-            let deleted: bool = r.get::<_, i64>(26)? != 0;
+            let version: i64 = r.get(26)?;
+            let deleted: bool = r.get::<_, i64>(27)? != 0;
             Ok((host, version, deleted))
         })?;
         for row in rows {
@@ -1552,6 +1560,23 @@ fn apply_entity_upsert(
     Ok(())
 }
 
+fn prune_connection_history(conn: &Connection, now: &str, mark_dirty: bool) -> Result<usize> {
+    let dirty_val: i64 = if mark_dirty { 1 } else { 0 };
+    let affected = conn.execute(
+        "UPDATE connection_history
+         SET deleted = 1, dirty = ?2, version = version + 1, updated_at = ?1
+         WHERE deleted = 0
+           AND id NOT IN (
+               SELECT id FROM connection_history
+               WHERE deleted = 0
+               ORDER BY connected_at DESC, rowid DESC
+               LIMIT ?3
+           )",
+        params![now, dirty_val, MAX_CONNECTION_HISTORY_ITEMS as i64],
+    )?;
+    Ok(affected)
+}
+
 fn open_sqlcipher_db(db_path: &Path, keys: &DerivedVaultKeys) -> Result<Connection> {
     let conn = Connection::open(db_path)?;
     let pragma = keys.db_key_sqlcipher_pragma();
@@ -1595,6 +1620,7 @@ fn open_sqlcipher_db(db_path: &Path, keys: &DerivedVaultKeys) -> Result<Connecti
             notes TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
+            icon TEXT,
             version INTEGER NOT NULL DEFAULT 1,
             deleted INTEGER NOT NULL DEFAULT 0,
             dirty INTEGER NOT NULL DEFAULT 1
@@ -1699,6 +1725,19 @@ fn open_sqlcipher_db(db_path: &Path, keys: &DerivedVaultKeys) -> Result<Connecti
         ",
     )?;
 
+    // Idempotent upgrade for legacy vaults whose hosts table lacked the icon column.
+    {
+        let mut cols = std::collections::HashSet::new();
+        let mut stmt = conn.prepare("PRAGMA table_info(hosts)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for col in rows {
+            cols.insert(col?);
+        }
+        if !cols.contains("icon") {
+            conn.execute("ALTER TABLE hosts ADD COLUMN icon TEXT", [])?;
+        }
+    }
+
     // Idempotent upgrade for legacy vaults whose connection_history lacked sync metadata columns.
     {
         let mut cols = std::collections::HashSet::new();
@@ -1735,6 +1774,7 @@ fn open_sqlcipher_db(db_path: &Path, keys: &DerivedVaultKeys) -> Result<Connecti
             "UPDATE connection_history SET updated_at = connected_at WHERE updated_at = ''",
             [],
         )?;
+        prune_connection_history(&conn, &Utc::now().to_rfc3339(), true)?;
     }
 
     Ok(conn)
@@ -1785,6 +1825,7 @@ fn row_to_host(r: &rusqlite::Row<'_>) -> rusqlite::Result<Host> {
         notes: r.get(22)?,
         created_at: r.get(23)?,
         updated_at: r.get(24)?,
+        icon: r.get(25)?,
     })
 }
 
@@ -1869,8 +1910,8 @@ fn upsert_host_row(
             protocol, auth_type, password, key_id, certificate, jump_host_id,
             proxy_type, proxy_host, proxy_port, proxy_username, proxy_password,
             agent_forwarding, keepalive_interval_secs, auto_reconnect, notes,
-            created_at, updated_at, version, deleted, dirty
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+            created_at, updated_at, icon, version, deleted, dirty
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
         ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             hostname = excluded.hostname,
@@ -1895,6 +1936,7 @@ fn upsert_host_row(
             auto_reconnect = excluded.auto_reconnect,
             notes = excluded.notes,
             updated_at = excluded.updated_at,
+            icon = excluded.icon,
             version = excluded.version,
             deleted = excluded.deleted,
             dirty = excluded.dirty",
@@ -1924,6 +1966,7 @@ fn upsert_host_row(
             host.notes,
             host.created_at,
             host.updated_at,
+            host.icon,
             version,
             i64::from(deleted),
             i64::from(dirty)
@@ -2287,6 +2330,7 @@ mod tests {
                 notes: None,
                 created_at: String::new(),
                 updated_at: String::new(),
+                icon: None,
             })
             .unwrap();
 
@@ -2533,6 +2577,207 @@ mod tests {
     }
 
     #[test]
+    fn history_prunes_beyond_max_15_and_keeps_newest() {
+        let dir = temp_vault_dir("hist_cap_15");
+        let storage = VaultStorage::new(dir.clone()).unwrap();
+        storage.setup_vault("cap-password").unwrap();
+
+        let host = storage
+            .host_save(Host {
+                id: String::new(),
+                name: "cap-host".to_string(),
+                hostname: "10.0.0.15".to_string(),
+                port: 22,
+                username: "ops".to_string(),
+                group_id: None,
+                tags: vec![],
+                pinned: false,
+                protocol: "ssh".to_string(),
+                auth_type: "password".to_string(),
+                password: None,
+                key_id: None,
+                certificate: None,
+                jump_host_id: None,
+                proxy_type: "none".to_string(),
+                proxy_host: None,
+                proxy_port: None,
+                proxy_username: None,
+                proxy_password: None,
+                agent_forwarding: false,
+                keepalive_interval_secs: 30,
+                auto_reconnect: true,
+                notes: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+                icon: Some("raspberrypi".to_string()),
+            })
+            .unwrap();
+
+        let mut ids = Vec::new();
+        for _ in 0..20 {
+            ids.push(storage.history_record_start(&host, "ssh").unwrap());
+        }
+
+        let listed = storage.history_list(50).unwrap();
+        assert_eq!(listed.len(), MAX_CONNECTION_HISTORY_ITEMS);
+        let newest_expected: std::collections::HashSet<_> = ids[5..].iter().cloned().collect();
+        let actual_ids: std::collections::HashSet<_> =
+            listed.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(actual_ids, newest_expected);
+
+        // Oldest 5 entries should be tombstoned and marked dirty for sync propagation.
+        let dirty = storage.get_dirty_items().unwrap();
+        for old_id in &ids[..5] {
+            assert!(
+                dirty
+                    .iter()
+                    .any(|r| r.item_type == "history" && &r.id == old_id && r.deleted),
+                "Expected pruned history {old_id} to be dirty tombstone"
+            );
+        }
+
+        // Applying a 16th remote history item prunes down to 15 without marking dirty.
+        storage
+            .mark_synced(
+                &dirty
+                    .iter()
+                    .map(|r| (r.id.clone(), r.item_type.clone(), r.version))
+                    .collect::<Vec<_>>(),
+                &dirty.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+            )
+            .unwrap();
+        let future_ts = (Utc::now() + chrono::Duration::seconds(60)).to_rfc3339();
+        let remote = ConnectionHistory {
+            id: "remote-newest".to_string(),
+            host_id: Some(host.id.clone()),
+            host_name: host.name.clone(),
+            hostname: host.hostname.clone(),
+            port: 22,
+            username: "ops".to_string(),
+            protocol: "ssh".to_string(),
+            connected_at: future_ts.clone(),
+            duration_secs: Some(5),
+            status: "connected".to_string(),
+            updated_at: future_ts.clone(),
+        };
+        assert!(storage
+            .apply_remote_item(
+                "history",
+                &remote.id,
+                Some(&serde_json::to_string(&remote).unwrap()),
+                1,
+                false,
+                &future_ts,
+            )
+            .unwrap());
+        let after_remote = storage.history_list(50).unwrap();
+        assert_eq!(after_remote.len(), MAX_CONNECTION_HISTORY_ITEMS);
+        assert_eq!(after_remote[0].id, "remote-newest");
+        assert!(storage.get_dirty_items().unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_icon_roundtrip_and_legacy_hosts_table_migrates_idempotently() {
+        let dir = temp_vault_dir("legacy_host_icon");
+        let db_path = dir.join(VAULT_DB_FILE);
+        let salt = generate_random_bytes::<16>();
+        let params = KdfParams {
+            memory_kib: 8192,
+            iterations: 1,
+            parallelism: 1,
+        };
+        let keys = derive_vault_keys("icon-pw", &salt, &params).unwrap();
+        let (canary_ct, canary_nonce) =
+            encrypt_b64(&keys.sync_enc_key, CANARY_PLAINTEXT, CANARY_AAD).unwrap();
+        let meta = VaultMeta {
+            kdf_salt_b64: B64.encode(salt),
+            kdf_params: params,
+            canary_nonce_b64: canary_nonce,
+            canary_ciphertext_b64: canary_ct,
+        };
+        fs::write(
+            dir.join(VAULT_META_FILE),
+            serde_json::to_string(&meta).unwrap(),
+        )
+        .unwrap();
+
+        // Create legacy hosts table without icon column.
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let pragma = keys.db_key_sqlcipher_pragma();
+            conn.execute_batch(&format!(
+                "PRAGMA key = \"{}\"; PRAGMA cipher_page_size = 4096;
+                 CREATE TABLE hosts (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    hostname TEXT NOT NULL,
+                    port INTEGER NOT NULL,
+                    username TEXT NOT NULL,
+                    group_id TEXT,
+                    tags_json TEXT NOT NULL,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    protocol TEXT NOT NULL,
+                    auth_type TEXT NOT NULL,
+                    password TEXT,
+                    key_id TEXT,
+                    certificate TEXT,
+                    jump_host_id TEXT,
+                    proxy_type TEXT NOT NULL,
+                    proxy_host TEXT,
+                    proxy_port INTEGER,
+                    proxy_username TEXT,
+                    proxy_password TEXT,
+                    agent_forwarding INTEGER NOT NULL DEFAULT 0,
+                    keepalive_interval_secs INTEGER NOT NULL DEFAULT 30,
+                    auto_reconnect INTEGER NOT NULL DEFAULT 1,
+                    notes TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    deleted INTEGER NOT NULL DEFAULT 0,
+                    dirty INTEGER NOT NULL DEFAULT 1
+                 );
+                 INSERT INTO hosts VALUES (
+                    'legacy-h1', 'old-box', '10.0.0.5', 22, 'root', NULL, '[]', 0,
+                    'ssh', 'password', NULL, NULL, NULL, NULL, 'none', NULL, NULL, NULL, NULL,
+                    0, 30, 1, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1, 0, 0
+                 );",
+                *pragma
+            ))
+            .unwrap();
+        }
+
+        let storage = VaultStorage::new(dir.clone()).unwrap();
+        storage.unlock_vault("icon-pw").unwrap();
+        let legacy = storage.host_get("legacy-h1").unwrap();
+        assert_eq!(legacy.icon, None);
+
+        let mut updated = legacy;
+        updated.icon = Some("archlinux".to_string());
+        storage.host_save(updated).unwrap();
+        let reloaded = storage.host_get("legacy-h1").unwrap();
+        assert_eq!(reloaded.icon.as_deref(), Some("archlinux"));
+
+        // Verify sync JSON carries icon field.
+        let dirty = storage.get_dirty_items().unwrap();
+        let host_rec = dirty.iter().find(|r| r.id == "legacy-h1").unwrap();
+        let synced: Host = serde_json::from_str(&host_rec.plaintext_json).unwrap();
+        assert_eq!(synced.icon.as_deref(), Some("archlinux"));
+
+        // Re-open to verify migration idempotency.
+        storage.lock_vault().unwrap();
+        storage.unlock_vault("icon-pw").unwrap();
+        assert_eq!(
+            storage.host_get("legacy-h1").unwrap().icon.as_deref(),
+            Some("archlinux")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sync_credentials_metadata_and_master_key_update() {
         let dir = temp_vault_dir("rekey");
         let storage = VaultStorage::new(dir.clone()).unwrap();
@@ -2592,6 +2837,7 @@ mod tests {
                 notes: None,
                 created_at: String::new(),
                 updated_at: String::new(),
+                icon: None,
             })
             .unwrap();
         storage
@@ -2749,6 +2995,7 @@ mod tests {
                 notes: None,
                 created_at: String::new(),
                 updated_at: String::new(),
+                icon: None,
             })
             .unwrap();
 

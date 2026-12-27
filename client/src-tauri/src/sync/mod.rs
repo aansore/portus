@@ -2146,6 +2146,7 @@ mod tests {
                 keepalive_interval_secs: 30,
                 auto_reconnect: true,
                 notes: None,
+                icon: None,
                 created_at: String::new(),
                 updated_at: String::new(),
             })
@@ -2177,6 +2178,7 @@ mod tests {
             keepalive_interval_secs: 30,
             auto_reconnect: true,
             notes: None,
+            icon: None,
             created_at: remote_ts.clone(),
             updated_at: remote_ts.clone(),
         };

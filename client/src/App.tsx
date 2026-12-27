@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -30,8 +30,9 @@ import {
   hasBackOverlays,
 } from "./lib/mobileBackNav";
 import {
-  pageTransitionClassName,
-  resolvePageTransition,
+  advanceNavTransition,
+  createInitialNavTransition,
+  type NavTransitionState,
 } from "./lib/pageTransition";
 import {
   isTauriRuntime,
@@ -47,13 +48,13 @@ import {
   syncAndroidSafeInsetsToDocument,
 } from "./lib/theme";
 import { usePortusStore } from "./store/usePortusStore";
-import type { ActiveSection, MobileSettingsFocus } from "./types";
 
 export const App: React.FC = () => {
   const { t } = useI18n();
   const bootstrapped = usePortusStore((s) => s.bootstrapped);
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
-  const syncStatus = usePortusStore((s) => s.syncStatus);
+  const isSyncLoggedIn = usePortusStore((s) => s.syncStatus.loggedIn);
+  const isAdmin = usePortusStore((s) => s.syncStatus.role === "admin");
   const activeSection = usePortusStore((s) => s.activeSection);
   const mobileSettingsFocus = usePortusStore((s) => s.mobileSettingsFocus);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
@@ -64,19 +65,19 @@ export const App: React.FC = () => {
   const lastActivityRef = useRef<number>(Date.now());
   const lastPersistedActivityRef = useRef<number>(0);
   const lastHostsBackAtRef = useRef<number>(0);
-  const prevNavRef = useRef<{
-    section: ActiveSection | null;
-    focus: MobileSettingsFocus;
-  }>({ section: null, focus: mobileSettingsFocus });
 
-  const transitionClass = pageTransitionClassName(
-    resolvePageTransition(
-      prevNavRef.current.section,
-      activeSection,
-      prevNavRef.current.focus,
-      mobileSettingsFocus
-    )
+  const [navTransition, setNavTransition] = useState<NavTransitionState>(() =>
+    createInitialNavTransition(activeSection, mobileSettingsFocus)
   );
+  const nextNavTransition = advanceNavTransition(
+    navTransition,
+    activeSection,
+    mobileSettingsFocus
+  );
+  if (nextNavTransition !== navTransition) {
+    setNavTransition(nextNavTransition);
+  }
+  const transitionClass = nextNavTransition.className;
 
   const updater = useUpdater();
   const {
@@ -91,17 +92,13 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    prevNavRef.current = {
-      section: activeSection,
-      focus: mobileSettingsFocus,
-    };
     if (activeSection === "terminal") {
       const rafId = window.requestAnimationFrame(() => {
         window.dispatchEvent(new Event("portus:viewport-change"));
       });
       return () => window.cancelAnimationFrame(rafId);
     }
-  }, [activeSection, mobileSettingsFocus]);
+  }, [activeSection]);
 
   useEffect(() => {
     const isMobileRuntime = () => {
@@ -329,7 +326,7 @@ export const App: React.FC = () => {
   ]);
 
   useEffect(() => {
-    if (!vaultStatus.unlocked || !syncStatus.loggedIn) return;
+    if (!vaultStatus.unlocked || !isSyncLoggedIn) return;
 
     let lastTriggerMs = 0;
     const triggerCatchUp = (minGapMs = 3_000) => {
@@ -363,7 +360,7 @@ export const App: React.FC = () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.clearInterval(timer);
     };
-  }, [vaultStatus.unlocked, syncStatus.loggedIn]);
+  }, [vaultStatus.unlocked, isSyncLoggedIn]);
 
   const rootViewportStyle: React.CSSProperties | undefined =
     !nativeImeManaged && viewportHeight !== null
@@ -433,7 +430,7 @@ export const App: React.FC = () => {
                 <SnippetsView />
               </div>
             )}
-            {activeSection === "admin" && syncStatus.role === "admin" && (
+            {activeSection === "admin" && isAdmin && (
               <div key="admin" className={`h-full w-full ${transitionClass}`}>
                 <AdminUsersView />
               </div>

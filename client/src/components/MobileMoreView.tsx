@@ -395,7 +395,7 @@ export const MobileMoreView: React.FC = () => {
                   {t("more.updatesAbout")}
                 </span>
                 <span className="block font-mono text-xs text-ink-muted">
-                  Portus v{platform?.appVersion ?? "0.3.1"}
+                  Portus v{platform?.appVersion ?? "0.3.2"}
                 </span>
               </span>
               <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-semibold text-ink-secondary">

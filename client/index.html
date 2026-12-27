@@ -42,15 +42,6 @@
               isDark ? "black-translucent" : "default"
             );
           }
-          var svgIcon = document.querySelector(
-            'link[rel="icon"][type="image/svg+xml"]'
-          );
-          if (svgIcon) {
-            svgIcon.setAttribute(
-              "href",
-              isDark ? "/favicon-dark.svg" : "/favicon-light.svg"
-            );
-          }
           if (
             window.PortusAndroidSystem &&
             typeof window.PortusAndroidSystem.setSystemBars === "function"

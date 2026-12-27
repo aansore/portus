@@ -52,3 +52,47 @@ export function resolvePageTransition(
 export function pageTransitionClassName(kind: PageTransitionKind): string {
   return `portus-page-${kind}`;
 }
+
+export interface NavTransitionState {
+  section: ActiveSection;
+  focus: MobileSettingsFocus;
+  kind: PageTransitionKind;
+  className: string;
+}
+
+export function createInitialNavTransition(
+  section: ActiveSection,
+  focus: MobileSettingsFocus
+): NavTransitionState {
+  return {
+    section,
+    focus,
+    kind: "fade",
+    className: pageTransitionClassName("fade"),
+  };
+}
+
+export function advanceNavTransition(
+  prev: NavTransitionState,
+  nextSection: ActiveSection,
+  nextFocus: MobileSettingsFocus
+): NavTransitionState {
+  const samePage =
+    prev.section === nextSection &&
+    (nextSection !== "settings" || prev.focus === nextFocus);
+  if (samePage) {
+    return prev;
+  }
+  const kind = resolvePageTransition(
+    prev.section,
+    nextSection,
+    prev.focus,
+    nextFocus
+  );
+  return {
+    section: nextSection,
+    focus: nextFocus,
+    kind,
+    className: pageTransitionClassName(kind),
+  };
+}

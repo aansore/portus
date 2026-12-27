@@ -232,11 +232,11 @@ def main() -> None:
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
     TAURI_ICONS_DIR.mkdir(parents=True, exist_ok=True)
 
-    rounded_light = render_master(rounded=True, variant="light")
-    opaque_light = render_master(rounded=False, variant="light")
     rounded_dark = render_master(rounded=True, variant="dark")
+    opaque_dark = render_master(rounded=False, variant="dark")
+    rounded_light = render_master(rounded=True, variant="light")
 
-    # Tauri desktop & mobile source icons (light default per v0.3.0)
+    # Tauri desktop & mobile source icons (dark default per v0.3.2)
     for filename, sz in [
         ("app-icon.png", 1024),
         ("icon.png", 512),
@@ -245,26 +245,30 @@ def main() -> None:
         ("32x32.png", 32),
     ]:
         out = TAURI_ICONS_DIR / filename
-        rounded_light.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
-        print(f"Wrote {out} ({sz}x{sz} RGBA light)")
+        rounded_dark.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
+        print(f"Wrote {out} ({sz}x{sz} RGBA dark)")
 
-    # Keep dark master icon for adaptive themes
+    # Keep explicit dark and light master icons for adaptive themes
     dark_app_out = TAURI_ICONS_DIR / "app-icon-dark.png"
     rounded_dark.resize((1024, 1024), Image.Resampling.LANCZOS).save(dark_app_out, format="PNG", optimize=True)
     print(f"Wrote {dark_app_out} (1024x1024 RGBA dark)")
 
+    light_app_out = TAURI_ICONS_DIR / "app-icon-light.png"
+    rounded_light.resize((1024, 1024), Image.Resampling.LANCZOS).save(light_app_out, format="PNG", optimize=True)
+    print(f"Wrote {light_app_out} (1024x1024 RGBA light)")
+
     # 32px layer first per Tauri v2 docs
     ico_sizes = [32, 16, 24, 48, 64, 256]
     tauri_ico = TAURI_ICONS_DIR / "icon.ico"
-    write_ico(rounded_light, tauri_ico, ico_sizes)
+    write_ico(rounded_dark, tauri_ico, ico_sizes)
     print(f"Wrote {tauri_ico} (frames: {ico_sizes})")
 
     tauri_icns = TAURI_ICONS_DIR / "icon.icns"
-    write_icns(rounded_light, tauri_icns)
-    print(f"Wrote {tauri_icns} (16..1024 ICNS light)")
+    write_icns(rounded_dark, tauri_icns)
+    print(f"Wrote {tauri_icns} (16..1024 ICNS dark)")
 
-    # Web / PWA icons (light default + dark variants)
-    write_ico(rounded_light, PUBLIC_DIR / "favicon.ico", ico_sizes)
+    # Web / PWA icons (dark default + explicit dark and light variants)
+    write_ico(rounded_dark, PUBLIC_DIR / "favicon.ico", ico_sizes)
     print(f"Wrote {PUBLIC_DIR / 'favicon.ico'}")
 
     for filename, sz in [
@@ -273,8 +277,8 @@ def main() -> None:
         ("icon-512.png", 512),
     ]:
         out = PUBLIC_DIR / filename
-        rounded_light.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
-        print(f"Wrote {out} ({sz}x{sz} RGBA light)")
+        rounded_dark.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
+        print(f"Wrote {out} ({sz}x{sz} RGBA dark)")
 
     for filename, sz in [
         ("icon-192-dark.png", 192),
@@ -284,10 +288,18 @@ def main() -> None:
         rounded_dark.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
         print(f"Wrote {out} ({sz}x{sz} RGBA dark)")
 
+    for filename, sz in [
+        ("icon-192-light.png", 192),
+        ("icon-512-light.png", 512),
+    ]:
+        out = PUBLIC_DIR / filename
+        rounded_light.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
+        print(f"Wrote {out} ({sz}x{sz} RGBA light)")
+
     # iOS Safari Add-to-Home-Screen icon MUST be opaque RGB square
     apple_out = PUBLIC_DIR / "apple-touch-icon.png"
-    opaque_light.resize((180, 180), Image.Resampling.LANCZOS).save(apple_out, format="PNG", optimize=True)
-    print(f"Wrote {apple_out} (180x180 opaque RGB light)")
+    opaque_dark.resize((180, 180), Image.Resampling.LANCZOS).save(apple_out, format="PNG", optimize=True)
+    print(f"Wrote {apple_out} (180x180 opaque RGB dark)")
 
 
 if __name__ == "__main__":

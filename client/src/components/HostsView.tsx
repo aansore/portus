@@ -29,6 +29,7 @@ import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ConnectionHistory, Host, HostGroup } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { HostIconBadge } from "./HostIconBadge";
 import { HostModal } from "./HostModal";
 import { PortusLogo } from "./PortusLogo";
 import { SshConfigModal } from "./SshConfigModal";
@@ -42,23 +43,6 @@ function getBrowserStorage(): Storage | null {
 }
 
 type HostSortMode = "pinned" | "recent" | "name";
-
-const BADGE_PALETTE = [
-  "bg-blue-500/12 text-blue-600 dark:bg-blue-500/20 dark:text-blue-300",
-  "bg-emerald-500/12 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300",
-  "bg-amber-500/12 text-amber-600 dark:bg-amber-500/20 dark:text-amber-300",
-  "bg-violet-500/12 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300",
-  "bg-rose-500/12 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300",
-  "bg-cyan-500/12 text-cyan-600 dark:bg-cyan-500/20 dark:text-cyan-300",
-];
-
-function getBadgeTone(seed: string): string {
-  let sum = 0;
-  for (let i = 0; i < seed.length; i++) {
-    sum = (sum * 31 + seed.charCodeAt(i)) >>> 0;
-  }
-  return BADGE_PALETTE[sum % BADGE_PALETTE.length];
-}
 
 export const HostsView: React.FC = () => {
   const { t } = useI18n();
@@ -177,6 +161,11 @@ export const HostsView: React.FC = () => {
   const groupMap = useMemo(
     () => new Map(groups.map((g) => [g.id, g])),
     [groups]
+  );
+
+  const hostMap = useMemo(
+    () => new Map(hosts.map((h) => [h.id, h])),
+    [hosts]
   );
 
   const hostStatusMap = useMemo(() => {
@@ -525,21 +514,12 @@ export const HostsView: React.FC = () => {
       >
         <div>
           <div className="flex items-start gap-3">
-            <div
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                group?.color ? "" : getBadgeTone(host.id || host.name)
-              }`}
-              style={
-                group?.color
-                  ? {
-                      backgroundColor: `${group.color}20`,
-                      color: group.color,
-                    }
-                  : undefined
-              }
-            >
-              <Server className="h-5 w-5" />
-            </div>
+            <HostIconBadge
+              icon={host.icon}
+              groupColor={group?.color}
+              seed={host.id || host.name}
+              size="md"
+            />
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
@@ -672,21 +652,12 @@ export const HostsView: React.FC = () => {
         className="liquid-glass-card rounded-3xl p-3.5"
       >
         <div className="flex items-center gap-3">
-          <div
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-              group?.color ? "" : getBadgeTone(host.id || host.name)
-            }`}
-            style={
-              group?.color
-                ? {
-                    backgroundColor: `${group.color}20`,
-                    color: group.color,
-                  }
-                : undefined
-            }
-          >
-            <Server className="h-5 w-5" />
-          </div>
+          <HostIconBadge
+            icon={host.icon}
+            groupColor={group?.color}
+            seed={host.id || host.name}
+            size="md"
+          />
 
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
@@ -763,7 +734,7 @@ export const HostsView: React.FC = () => {
   };
 
   const mobileHistoryItems = showAllHistoryMobile
-    ? history
+    ? history.slice(0, 15)
     : history.slice(0, 5);
 
   const filterCard = (
@@ -1050,57 +1021,73 @@ export const HostsView: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-line">
-                    {history.slice(0, 20).map((entry) => (
-                      <tr
-                        key={entry.id}
-                        className="transition hover:bg-surface-hover"
-                      >
-                        <td className="px-4 py-3 font-semibold text-ink">
-                          {entry.hostName}
-                        </td>
-                        <td className="px-4 py-3 font-mono tabular-nums text-ink-secondary">
-                          {entry.username}@{entry.hostname}:{entry.port}
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="rounded-full bg-surface-muted px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-ink-secondary">
-                            {entry.protocol}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 font-mono tabular-nums text-ink-secondary">
-                          {new Date(entry.connectedAt).toLocaleString()}
-                        </td>
-                        <td className="px-4 py-3 font-mono tabular-nums text-ink-secondary">
-                          {entry.durationSecs != null
-                            ? `${entry.durationSecs}s`
-                            : entry.status}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleReconnectHistory(entry)}
-                              className="rounded-full bg-brand px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-brand-hover"
-                            >
-                              {t("hosts.reconnect")}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPendingConfirm({
-                                  kind: "historyEntry",
-                                  entry,
-                                })
-                              }
-                              title={t("hosts.deleteHistoryEntry")}
-                              aria-label={t("hosts.deleteHistoryEntry")}
-                              className="rounded-full p-1.5 text-ink-muted transition hover:bg-rose-500/12 hover:text-rose-500"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                    {history.slice(0, 15).map((entry) => {
+                      const entryHost = entry.hostId
+                        ? hostMap.get(entry.hostId)
+                        : undefined;
+                      const entryGroup = entryHost?.groupId
+                        ? groupMap.get(entryHost.groupId)
+                        : undefined;
+                      return (
+                        <tr
+                          key={entry.id}
+                          className="transition hover:bg-surface-hover"
+                        >
+                          <td className="px-4 py-3 font-semibold text-ink">
+                            <div className="flex items-center gap-2.5">
+                              <HostIconBadge
+                                icon={entryHost?.icon}
+                                groupColor={entryGroup?.color}
+                                seed={entry.hostId || entry.hostName}
+                                size="xs"
+                              />
+                              <span className="truncate">{entry.hostName}</span>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 font-mono tabular-nums text-ink-secondary">
+                            {entry.username}@{entry.hostname}:{entry.port}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="rounded-full bg-surface-muted px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-ink-secondary">
+                              {entry.protocol}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 font-mono tabular-nums text-ink-secondary">
+                            {new Date(entry.connectedAt).toLocaleString()}
+                          </td>
+                          <td className="px-4 py-3 font-mono tabular-nums text-ink-secondary">
+                            {entry.durationSecs != null
+                              ? `${entry.durationSecs}s`
+                              : entry.status}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleReconnectHistory(entry)}
+                                className="rounded-full bg-brand px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-brand-hover"
+                              >
+                                {t("hosts.reconnect")}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingConfirm({
+                                    kind: "historyEntry",
+                                    entry,
+                                  })
+                                }
+                                title={t("hosts.deleteHistoryEntry")}
+                                aria-label={t("hosts.deleteHistoryEntry")}
+                                className="rounded-full p-1.5 text-ink-muted transition hover:bg-rose-500/12 hover:text-rose-500"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1121,7 +1108,7 @@ export const HostsView: React.FC = () => {
               </div>
               <div className="truncate text-[11px] text-ink-muted">
                 {syncStatus.loggedIn ? t("nav.e2eeSynced") : t("nav.localOnly")}{" "}
-                · v{platform?.appVersion ?? "0.3.1"}
+                · v{platform?.appVersion ?? "0.3.2"}
               </div>
             </div>
           </div>
@@ -1262,42 +1249,56 @@ export const HostsView: React.FC = () => {
                 {t("hosts.noSessionsRecorded")}
               </div>
             ) : (
-              mobileHistoryItems.map((entry, idx) => (
-                <div
-                  key={entry.id}
-                  className={`flex items-center gap-3 px-3.5 py-3 ${
-                    idx > 0 ? "border-t border-line" : ""
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-semibold text-ink">
-                      {entry.hostName}
+              mobileHistoryItems.map((entry, idx) => {
+                const entryHost = entry.hostId
+                  ? hostMap.get(entry.hostId)
+                  : undefined;
+                const entryGroup = entryHost?.groupId
+                  ? groupMap.get(entryHost.groupId)
+                  : undefined;
+                return (
+                  <div
+                    key={entry.id}
+                    className={`flex items-center gap-3 px-3.5 py-3 ${
+                      idx > 0 ? "border-t border-line" : ""
+                    }`}
+                  >
+                    <HostIconBadge
+                      icon={entryHost?.icon}
+                      groupColor={entryGroup?.color}
+                      seed={entry.hostId || entry.hostName}
+                      size="sm"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-semibold text-ink">
+                        {entry.hostName}
+                      </div>
+                      <div className="truncate font-mono text-[11px] text-ink-secondary">
+                        {entry.username}@{entry.hostname}:{entry.port}
+                      </div>
                     </div>
-                    <div className="truncate font-mono text-[11px] text-ink-secondary">
-                      {entry.username}@{entry.hostname}:{entry.port}
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleReconnectHistory(entry)}
+                        className="rounded-full bg-brand px-3 py-1 text-[11px] font-semibold text-white"
+                      >
+                        {t("hosts.reconnect")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingConfirm({ kind: "historyEntry", entry })
+                        }
+                        aria-label={t("hosts.deleteHistoryEntry")}
+                        className="rounded-full p-1.5 text-ink-muted hover:bg-rose-500/12 hover:text-rose-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleReconnectHistory(entry)}
-                      className="rounded-full bg-brand px-3 py-1 text-[11px] font-semibold text-white"
-                    >
-                      {t("hosts.reconnect")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingConfirm({ kind: "historyEntry", entry })
-                      }
-                      aria-label={t("hosts.deleteHistoryEntry")}
-                      className="rounded-full p-1.5 text-ink-muted hover:bg-rose-500/12 hover:text-rose-500"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </section>

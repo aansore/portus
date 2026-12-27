@@ -360,6 +360,8 @@ export const en = {
   "hostModal.saveHost": "Save Host",
   "hostModal.saveChanges": "Save Changes",
   "hostModal.saved": "Host saved",
+  "hostModal.iconLabel": "Host Icon",
+  "hostModal.iconDefault": "Default",
 
   "sshConfig.title": "SSH Config Import / Export",
   "sshConfig.importTab": "Import",

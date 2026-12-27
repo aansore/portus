@@ -15,6 +15,7 @@ import { useI18n } from "../i18n";
 import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
+import { HostIconBadge } from "./HostIconBadge";
 
 interface PaletteItem {
   id: string;
@@ -23,6 +24,8 @@ interface PaletteItem {
   subtitle: string;
   keywords: string;
   icon: React.ComponentType<{ className?: string }>;
+  hostIcon?: string | null;
+  hostSeed?: string;
   onSelect: () => void;
 }
 
@@ -108,6 +111,8 @@ export const CommandPalette: React.FC = () => {
           " "
         )}`,
         icon: Server,
+        hostIcon: host.icon,
+        hostSeed: host.id || host.name,
         onSelect: () => {
           setOpen(false);
           void connectHostTerminal(host);
@@ -352,11 +357,19 @@ export const CommandPalette: React.FC = () => {
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <Icon
-                      className={`h-4 w-4 shrink-0 ${
-                        selected ? "text-brand-text" : "text-ink-muted"
-                      }`}
-                    />
+                    {item.hostSeed ? (
+                      <HostIconBadge
+                        icon={item.hostIcon}
+                        seed={item.hostSeed}
+                        size="xs"
+                      />
+                    ) : (
+                      <Icon
+                        className={`h-4 w-4 shrink-0 ${
+                          selected ? "text-brand-text" : "text-ink-muted"
+                        }`}
+                      />
+                    )}
                     <div className="min-w-0">
                       <div className="truncate text-xs font-semibold text-ink">
                         {item.title}

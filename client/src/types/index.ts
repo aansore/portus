@@ -35,6 +35,7 @@ export interface Host {
   keepaliveIntervalSecs: number;
   autoReconnect: boolean;
   notes?: string | null;
+  icon?: string | null;
   createdAt: string;
   updatedAt: string;
 }

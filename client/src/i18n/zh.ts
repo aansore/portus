@@ -362,6 +362,8 @@ export const zh: Record<TranslationKey, string> = {
   "hostModal.saveHost": "保存主机",
   "hostModal.saveChanges": "保存修改",
   "hostModal.saved": "主机已保存",
+  "hostModal.iconLabel": "主机图标",
+  "hostModal.iconDefault": "默认",
 
   "sshConfig.title": "SSH Config 导入 / 导出",
   "sshConfig.importTab": "导入",
