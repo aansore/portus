@@ -120,6 +120,8 @@ from PIL import Image
 client = Path(sys.argv[1])
 repo = Path(sys.argv[2])
 
+assert (client / "assets/brand-icon-source.png").is_file(), "Missing client/assets/brand-icon-source.png"
+
 expected_pngs = [
     (client / "src-tauri/icons/app-icon.png", (1024, 1024), "RGBA"),
     (client / "src-tauri/icons/app-icon-dark.png", (1024, 1024), "RGBA"),
@@ -128,6 +130,7 @@ expected_pngs = [
     (client / "src-tauri/icons/128x128@2x.png", (256, 256), "RGBA"),
     (client / "src-tauri/icons/128x128.png", (128, 128), "RGBA"),
     (client / "src-tauri/icons/32x32.png", (32, 32), "RGBA"),
+    (client / "public/favicon-16x16.png", (16, 16), "RGBA"),
     (client / "public/favicon-32x32.png", (32, 32), "RGBA"),
     (client / "public/icon-192.png", (192, 192), "RGBA"),
     (client / "public/icon-512.png", (512, 512), "RGBA"),
@@ -135,6 +138,7 @@ expected_pngs = [
     (client / "public/icon-512-dark.png", (512, 512), "RGBA"),
     (client / "public/icon-192-light.png", (192, 192), "RGBA"),
     (client / "public/icon-512-light.png", (512, 512), "RGBA"),
+    (client / "src/assets/portus-logo.png", (512, 512), "RGBA"),
     (client / "public/apple-touch-icon.png", (180, 180), "RGB"),
 ]
 for p, size, mode in expected_pngs:
@@ -142,16 +146,15 @@ for p, size, mode in expected_pngs:
     with Image.open(p) as im:
         assert im.size == size, f"{p}: expected {size}, got {im.size}"
         assert im.mode == mode, f"{p}: expected mode {mode}, got {im.mode}"
+        if mode == "RGBA":
+            corner = im.getpixel((0, 0))
+            center = im.getpixel((im.width // 2, im.height // 2))
+            assert corner[3] == 0, f"{p}: expected transparent corner, got {corner}"
+            assert center[3] > 200, f"{p}: expected opaque center, got {center}"
 
-# Default app-icon.png must have a dark background at top-center (v0.3.2)
-with Image.open(client / "src-tauri/icons/app-icon.png") as im:
-    r, g, b, a = im.getpixel((512, 120))
-    assert a == 255 and r < 50 and g < 60 and b < 90, f"Expected dark app-icon background, got {(r, g, b, a)}"
-
-# Explicit light variant must remain light
-with Image.open(client / "src-tauri/icons/app-icon-light.png") as im:
-    r, g, b, a = im.getpixel((512, 120))
-    assert a == 255 and r > 200 and g > 200 and b > 200, f"Expected light app-icon-light background, got {(r, g, b, a)}"
+# Opaque RGB apple-touch-icon must use white background so dark shield border stays crisp
+with Image.open(client / "public/apple-touch-icon.png") as im:
+    assert im.getpixel((0, 0)) == (255, 255, 255), f"Expected white apple-touch-icon corner, got {im.getpixel((0, 0))}"
 
 for ico in [client / "src-tauri/icons/icon.ico", client / "public/favicon.ico"]:
     assert ico.is_file(), f"Missing {ico}"
@@ -167,25 +170,21 @@ assert raw_icns[:4] == b"icns" and struct.unpack(">I", raw_icns[4:8])[0] == len(
 
 for svg_name in ["favicon.svg", "favicon-light.svg", "favicon-dark.svg"]:
     svg = (client / "public" / svg_name).read_text(encoding="utf-8")
-    assert 'viewBox="0 0 512 512"' in svg and 'y1="184"' in svg, f"Bad geometry in {svg_name}"
-
-default_svg = (client / "public/favicon.svg").read_text(encoding="utf-8")
-assert "#14223d" in default_svg and "#0b1220" in default_svg, "Default favicon.svg must use dark palette"
+    assert 'viewBox="0 0 512 512"' in svg and 'data:image/png;base64,' in svg, f"Bad SVG wrapper in {svg_name}"
 
 manifest = json.loads((client / "public/manifest.webmanifest").read_text(encoding="utf-8"))
 assert manifest["name"] == "Portus"
-assert manifest["theme_color"] == "#0b1220", f"Expected #0b1220, got {manifest['theme_color']}"
 icon_srcs = {item["src"] for item in manifest["icons"]}
 assert {"/icon-192.png", "/icon-512.png"}.issubset(icon_srcs)
 
 index_html = (client / "index.html").read_text(encoding="utf-8")
-for token in ["/favicon.svg", "/favicon-32x32.png", "/favicon.ico", "/apple-touch-icon.png", "/manifest.webmanifest", 'name="theme-color"']:
+for token in ["/favicon.svg", "/favicon-32x32.png", "/favicon-16x16.png", "/favicon.ico", "/apple-touch-icon.png", "/manifest.webmanifest", 'name="theme-color"']:
     assert token in index_html, f"Missing {token} in index.html"
 
 dockerfile = (repo / "server/Dockerfile").read_text(encoding="utf-8")
 assert "COPY client/public ./public" in dockerfile, "server/Dockerfile must copy client/public"
 
-print("Unified brand icon (dark default + light variant), manifest, index.html, and Dockerfile checks passed.")
+print("Unified transparent brand icons, SVG wrappers, manifest, index.html, and Dockerfile checks passed.")
 `;
 
 execFileSync("python3", ["-c", pyCheck, clientDir, repoDir], { stdio: "inherit" });

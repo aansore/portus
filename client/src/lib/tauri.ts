@@ -311,12 +311,13 @@ export function snippetDelete(id: string): Promise<void> {
 export function snippetExecOnHosts(
   snippetId: string,
   hostIds: string[],
-  variables: Record<string, string>
+  variables: Record<string, string>,
+  signal?: AbortSignal
 ): Promise<SnippetExecHostResult[]> {
   return invokeCmd(
     "snippet_exec_on_hosts",
     { snippetId, hostIds, variables },
-    () => webSnippetExecOnHosts(snippetId, hostIds, variables)
+    () => webSnippetExecOnHosts(snippetId, hostIds, variables, signal)
   );
 }
 

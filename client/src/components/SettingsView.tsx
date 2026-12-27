@@ -1220,7 +1220,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 </span>
               </div>
               <div className="rounded-full border border-line bg-surface-muted px-3 py-1 font-mono text-[11px] font-medium text-ink-secondary">
-                v{platform?.appVersion ?? "0.3.2"} •{" "}
+                v{platform?.appVersion ?? "0.3.3"} •{" "}
                 {platform?.os ?? (isTauri ? "desktop" : "web")} (
                 {platform?.arch ?? (isTauri ? "x86_64" : "browser")})
               </div>

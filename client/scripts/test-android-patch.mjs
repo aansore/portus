@@ -87,10 +87,10 @@ try {
   }
   assert.match(manifestOnce, /tools:ignore="ScopedStorage"/);
 
-  // Adaptive icon background assertion (dark default per v0.3.2)
-  assert.match(icBgOnce, /<color name="ic_launcher_background">#0E1628<\/color>/);
+  // Adaptive icon background assertion (#FFFFFF for transparent shield mark per v0.3.3)
+  assert.match(icBgOnce, /<color name="ic_launcher_background">#FFFFFF<\/color>/);
+  assert.doesNotMatch(icBgOnce, /#0E1628/);
   assert.doesNotMatch(icBgOnce, /#F0F5FC/);
-  assert.doesNotMatch(icBgOnce, /#FFFFFF/);
 
   // Basic XML well-formedness check via python3
   execFileSync(
@@ -134,13 +134,14 @@ try {
   assert.doesNotMatch(activityOnce, /view\.setPadding\(sysBars\.left,\s*sysBars\.top,\s*sysBars\.right,\s*bottomInset\)/);
   assert.match(activityOnce, /--portus-safe-top/);
   assert.match(activityOnce, /--portus-safe-bottom/);
-  assert.match(activityOnce, /isLongClickable = false/);
-  assert.match(activityOnce, /setOnLongClickListener \{ true \}/);
+  // v0.3.3: editable inputs & terminal must keep native WebView long-press enabled
+  assert.doesNotMatch(activityOnce, /isLongClickable\s*=\s*false/);
+  assert.doesNotMatch(activityOnce, /setOnLongClickListener\s*\{\s*true\s*\}/);
   assert.match(activityOnce, /OnBackPressedCallback/);
   assert.match(activityOnce, /__PORTUS_HANDLE_BACK__/);
   assert.match(activityOnce, /displayCutout/);
 
-  console.log("Android patch idempotency, XML validity, dark adaptive icon, Kotlin raw string JSON, immersive status bar, safe insets, long-press, back handler, and storage bridge checks passed.");
+  console.log("Android patch idempotency, XML validity, white adaptive icon, Kotlin raw string JSON, immersive status bar, safe insets, restored long-press, back handler, and storage bridge checks passed.");
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }

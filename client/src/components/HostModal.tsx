@@ -1,11 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Trash2, X } from "lucide-react";
 import { useI18n } from "../i18n";
-import {
-  HOST_ICON_PRESETS,
-  normalizeHostIcon,
-  type HostIconId,
-} from "../lib/hostIcons";
+import { normalizeHostIcon, type HostIconId } from "../lib/hostIcons";
 import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { usePortusStore } from "../store/usePortusStore";
 import type {
@@ -16,7 +12,7 @@ import type {
   ProxyType,
 } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { HostIconBadge } from "./HostIconBadge";
+import { HostIconSelect } from "./HostIconSelect";
 
 interface HostModalProps {
   open: boolean;
@@ -117,6 +113,11 @@ export const HostModal: React.FC<HostModalProps> = ({
     () => hosts.filter((h) => h.id !== editingHost?.id),
     [hosts, editingHost?.id]
   );
+
+  useEffect(() => {
+    if (!open) return;
+    setIcon(normalizeHostIcon(editingHost?.icon));
+  }, [open, editingHost]);
 
   useEffect(() => {
     if (!open) return;
@@ -342,53 +343,17 @@ export const HostModal: React.FC<HostModalProps> = ({
             </div>
           </div>
 
-          {/* Host Icon Picker */}
-          <div className="space-y-2.5 rounded-2xl border border-line bg-surface-muted/40 p-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <HostIconBadge icon={icon} seed={name || hostname || "host"} size="sm" />
-                <div className="text-xs font-bold text-ink">
-                  {t("hostModal.iconLabel")}
-                </div>
-              </div>
-              <span className="rounded-full bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary">
-                {icon === "default"
-                  ? t("hostModal.iconDefault")
-                  : HOST_ICON_PRESETS.find((p) => p.id === icon)?.label ?? icon}
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-              {HOST_ICON_PRESETS.map((preset) => {
-                const active = icon === preset.id;
-                const label =
-                  preset.id === "default"
-                    ? t("hostModal.iconDefault")
-                    : preset.label;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => setIcon(preset.id)}
-                    aria-pressed={active}
-                    title={label}
-                    className={`flex flex-col items-center gap-1 rounded-xl border px-1.5 py-2 text-[10px] font-medium transition ${
-                      active
-                        ? "border-brand bg-brand-soft text-brand-text shadow-sm"
-                        : "border-line bg-surface text-ink-secondary hover:border-line-strong hover:text-ink"
-                    }`}
-                  >
-                    <HostIconBadge
-                      icon={preset.id}
-                      seed={name || hostname || "host"}
-                      size="xs"
-                    />
-                    <span className="w-full truncate text-center leading-tight">
-                      {label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+          {/* Host Icon Dropdown Picker */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-ink-secondary">
+              {t("hostModal.iconLabel")}
+            </label>
+            <HostIconSelect
+              value={icon}
+              onChange={setIcon}
+              seed={name || hostname || "host"}
+              isNewHost={!editingHost}
+            />
           </div>
 
           {/* Authentication */}

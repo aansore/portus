@@ -7,7 +7,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Server,
   Square,
   Terminal,
   Trash2,
@@ -15,14 +14,11 @@ import {
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
-import { snippetExecOnHosts, terminalWrite } from "../lib/tauri";
+import { terminalWrite } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
-import type {
-  Snippet,
-  SnippetExecHostResult,
-  SplitPaneNode,
-} from "../types";
+import type { Snippet, SplitPaneNode } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { HostIconBadge } from "./HostIconBadge";
 
 function extractVariables(command: string): string[] {
   const matches = command.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g);
@@ -52,6 +48,9 @@ export const SnippetsView: React.FC = () => {
   const hosts = usePortusStore((s) => s.hosts);
   const tabs = usePortusStore((s) => s.tabs);
   const activeTabId = usePortusStore((s) => s.activeTabId);
+  const batchExecJob = usePortusStore((s) => s.batchExecJob);
+  const setBatchExecModalOpen = usePortusStore((s) => s.setBatchExecModalOpen);
+  const startSnippetBatchExec = usePortusStore((s) => s.startSnippetBatchExec);
   const saveSnippet = usePortusStore((s) => s.saveSnippet);
   const deleteSnippet = usePortusStore((s) => s.deleteSnippet);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
@@ -79,12 +78,14 @@ export const SnippetsView: React.FC = () => {
   } | null>(null);
   const [varValues, setVarValues] = useState<Record<string, string>>({});
   const [batchHostIds, setBatchHostIds] = useState<string[]>([]);
-  const [executing, setExecuting] = useState(false);
+  const [batchSelectionError, setBatchSelectionError] = useState<string | null>(
+    null
+  );
 
-  // Batch output drawer
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [execResults, setExecResults] = useState<SnippetExecHostResult[]>([]);
-  const [drawerTitle, setDrawerTitle] = useState("");
+  useEffect(() => {
+    setBatchHostIds([]);
+    setBatchSelectionError(null);
+  }, [runTarget?.snippet.id]);
 
   useEffect(() => {
     if (!editorOpen) return;
@@ -214,7 +215,8 @@ export const SnippetsView: React.FC = () => {
     }
 
     setVarValues(initialVars);
-    setBatchHostIds(hosts.slice(0, 2).map((h) => h.id));
+    setBatchHostIds([]);
+    setBatchSelectionError(null);
     setRunTarget({ snippet: { ...snippet, variables: vars }, mode });
   };
 
@@ -231,38 +233,27 @@ export const SnippetsView: React.FC = () => {
     setActiveSection("terminal");
   };
 
-  const handleRunConfirm = async (e: React.FormEvent) => {
+  const handleRunConfirm = (e: React.FormEvent) => {
     e.preventDefault();
     if (!runTarget) return;
 
     if (runTarget.mode === "terminal") {
       const rendered = renderCommandText(runTarget.snippet.command, varValues);
       setRunTarget(null);
-      await executeInTerminal(rendered);
+      void executeInTerminal(rendered);
       return;
     }
 
-    if (batchHostIds.length === 0) return;
-    setExecuting(true);
-    try {
-      const results = await snippetExecOnHosts(
-        runTarget.snippet.id,
-        batchHostIds,
-        varValues
-      );
-      setExecResults(results);
-      setDrawerTitle(runTarget.snippet.name);
-      setDrawerOpen(true);
-      setRunTarget(null);
-    } catch (err) {
-      pushToast({
-        kind: "error",
-        title: t("snippets.batchFailed"),
-        message: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setExecuting(false);
+    if (batchHostIds.length === 0) {
+      setBatchSelectionError(t("snippets.selectHostHint"));
+      return;
     }
+    const snippetToRun = runTarget.snippet;
+    const selectedIds = [...batchHostIds];
+    const varsSnapshot = { ...varValues };
+    setRunTarget(null);
+    setBatchSelectionError(null);
+    void startSnippetBatchExec(snippetToRun, selectedIds, varsSnapshot);
   };
 
   return (
@@ -270,18 +261,36 @@ export const SnippetsView: React.FC = () => {
       <div className="mobile-top-safe mobile-bottom-safe flex-1 overflow-y-auto px-4 sm:px-6 md:py-6">
         <div className="mx-auto w-full max-w-5xl space-y-5">
           {/* Header */}
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h1 className="text-[28px] font-bold leading-tight tracking-tight text-ink md:text-xl">
               {t("snippets.pageTitle")}
             </h1>
-            <button
-              type="button"
-              onClick={() => openEditor(null)}
-              className="flex shrink-0 items-center gap-1.5 rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white shadow-card transition hover:bg-brand-hover"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{t("snippets.newSnippet")}</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              {batchExecJob && (
+                <button
+                  type="button"
+                  onClick={() => setBatchExecModalOpen(true)}
+                  className="liquid-glass-card flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold text-ink transition hover:bg-surface-hover"
+                >
+                  {batchExecJob.status === "running" && (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin text-brand-text" />
+                  )}
+                  <span>
+                    {batchExecJob.status === "running"
+                      ? t("snippets.batchRunning")
+                      : t("snippets.batchReopenBtn")}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openEditor(null)}
+                className="flex shrink-0 items-center gap-1.5 rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white shadow-card transition hover:bg-brand-hover"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t("snippets.newSnippet")}</span>
+              </button>
+            </div>
           </div>
 
           {/* Search Bar */}
@@ -407,58 +416,6 @@ export const SnippetsView: React.FC = () => {
           )}
         </div>
       </div>
-
-      {/* Output Drawer */}
-      {drawerOpen && (
-        <div className="liquid-glass rounded-none border-x-0 border-b-0 shadow-[0_-8px_24px_rgba(15,23,42,0.12)]">
-          <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
-            <div className="flex items-center gap-2 text-xs font-bold text-ink">
-              <Server className="h-4 w-4 text-brand-text" />
-              <span>{t("snippets.outputTitle", { name: drawerTitle })}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(false)}
-              className="rounded-lg p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-          <div className="max-h-64 space-y-2.5 overflow-y-auto p-4">
-            {execResults.map((res) => (
-              <div
-                key={res.hostId}
-                className="rounded-xl border border-line bg-surface-muted p-3"
-              >
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-ink">{res.hostName}</span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
-                      res.error || (res.exitCode !== 0 && res.exitCode != null)
-                        ? "bg-rose-500/15 text-rose-600 dark:text-rose-300"
-                        : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-                    }`}
-                  >
-                    {res.error
-                      ? t("snippets.errorBadge")
-                      : t("snippets.exitCode", { code: res.exitCode ?? 0 })}
-                  </span>
-                </div>
-                {res.stdout && (
-                  <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px] text-ink">
-                    {res.stdout}
-                  </pre>
-                )}
-                {(res.stderr || res.error) && (
-                  <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] text-rose-600 dark:text-rose-300">
-                    {res.stderr || res.error}
-                  </pre>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Snippet Editor Modal */}
       {editorOpen && (
@@ -649,13 +606,14 @@ export const SnippetsView: React.FC = () => {
                         <button
                           key={h.id}
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            setBatchSelectionError(null);
                             setBatchHostIds((prev) =>
                               selected
                                 ? prev.filter((id) => id !== h.id)
                                 : [...prev, h.id]
-                            )
-                          }
+                            );
+                          }}
                           className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
                             selected
                               ? "bg-brand-soft text-brand-text"
@@ -663,18 +621,31 @@ export const SnippetsView: React.FC = () => {
                           }`}
                         >
                           {selected ? (
-                            <CheckSquare className="h-3.5 w-3.5 text-brand-text" />
+                            <CheckSquare className="h-3.5 w-3.5 shrink-0 text-brand-text" />
                           ) : (
-                            <Square className="h-3.5 w-3.5" />
+                            <Square className="h-3.5 w-3.5 shrink-0" />
                           )}
-                          <span className="font-semibold">{h.name}</span>
-                          <span className="ml-auto font-mono text-[10px] text-ink-muted">
+                          <HostIconBadge
+                            icon={h.icon}
+                            seed={h.id || h.name}
+                            size="xs"
+                          />
+                          <span className="truncate font-semibold">{h.name}</span>
+                          <span className="ml-auto shrink-0 font-mono text-[10px] text-ink-muted">
                             {h.hostname}
                           </span>
                         </button>
                       );
                     })}
                   </div>
+                  {(batchHostIds.length === 0 || batchSelectionError) && (
+                    <p
+                      role="alert"
+                      className="mt-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-300"
+                    >
+                      {batchSelectionError || t("snippets.selectHostHint")}
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -689,15 +660,14 @@ export const SnippetsView: React.FC = () => {
               </button>
               <button
                 type="submit"
-                disabled={
-                  executing ||
-                  (runTarget.mode === "batch" && batchHostIds.length === 0)
+                disabled={runTarget.mode === "batch" && batchHostIds.length === 0}
+                title={
+                  runTarget.mode === "batch" && batchHostIds.length === 0
+                    ? t("snippets.selectHostHint")
+                    : undefined
                 }
-                className="flex items-center gap-1.5 rounded-full bg-brand px-4 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
+                className="flex items-center gap-1.5 rounded-full bg-brand px-4 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {executing && (
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                )}
                 <span>
                   {runTarget.mode === "batch"
                     ? t("snippets.executeOnCount", { count: batchHostIds.length })

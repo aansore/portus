@@ -1108,7 +1108,7 @@ export const HostsView: React.FC = () => {
               </div>
               <div className="truncate text-[11px] text-ink-muted">
                 {syncStatus.loggedIn ? t("nav.e2eeSynced") : t("nav.localOnly")}{" "}
-                · v{platform?.appVersion ?? "0.3.2"}
+                · v{platform?.appVersion ?? "0.3.3"}
               </div>
             </div>
           </div>

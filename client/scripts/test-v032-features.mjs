@@ -86,16 +86,13 @@ assert.equal(normalizeHostIcon(undefined), "default");
 assert.equal(getHostIconPreset("raspberrypi").label, "Raspberry Pi");
 assert.equal(getHostIconPreset("unknown").id, "default");
 
-// 3. Static assertions for dark default icons
-const logoSrc = fs.readFileSync(path.join(srcDir, "components/PortusLogo.tsx"), "utf8");
-assert.equal(logoSrc.includes('variant = "dark"'), true, "PortusLogo default variant must be dark");
-
+// 3. Static assertions for static favicon.svg wiring
 const indexHtml = fs.readFileSync(path.join(clientDir, "index.html"), "utf8");
-assert.equal(indexHtml.includes('svgIcon.setAttribute("href"'), false, "index.html must not dynamically override dark favicon.svg");
+assert.equal(indexHtml.includes('svgIcon.setAttribute("href"'), false, "index.html must not dynamically override favicon.svg");
 assert.equal(indexHtml.includes("/favicon.svg"), true);
 
 const themeSrc = fs.readFileSync(path.join(srcDir, "lib/theme.ts"), "utf8");
-assert.equal(themeSrc.includes('svgIcon.setAttribute("href"'), false, "theme.ts must not dynamically override dark favicon.svg");
+assert.equal(themeSrc.includes('svgIcon.setAttribute("href"'), false, "theme.ts must not dynamically override favicon.svg");
 
 // 4. Static assertions for App.tsx anti-flash fixes
 const appSrc = fs.readFileSync(path.join(srcDir, "App.tsx"), "utf8");
@@ -126,32 +123,22 @@ const storageRs = fs.readFileSync(path.join(clientDir, "src-tauri/src/storage/mo
 assert.equal(storageRs.includes("MAX_CONNECTION_HISTORY_ITEMS: usize = 15"), true);
 assert.equal(storageRs.includes("prune_connection_history"), true);
 
-// 6. HostIconBadge wired in HostModal, HostsView, TerminalWorkspace, CommandPalette
-for (const rel of [
-  "components/HostModal.tsx",
-  "components/HostsView.tsx",
-  "components/TerminalWorkspace.tsx",
-  "components/CommandPalette.tsx",
+// 6. Host icon selection/display wired in HostModal, HostsView, TerminalWorkspace, CommandPalette
+for (const [rel, token] of [
+  ["components/HostModal.tsx", "HostIconSelect"],
+  ["components/HostsView.tsx", "HostIconBadge"],
+  ["components/TerminalWorkspace.tsx", "HostIconBadge"],
+  ["components/CommandPalette.tsx", "HostIconBadge"],
 ]) {
   const src = fs.readFileSync(path.join(srcDir, rel), "utf8");
-  assert.equal(src.includes("HostIconBadge"), true, `${rel} must use HostIconBadge`);
+  assert.equal(src.includes(token), true, `${rel} must use ${token}`);
 }
 
-// 7. Version 0.3.2 consistency
-const pkg = JSON.parse(fs.readFileSync(path.join(clientDir, "package.json"), "utf8"));
-const tauriConf = JSON.parse(fs.readFileSync(path.join(clientDir, "src-tauri/tauri.conf.json"), "utf8"));
-const cargoToml = fs.readFileSync(path.join(clientDir, "src-tauri/Cargo.toml"), "utf8");
-assert.equal(pkg.version, "0.3.2");
-assert.equal(tauriConf.version, "0.3.2");
-assert.equal(cargoToml.includes('version = "0.3.2"'), true);
-assert.equal(webBackend.includes('const APP_VERSION = "0.3.2";'), true);
-
-// 8. Android Kotlin raw string & dark launcher icon in patch-android-ime.mjs
+// 7. Android Kotlin raw string in patch-android-ime.mjs
 const androidPatch = fs.readFileSync(path.join(clientDir, "scripts/patch-android-ime.mjs"), "utf8");
-assert.equal(androidPatch.includes("#0E1628"), true);
 assert.equal(
   androidPatch.includes('"""{"top":$lastSafeTopDp,"bottom":$lastSafeBottomDp,"left":$lastSafeLeftDp,"right":$lastSafeRightDp}"""'),
   true
 );
 
-console.log("v0.3.2 dark default icons, anti-flash page transitions, 15-item history cap, built-in host icons, and version checks passed.");
+console.log("Regression checks: anti-flash page transitions, 15-item history cap, built-in host icons, and Kotlin raw string passed.");

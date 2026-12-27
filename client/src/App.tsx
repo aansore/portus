@@ -7,6 +7,7 @@ import {
   X,
 } from "lucide-react";
 import { AdminUsersView } from "./components/AdminUsersView";
+import { BatchExecResultModal } from "./components/BatchExecResultModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { HostsView } from "./components/HostsView";
 import { KeychainView } from "./components/KeychainView";
@@ -29,6 +30,12 @@ import {
   dismissTopBackOverlay,
   hasBackOverlays,
 } from "./lib/mobileBackNav";
+import {
+  classifyLongPressTarget,
+  shouldAllowContextMenu,
+  shouldAllowSelection,
+  shouldBlockMutation,
+} from "./lib/mobileLongPress";
 import {
   advanceNavTransition,
   createInitialNavTransition,
@@ -111,31 +118,42 @@ export const App: React.FC = () => {
     };
     const onContextMenu = (e: MouseEvent) => {
       if (!isMobileRuntime()) return;
+      const kind = classifyLongPressTarget(e.target);
+      if (shouldAllowContextMenu(kind)) return;
       e.preventDefault();
       e.stopPropagation();
     };
     const onSelectStart = (e: Event) => {
       if (!isMobileRuntime()) return;
-      const target = e.target;
-      if (
-        target instanceof HTMLElement &&
-        target.closest('input, textarea, [contenteditable="true"]')
-      ) {
-        return;
-      }
+      const kind = classifyLongPressTarget(e.target);
+      if (shouldAllowSelection(kind)) return;
       e.preventDefault();
     };
     const onDragStart = (e: DragEvent) => {
       if (!isMobileRuntime()) return;
+      const kind = classifyLongPressTarget(e.target);
+      if (shouldAllowSelection(kind)) return;
       e.preventDefault();
+    };
+    const onGuardMutation = (e: Event) => {
+      const kind = classifyLongPressTarget(e.target);
+      if (shouldBlockMutation(kind)) {
+        e.preventDefault();
+      }
     };
     window.addEventListener("contextmenu", onContextMenu, true);
     window.addEventListener("selectstart", onSelectStart, true);
     window.addEventListener("dragstart", onDragStart, true);
+    window.addEventListener("beforeinput", onGuardMutation, true);
+    window.addEventListener("cut", onGuardMutation, true);
+    window.addEventListener("paste", onGuardMutation, true);
     return () => {
       window.removeEventListener("contextmenu", onContextMenu, true);
       window.removeEventListener("selectstart", onSelectStart, true);
       window.removeEventListener("dragstart", onDragStart, true);
+      window.removeEventListener("beforeinput", onGuardMutation, true);
+      window.removeEventListener("cut", onGuardMutation, true);
+      window.removeEventListener("paste", onGuardMutation, true);
     };
   }, []);
 
@@ -452,6 +470,7 @@ export const App: React.FC = () => {
 
           {!keyboardOpen && <MobileNav />}
           <CommandPalette />
+          <BatchExecResultModal />
           <UpdateModal updater={updater} />
         </div>
       )}

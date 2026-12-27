@@ -34,6 +34,7 @@ import {
   sftpUploadStreamStart,
   sftpWebUploadFile,
   snippetDelete,
+  snippetExecOnHosts,
   snippetList,
   snippetSave,
   sshConnect,
@@ -56,6 +57,16 @@ import {
   vaultTryAutoUnlock,
   vaultUnlock,
 } from "../lib/tauri";
+import {
+  applyBatchErrorToJob,
+  applyBatchResultsToJob,
+  cancelBatchJob,
+  createInitialBatchJob,
+  getRetryableHostIds,
+  markBatchHostsRunning,
+  renderSnippetCommand,
+  type BatchExecJob,
+} from "../lib/batchExec";
 import {
   detectInitialLanguage,
   normalizeLanguage,
@@ -176,6 +187,9 @@ function genId(prefix: string): string {
   }
 }
 
+let activeBatchRunToken = 0;
+let activeBatchAbortController: AbortController | null = null;
+
 interface PortusStore {
   bootstrapped: boolean;
   loadingData: boolean;
@@ -210,6 +224,10 @@ interface PortusStore {
   activeSftpHostId: string | null;
   transfers: SftpTransferItem[];
 
+  // Batch snippet execution state (persists in background when modal is closed)
+  batchExecJob: BatchExecJob | null;
+  batchExecModalOpen: boolean;
+
   // Lifecycle & navigation
   bootstrap: () => Promise<void>;
   refreshAllData: () => Promise<void>;
@@ -237,6 +255,14 @@ interface PortusStore {
   deleteKey: (id: string) => Promise<void>;
   saveSnippet: (snippet: Snippet) => Promise<Snippet>;
   deleteSnippet: (id: string) => Promise<void>;
+  startSnippetBatchExec: (
+    snippet: Snippet,
+    hostIds: string[],
+    variables: Record<string, string>
+  ) => Promise<void>;
+  retrySnippetBatchExec: (mode: "failed" | "all") => Promise<void>;
+  cancelSnippetBatchExec: () => void;
+  setBatchExecModalOpen: (open: boolean) => void;
   saveTunnel: (rule: PortForwardRule) => Promise<PortForwardRule>;
   deleteTunnel: (id: string) => Promise<void>;
   startTunnel: (ruleId: string) => Promise<void>;
@@ -559,6 +585,8 @@ export const usePortusStore = create<PortusStore>((set, get) => {
 
     activeSftpHostId: null,
     transfers: [],
+    batchExecJob: null,
+    batchExecModalOpen: false,
 
     bootstrap: async () => {
       await registerEventListeners();
@@ -944,6 +972,151 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       set((state) => ({
         snippets: state.snippets.filter((s) => s.id !== id),
       }));
+    },
+
+    setBatchExecModalOpen: (open) => {
+      set({ batchExecModalOpen: open });
+    },
+
+    cancelSnippetBatchExec: () => {
+      activeBatchRunToken += 1;
+      activeBatchAbortController?.abort();
+      activeBatchAbortController = null;
+      set((state) => {
+        if (!state.batchExecJob || state.batchExecJob.status !== "running") {
+          return {};
+        }
+        return {
+          batchExecJob: cancelBatchJob(state.batchExecJob),
+        };
+      });
+    },
+
+    startSnippetBatchExec: async (snippet, hostIds, variables) => {
+      if (hostIds.length === 0) return;
+      const allHosts = get().hosts;
+      const hostMap = new Map(allHosts.map((h) => [h.id, h]));
+      const targets = hostIds.map((id) => {
+        const h = hostMap.get(id);
+        return {
+          id,
+          name: h?.name ?? id,
+          hostname: h?.hostname,
+          icon: h?.icon ?? null,
+        };
+      });
+      const renderedCommand = renderSnippetCommand(snippet.command, variables);
+      const job = createInitialBatchJob({
+        id: genId("batch"),
+        snippetId: snippet.id,
+        snippetName: snippet.name,
+        renderedCommand,
+        variables,
+        hosts: targets,
+      });
+
+      activeBatchAbortController?.abort();
+      const controller = new AbortController();
+      activeBatchAbortController = controller;
+      const runToken = ++activeBatchRunToken;
+
+      set({
+        batchExecJob: job,
+        batchExecModalOpen: true,
+      });
+
+      try {
+        const results = await snippetExecOnHosts(
+          snippet.id,
+          hostIds,
+          variables,
+          controller.signal
+        );
+        if (runToken !== activeBatchRunToken) return;
+        activeBatchAbortController = null;
+        const current = get().batchExecJob;
+        if (!current || current.id !== job.id) return;
+        const updated = applyBatchResultsToJob(current, results, hostIds);
+        set({ batchExecJob: updated });
+        if (!get().batchExecModalOpen) {
+          get().pushToast({
+            kind: updated.status === "success" ? "success" : "warning",
+            title: tStore("snippets.batchCompletedToast", {
+              name: updated.snippetName,
+            }),
+          });
+        }
+      } catch (err) {
+        if (runToken !== activeBatchRunToken) return;
+        activeBatchAbortController = null;
+        const message = err instanceof Error ? err.message : String(err);
+        const current = get().batchExecJob;
+        if (!current || current.id !== job.id) return;
+        const updated = applyBatchErrorToJob(current, message, hostIds);
+        set({ batchExecJob: updated });
+        if (!get().batchExecModalOpen) {
+          get().pushToast({
+            kind: "error",
+            title: tStore("snippets.batchFailed"),
+            message,
+          });
+        }
+      }
+    },
+
+    retrySnippetBatchExec: async (mode) => {
+      const current = get().batchExecJob;
+      if (!current || current.status === "running") return;
+      const targetIds = getRetryableHostIds(current, mode);
+      if (targetIds.length === 0) return;
+
+      activeBatchAbortController?.abort();
+      const controller = new AbortController();
+      activeBatchAbortController = controller;
+      const runToken = ++activeBatchRunToken;
+
+      set({
+        batchExecJob: markBatchHostsRunning(current, targetIds),
+        batchExecModalOpen: true,
+      });
+
+      try {
+        const results = await snippetExecOnHosts(
+          current.snippetId,
+          targetIds,
+          current.variables,
+          controller.signal
+        );
+        if (runToken !== activeBatchRunToken) return;
+        activeBatchAbortController = null;
+        const latest = get().batchExecJob;
+        if (!latest || latest.id !== current.id) return;
+        const updated = applyBatchResultsToJob(latest, results, targetIds);
+        set({ batchExecJob: updated });
+        if (!get().batchExecModalOpen) {
+          get().pushToast({
+            kind: updated.status === "success" ? "success" : "warning",
+            title: tStore("snippets.batchCompletedToast", {
+              name: updated.snippetName,
+            }),
+          });
+        }
+      } catch (err) {
+        if (runToken !== activeBatchRunToken) return;
+        activeBatchAbortController = null;
+        const message = err instanceof Error ? err.message : String(err);
+        const latest = get().batchExecJob;
+        if (!latest || latest.id !== current.id) return;
+        const updated = applyBatchErrorToJob(latest, message, targetIds);
+        set({ batchExecJob: updated });
+        if (!get().batchExecModalOpen) {
+          get().pushToast({
+            kind: "error",
+            title: tStore("snippets.batchFailed"),
+            message,
+          });
+        }
+      }
     },
 
     saveTunnel: async (rule) => {

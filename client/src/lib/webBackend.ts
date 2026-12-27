@@ -47,7 +47,7 @@ import type {
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.3.2";
+const APP_VERSION = "0.3.3";
 export const MAX_CONNECTION_HISTORY_ITEMS = 15;
 
 const WEB_SESSION_KEY = "portus_web_session_v1";
@@ -636,7 +636,8 @@ export async function ensureFreshAccessToken(): Promise<string> {
 export async function webApiRequest<T>(
   method: string,
   path: string,
-  body?: unknown
+  body?: unknown,
+  signal?: AbortSignal
 ): Promise<T> {
   if (!path.startsWith("/api/v1/") && path !== "/health") {
     throw new Error(`Invalid API path: ${path}`);
@@ -660,6 +661,7 @@ export async function webApiRequest<T>(
       credentials: "same-origin",
       headers,
       body: payload,
+      signal,
     });
 
     if (resp.status === 401) {
@@ -2442,7 +2444,8 @@ export async function webSnippetDelete(id: string): Promise<void> {
 export async function webSnippetExecOnHosts(
   snippetId: string,
   hostIds: string[],
-  variables: Record<string, string>
+  variables: Record<string, string>,
+  signal?: AbortSignal
 ): Promise<SnippetExecHostResult[]> {
   requireUnlocked();
   const snipEntry = state.snippets.get(snippetId);
@@ -2458,7 +2461,8 @@ export async function webSnippetExecOnHosts(
   const resp = await webApiRequest<{ results: SnippetExecHostResult[] }>(
     "POST",
     "/api/v1/web/ssh/exec",
-    { targets, command }
+    { targets, command },
+    signal
   );
   return resp.results ?? [];
 }

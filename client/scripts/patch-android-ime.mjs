@@ -252,9 +252,6 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     attachedWebView = webView
-    webView.isLongClickable = false
-    webView.isHapticFeedbackEnabled = false
-    webView.setOnLongClickListener { true }
     webView.setBackgroundColor(resolveBgColor(lastIsDark, lastBgHex))
     webView.addJavascriptInterface(AndroidStorageBridge(), "PortusAndroidStorage")
     webView.addJavascriptInterface(AndroidSystemBridge(), "PortusAndroidSystem")
@@ -460,18 +457,18 @@ console.log(
   `Patched ${mainActivityPath} (${pkgLine}) with WindowInsets IME/cutout listener, AndroidSystemBridge, back handler, and AndroidStorageBridge`
 );
 
-// 3. Patch Android adaptive icon background color idempotently to match unified light Portus brand icon
+// 3. Patch Android adaptive icon background color idempotently to contrast with transparent Portus shield icon
 const icBgPath = path.join(androidMainDir, "res", "values", "ic_launcher_background.xml");
 if (fs.existsSync(icBgPath)) {
   const originalBg = fs.readFileSync(icBgPath, "utf8");
   const patchedBg = originalBg.replace(
     /<color\s+name="ic_launcher_background">[^<]*<\/color>/,
-    '<color name="ic_launcher_background">#0E1628</color>'
+    '<color name="ic_launcher_background">#FFFFFF</color>'
   );
   if (patchedBg !== originalBg) {
     fs.writeFileSync(icBgPath, patchedBg, "utf8");
-    console.log(`Patched ${icBgPath} ic_launcher_background -> #0E1628`);
+    console.log(`Patched ${icBgPath} ic_launcher_background -> #FFFFFF`);
   } else {
-    console.log(`Verified ${icBgPath} ic_launcher_background already #0E1628 (or unchanged)`);
+    console.log(`Verified ${icBgPath} ic_launcher_background already #FFFFFF (or unchanged)`);
   }
 }

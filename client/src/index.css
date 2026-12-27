@@ -333,7 +333,7 @@
   }
 }
 
-/* Suppress mobile long-press callout, selection handles, and tap highlight outside inputs */
+/* Suppress mobile long-press callout, selection handles, and tap highlight outside editable/terminal/selectable areas */
 @media (max-width: 767px) {
   html,
   body,
@@ -344,23 +344,40 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  #root *:not(input):not(textarea):not([contenteditable="true"]) {
+  #root *:not(input):not(textarea):not([contenteditable]):not([contenteditable] *):not(.portus-xterm-host):not(.portus-xterm-host *):not(.portus-selectable):not(.portus-selectable *) {
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;
   }
 
-  #root input,
-  #root textarea {
+  #root input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not(:disabled),
+  #root textarea:not(:disabled),
+  #root [contenteditable]:not([contenteditable="false"]),
+  #root [contenteditable]:not([contenteditable="false"]) *,
+  #root .portus-xterm-host,
+  #root .portus-xterm-host *,
+  #root .portus-selectable,
+  #root .portus-selectable * {
+    -webkit-touch-callout: default;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  #root input:disabled,
+  #root textarea:disabled,
+  #root [aria-disabled="true"],
+  #root [aria-disabled="true"] * {
     -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
   }
 }
 
 /* Prevent mobile WebView callout/selection/blur flicker when holding virtual keys */
 .portus-vkb-key {
-  -webkit-touch-callout: none;
-  -webkit-user-select: none;
-  user-select: none;
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
   touch-action: none;
 }
 

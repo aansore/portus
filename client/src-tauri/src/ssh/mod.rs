@@ -504,8 +504,13 @@ pub async fn exec_snippet_on_hosts(
                 }
             };
             let host_name = host.name.clone();
-            match exec_remote_command(storage_cl, &host, &cmd_cl).await {
-                Ok((code, stdout, stderr)) => SnippetExecHostResult {
+            match tokio::time::timeout(
+                Duration::from_secs(60),
+                exec_remote_command(storage_cl, &host, &cmd_cl),
+            )
+            .await
+            {
+                Ok(Ok((code, stdout, stderr))) => SnippetExecHostResult {
                     host_id,
                     host_name,
                     exit_code: Some(code),
@@ -513,13 +518,21 @@ pub async fn exec_snippet_on_hosts(
                     stderr,
                     error: None,
                 },
-                Err(e) => SnippetExecHostResult {
+                Ok(Err(e)) => SnippetExecHostResult {
                     host_id,
                     host_name,
                     exit_code: None,
                     stdout: String::new(),
                     stderr: String::new(),
                     error: Some(e.to_string()),
+                },
+                Err(_) => SnippetExecHostResult {
+                    host_id,
+                    host_name,
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    error: Some("Command timed out after 60s".to_string()),
                 },
             }
         }));

@@ -121,7 +121,7 @@ export const Sidebar: React.FC = () => {
                 Portus
               </div>
               <div className="truncate font-mono text-[10px] font-medium text-ink-muted">
-                v{platform?.appVersion ?? "0.3.2"}
+                v{platform?.appVersion ?? "0.3.3"}
               </div>
             </div>
           </div>
