@@ -235,7 +235,9 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   return (
     <div
       className={`flex h-full flex-col overflow-hidden ${
-        !keyboardOpen ? "pb-[72px] md:pb-0" : ""
+        !keyboardOpen
+          ? "mobile-nav-clearance"
+          : "pt-[var(--portus-safe-top)] md:pt-0"
       }`}
     >
       {/* Mobile Header (hidden when soft keyboard is open) */}

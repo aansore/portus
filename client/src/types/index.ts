@@ -338,7 +338,13 @@ export type ActiveSection =
   | "settings"
   | "more";
 
-export type MobileSettingsFocus = "all" | "terminal" | "session" | "sync" | "about";
+export type MobileSettingsFocus =
+  | "all"
+  | "terminal"
+  | "session"
+  | "sync"
+  | "password"
+  | "about";
 
 export interface TerminalSessionMeta {
   sessionId: string;

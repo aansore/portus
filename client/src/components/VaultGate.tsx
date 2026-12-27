@@ -217,7 +217,7 @@ export const VaultGate: React.FC = () => {
           typeof window.matchMedia === "function" &&
           window.matchMedia("(max-width: 767px)").matches;
         if (isMobile) {
-          openMobileSettings("sync");
+          openMobileSettings("password");
         } else {
           setActiveSection("settings");
         }
@@ -252,7 +252,7 @@ export const VaultGate: React.FC = () => {
   return (
     <div className="portus-canvas relative flex min-h-screen w-full items-center justify-center overflow-y-auto px-4 py-16">
       {/* Compact Theme & Language Switchers */}
-      <div className="absolute right-4 top-[max(1.75rem,calc(env(safe-area-inset-top,0px)+1rem))] flex items-center gap-2 md:top-4">
+      <div className="absolute right-4 top-[max(1.25rem,calc(var(--portus-safe-top)+0.875rem))] flex items-center gap-2 md:top-4">
         <div className="liquid-glass-pill flex items-center gap-0.5 rounded-full p-0.5">
           {themeOptions.map((opt) => {
             const Icon = opt.icon;

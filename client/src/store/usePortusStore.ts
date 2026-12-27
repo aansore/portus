@@ -184,6 +184,7 @@ interface PortusStore {
   vaultStatus: VaultStatus;
   activeSection: ActiveSection;
   mobileSettingsFocus: MobileSettingsFocus;
+  mobileMoreScrollTop: number;
   commandPaletteOpen: boolean;
   toasts: ToastNotice[];
 
@@ -221,6 +222,7 @@ interface PortusStore {
   handleAuthRevoked: (reason?: string) => Promise<void>;
   setActiveSection: (section: ActiveSection) => void;
   setMobileSettingsFocus: (focus: MobileSettingsFocus) => void;
+  setMobileMoreScrollTop: (top: number) => void;
   openMobileSettings: (focus: MobileSettingsFocus) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   pushToast: (toast: Omit<ToastNotice, "id">) => void;
@@ -528,6 +530,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     },
     activeSection: "hosts",
     mobileSettingsFocus: "all",
+    mobileMoreScrollTop: 0,
     commandPaletteOpen: false,
     toasts: [],
 
@@ -776,6 +779,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         vaultStatus: vStatus,
         syncStatus: sStatus,
         activeSection: "hosts",
+        mobileMoreScrollTop: 0,
         settingsLoaded: false,
         hosts: [],
         groups: [],
@@ -816,6 +820,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       set({
         vaultStatus: vStatus,
         activeSection: "hosts",
+        mobileMoreScrollTop: 0,
         settingsLoaded: false,
         hosts: [],
         groups: [],
@@ -838,6 +843,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
 
     setActiveSection: (section) => set({ activeSection: section }),
     setMobileSettingsFocus: (focus) => set({ mobileSettingsFocus: focus }),
+    setMobileMoreScrollTop: (top) => set({ mobileMoreScrollTop: Math.max(0, top) }),
     openMobileSettings: (focus) =>
       set({ mobileSettingsFocus: focus, activeSection: "settings" }),
     setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),

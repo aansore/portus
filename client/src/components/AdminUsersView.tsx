@@ -426,7 +426,7 @@ export const AdminUsersView: React.FC = () => {
   };
 
   return (
-    <div className="mobile-top-safe h-full overflow-y-auto px-4 pb-28 sm:p-6">
+    <div className="mobile-top-safe mobile-bottom-safe h-full overflow-y-auto px-4 sm:px-6 md:py-6">
       <div className="mx-auto max-w-6xl space-y-5">
         {/* Mobile Back Pill */}
         <div className="flex items-center md:hidden">
@@ -523,15 +523,28 @@ export const AdminUsersView: React.FC = () => {
         </div>
 
         {/* Search */}
-        <div className="relative max-w-md">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+        <div className="liquid-glass-card flex max-w-md items-center gap-2.5 rounded-full px-3.5 py-2 focus-within:border-brand">
+          <Search
+            className="h-4 w-4 shrink-0 text-ink-muted"
+            aria-hidden="true"
+          />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t("admin.searchPlaceholder")}
-            className="liquid-glass-card w-full rounded-full py-2 pl-10 pr-4 text-xs text-ink placeholder-ink-muted outline-none focus:border-brand"
+            className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder-ink-muted outline-none"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label={t("hosts.clearFilter")}
+              className="rounded-full p-0.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Users Table */}

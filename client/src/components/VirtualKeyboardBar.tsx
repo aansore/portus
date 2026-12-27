@@ -428,7 +428,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
         className={`liquid-glass flex shrink-0 items-center gap-1.5 rounded-none border-x-0 border-b-0 px-2.5 py-2 shadow-none ${
           keyboardOpen
             ? "shadow-[0_-6px_20px_rgba(15,23,42,0.16)] dark:shadow-[0_-6px_20px_rgba(0,0,0,0.5)]"
-            : "pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+            : "pb-[max(0.5rem,var(--portus-safe-bottom))]"
         }`}
       >
         <div

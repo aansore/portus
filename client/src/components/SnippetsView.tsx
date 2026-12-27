@@ -267,7 +267,7 @@ export const SnippetsView: React.FC = () => {
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden">
-      <div className="mobile-top-safe flex-1 overflow-y-auto px-4 pb-28 sm:p-6">
+      <div className="mobile-top-safe mobile-bottom-safe flex-1 overflow-y-auto px-4 sm:px-6 md:py-6">
         <div className="mx-auto w-full max-w-5xl space-y-5">
           {/* Header */}
           <div className="flex items-center justify-between gap-3">
@@ -285,15 +285,28 @@ export const SnippetsView: React.FC = () => {
           </div>
 
           {/* Search Bar */}
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+          <div className="liquid-glass-card flex items-center gap-2.5 rounded-full px-3.5 py-2.5 focus-within:border-brand">
+            <Search
+              className="h-4 w-4 shrink-0 text-ink-muted"
+              aria-hidden="true"
+            />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("snippets.searchPlaceholder")}
-              className="liquid-glass-card w-full rounded-full py-2.5 pl-10 pr-4 text-sm text-ink placeholder-ink-muted outline-none focus:border-brand md:text-xs"
+              className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder-ink-muted outline-none md:text-xs"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label={t("hosts.clearFilter")}
+                className="rounded-full p-0.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
           {/* Category Filter Pill Strip */}

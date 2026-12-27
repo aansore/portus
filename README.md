@@ -256,7 +256,7 @@ Edit `server/.env` (pay close attention to the settings below):
 
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | Container image tag (recommended: `latest` or pinned to `0.3.0`) |
+| `PORTUS_VERSION` | `latest` | Container image tag (recommended: `latest` or pinned to `0.3.1`) |
 | `PORTUS_ENV` | `production` | Runtime environment; `production` strictly requires `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | Host bind address; use `0.0.0.0` for direct LAN/IP access, or `127.0.0.1` behind a host Caddy/Nginx reverse proxy |
 | `PORT` | `8080` | **Host-exposed port** (default `8080`, customizable e.g. `18080`; inside Docker the server always listens on `8080` and also binds `$PORT` if different) |
@@ -451,7 +451,7 @@ JWT_SECRET=$(openssl rand -hex 32) \
    - When `ALLOW_PUBLIC_REGISTRATION=false`, public registration returns `403 public registration is disabled by server administrator`; sign in with an admin-created account via **Sign In & Pull**.
 
 4. **Docker fails with `sqlite: unable to open database file: out of memory (14)`**
-   - The host-mounted `/data` directory is not writable by UID/GID `10001:10001`, preventing SQLite WAL file creation. Upgrade to the `0.3.0` / `latest` image (which includes `docker-entrypoint.sh` to fix directory ownership automatically).
+   - The host-mounted `/data` directory is not writable by UID/GID `10001:10001`, preventing SQLite WAL file creation. Upgrade to the `0.3.1` / `latest` image (which includes `docker-entrypoint.sh` to fix directory ownership automatically).
 
 ---
 

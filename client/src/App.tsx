@@ -30,6 +30,10 @@ import {
   hasBackOverlays,
 } from "./lib/mobileBackNav";
 import {
+  pageTransitionClassName,
+  resolvePageTransition,
+} from "./lib/pageTransition";
+import {
   isTauriRuntime,
   onAuthRevoked,
   vaultTouchActivity,
@@ -40,8 +44,10 @@ import {
   getSystemPrefersDark,
   normalizeUiThemeMode,
   resolveUiTheme,
+  syncAndroidSafeInsetsToDocument,
 } from "./lib/theme";
 import { usePortusStore } from "./store/usePortusStore";
+import type { ActiveSection, MobileSettingsFocus } from "./types";
 
 export const App: React.FC = () => {
   const { t } = useI18n();
@@ -49,6 +55,7 @@ export const App: React.FC = () => {
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
   const syncStatus = usePortusStore((s) => s.syncStatus);
   const activeSection = usePortusStore((s) => s.activeSection);
+  const mobileSettingsFocus = usePortusStore((s) => s.mobileSettingsFocus);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
   const uiTheme = usePortusStore((s) => s.settings.uiTheme);
   const bootstrap = usePortusStore((s) => s.bootstrap);
@@ -57,6 +64,19 @@ export const App: React.FC = () => {
   const lastActivityRef = useRef<number>(Date.now());
   const lastPersistedActivityRef = useRef<number>(0);
   const lastHostsBackAtRef = useRef<number>(0);
+  const prevNavRef = useRef<{
+    section: ActiveSection | null;
+    focus: MobileSettingsFocus;
+  }>({ section: null, focus: mobileSettingsFocus });
+
+  const transitionClass = pageTransitionClassName(
+    resolvePageTransition(
+      prevNavRef.current.section,
+      activeSection,
+      prevNavRef.current.focus,
+      mobileSettingsFocus
+    )
+  );
 
   const updater = useUpdater();
   const {
@@ -65,6 +85,62 @@ export const App: React.FC = () => {
     viewportOffsetTop,
     nativeImeManaged,
   } = useMobileKeyboard();
+
+  useEffect(() => {
+    syncAndroidSafeInsetsToDocument();
+  }, []);
+
+  useEffect(() => {
+    prevNavRef.current = {
+      section: activeSection,
+      focus: mobileSettingsFocus,
+    };
+    if (activeSection === "terminal") {
+      const rafId = window.requestAnimationFrame(() => {
+        window.dispatchEvent(new Event("portus:viewport-change"));
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
+  }, [activeSection, mobileSettingsFocus]);
+
+  useEffect(() => {
+    const isMobileRuntime = () => {
+      const plat = usePortusStore.getState().platform;
+      if (plat?.isMobile) return true;
+      return (
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(max-width: 767px)").matches
+      );
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      if (!isMobileRuntime()) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const onSelectStart = (e: Event) => {
+      if (!isMobileRuntime()) return;
+      const target = e.target;
+      if (
+        target instanceof HTMLElement &&
+        target.closest('input, textarea, [contenteditable="true"]')
+      ) {
+        return;
+      }
+      e.preventDefault();
+    };
+    const onDragStart = (e: DragEvent) => {
+      if (!isMobileRuntime()) return;
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", onContextMenu, true);
+    window.addEventListener("selectstart", onSelectStart, true);
+    window.addEventListener("dragstart", onDragStart, true);
+    return () => {
+      window.removeEventListener("contextmenu", onContextMenu, true);
+      window.removeEventListener("selectstart", onSelectStart, true);
+      window.removeEventListener("dragstart", onDragStart, true);
+    };
+  }, []);
 
   useEffect(() => {
     const handleBack = (): "handled" | "exit" => {
@@ -313,36 +389,67 @@ export const App: React.FC = () => {
           </span>
         </div>
       ) : !vaultStatus.unlocked ? (
-        <VaultGate />
+        <div className="portus-page-fade h-full w-full">
+          <VaultGate />
+        </div>
       ) : (
         <div className="flex h-full w-full flex-col md:flex-row">
           <Sidebar />
 
           <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
-            {activeSection === "hosts" && <HostsView />}
+            {activeSection === "hosts" && (
+              <div key="hosts" className={`h-full w-full ${transitionClass}`}>
+                <HostsView />
+              </div>
+            )}
             <div
               className={`h-full w-full ${
-                activeSection === "terminal" ? "block" : "hidden"
+                activeSection === "terminal"
+                  ? `block ${transitionClass}`
+                  : "hidden"
               }`}
             >
               <TerminalWorkspace keyboardOpen={keyboardOpen} />
             </div>
             <div
               className={`h-full w-full ${
-                activeSection === "sftp" ? "block" : "hidden"
+                activeSection === "sftp" ? `block ${transitionClass}` : "hidden"
               }`}
             >
               <SftpView />
             </div>
-            {activeSection === "keychain" && <KeychainView />}
-            {activeSection === "tunnels" && <PortForwardView />}
-            {activeSection === "snippets" && <SnippetsView />}
-            {activeSection === "admin" && syncStatus.role === "admin" && (
-              <AdminUsersView />
+            {activeSection === "keychain" && (
+              <div key="keychain" className={`h-full w-full ${transitionClass}`}>
+                <KeychainView />
+              </div>
             )}
-            {activeSection === "more" && <MobileMoreView />}
+            {activeSection === "tunnels" && (
+              <div key="tunnels" className={`h-full w-full ${transitionClass}`}>
+                <PortForwardView />
+              </div>
+            )}
+            {activeSection === "snippets" && (
+              <div key="snippets" className={`h-full w-full ${transitionClass}`}>
+                <SnippetsView />
+              </div>
+            )}
+            {activeSection === "admin" && syncStatus.role === "admin" && (
+              <div key="admin" className={`h-full w-full ${transitionClass}`}>
+                <AdminUsersView />
+              </div>
+            )}
+            {activeSection === "more" && (
+              <div key="more" className={`h-full w-full ${transitionClass}`}>
+                <MobileMoreView />
+              </div>
+            )}
             {activeSection === "settings" && (
-              <SettingsView updater={updater} />
+              <div
+                key={`settings-${mobileSettingsFocus}`}
+                className={`h-full w-full ${transitionClass}`}
+              >
+                <SettingsView updater={updater} />
+              </div>
             )}
           </main>
 
@@ -354,7 +461,7 @@ export const App: React.FC = () => {
 
       {/* Toast Notification Stack */}
       {toasts.length > 0 && (
-        <div className="pointer-events-none fixed bottom-24 right-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 md:bottom-4">
+        <div className="pointer-events-none fixed bottom-[calc(5.75rem+var(--portus-safe-bottom))] right-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 md:bottom-4">
           {toasts.map((toast) => {
             const Icon =
               toast.kind === "success"

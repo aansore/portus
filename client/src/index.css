@@ -29,6 +29,10 @@
     --shadow-floating: 0 14px 40px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.06);
     --scrollbar-thumb: rgba(15, 23, 42, 0.18);
     --scrollbar-thumb-hover: rgba(15, 23, 42, 0.34);
+    --portus-safe-top: env(safe-area-inset-top, 0px);
+    --portus-safe-bottom: env(safe-area-inset-bottom, 0px);
+    --portus-safe-left: env(safe-area-inset-left, 0px);
+    --portus-safe-right: env(safe-area-inset-right, 0px);
   }
 
   :root.dark {
@@ -193,19 +197,27 @@
 
 /* Safe area padding helpers for mobile notches / status bars / home indicator */
 .pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: var(--portus-safe-bottom);
 }
 
 .pt-safe {
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--portus-safe-top);
 }
 
 .mobile-top-safe {
-  padding-top: max(1.75rem, calc(env(safe-area-inset-top, 0px) + 1rem));
+  padding-top: max(1.25rem, calc(var(--portus-safe-top) + 0.875rem));
 }
 
 .mobile-header-safe {
-  padding-top: max(1.5rem, calc(env(safe-area-inset-top, 0px) + 0.875rem));
+  padding-top: max(1rem, calc(var(--portus-safe-top) + 0.625rem));
+}
+
+.mobile-bottom-safe {
+  padding-bottom: calc(7rem + var(--portus-safe-bottom));
+}
+
+.mobile-nav-clearance {
+  padding-bottom: calc(5.25rem + var(--portus-safe-bottom));
 }
 
 @media (min-width: 768px) {
@@ -215,6 +227,132 @@
 
   .mobile-header-safe {
     padding-top: 0.75rem;
+  }
+
+  .mobile-bottom-safe {
+    padding-bottom: 1.5rem;
+  }
+
+  .mobile-nav-clearance {
+    padding-bottom: 0px;
+  }
+}
+
+/* Page transitions (backwards fill-mode ensures no lingering transform breaks fixed modals) */
+@keyframes portus-page-fade-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes portus-page-forward-in {
+  from {
+    opacity: 0;
+    transform: translate3d(14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes portus-page-backward-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes portus-page-push-in {
+  from {
+    opacity: 0;
+    transform: translate3d(24px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes portus-page-pop-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-24px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.portus-page-fade {
+  animation: portus-page-fade-in 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.portus-page-forward {
+  animation: portus-page-forward-in 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.portus-page-backward {
+  animation: portus-page-backward-in 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.portus-page-push {
+  animation: portus-page-push-in 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.portus-page-pop {
+  animation: portus-page-pop-in 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portus-page-fade,
+  .portus-page-forward,
+  .portus-page-backward,
+  .portus-page-push,
+  .portus-page-pop {
+    animation: portus-page-opacity-in 120ms ease-out backwards;
+  }
+}
+
+@keyframes portus-page-opacity-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Suppress mobile long-press callout, selection handles, and tap highlight outside inputs */
+@media (max-width: 767px) {
+  html,
+  body,
+  #root {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #root *:not(input):not(textarea):not([contenteditable="true"]) {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  #root input,
+  #root textarea {
+    -webkit-touch-callout: none;
   }
 }
 

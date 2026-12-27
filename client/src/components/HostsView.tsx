@@ -688,10 +688,7 @@ export const HostsView: React.FC = () => {
             <Server className="h-5 w-5" />
           </div>
 
-          <div
-            className="min-w-0 flex-1"
-            onClick={() => void connectHostTerminal(host)}
-          >
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <span className="truncate text-[15px] font-bold text-ink">
                 {host.name}
@@ -916,7 +913,7 @@ export const HostsView: React.FC = () => {
     ) : null;
 
   return (
-    <div className="flex h-full w-full flex-col overflow-y-auto">
+    <div className="h-full w-full overflow-y-auto">
       {/* ================= DESKTOP / WEB LAYOUT ================= */}
       <div className="hidden min-h-full flex-col md:flex">
         {/* Header Bar */}
@@ -925,15 +922,28 @@ export const HostsView: React.FC = () => {
             {t("hosts.pageTitle")}
           </h1>
 
-          <div className="relative mx-auto w-full max-w-md">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+          <div className="mx-auto flex w-full max-w-md items-center gap-2.5 rounded-full border border-line bg-surface px-3.5 py-2 shadow-sm transition focus-within:border-brand">
+            <Search
+              className="h-4 w-4 shrink-0 text-ink-muted"
+              aria-hidden="true"
+            />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("hosts.filterPlaceholder")}
-              className="w-full rounded-full border border-line bg-surface py-2 pl-10 pr-4 text-xs text-ink placeholder-ink-muted shadow-sm outline-none transition focus:border-brand"
+              className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder-ink-muted outline-none"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label={t("hosts.clearFilter")}
+                className="rounded-full p-0.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -1100,7 +1110,7 @@ export const HostsView: React.FC = () => {
       </div>
 
       {/* ================= MOBILE LAYOUT ================= */}
-      <div className="mobile-top-safe flex min-h-full flex-col space-y-4 px-4 pb-28 md:hidden">
+      <div className="mobile-top-safe mobile-bottom-safe flex flex-col space-y-4 px-4 md:hidden">
         {/* Top Brand + Circular Action Cluster */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -1111,7 +1121,7 @@ export const HostsView: React.FC = () => {
               </div>
               <div className="truncate text-[11px] text-ink-muted">
                 {syncStatus.loggedIn ? t("nav.e2eeSynced") : t("nav.localOnly")}{" "}
-                · v{platform?.appVersion ?? "0.3.0"}
+                · v{platform?.appVersion ?? "0.3.1"}
               </div>
             </div>
           </div>
@@ -1170,15 +1180,28 @@ export const HostsView: React.FC = () => {
             </button>
           </div>
 
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+          <div className="liquid-glass-card flex items-center gap-2.5 rounded-full px-3.5 py-2.5 focus-within:border-brand">
+            <Search
+              className="h-4 w-4 shrink-0 text-ink-muted"
+              aria-hidden="true"
+            />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("hosts.filterPlaceholder")}
-              className="liquid-glass-card w-full rounded-full py-2.5 pl-10 pr-4 text-sm text-ink placeholder-ink-muted outline-none focus:border-brand"
+              className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder-ink-muted outline-none"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                aria-label={t("hosts.clearFilter")}
+                className="rounded-full p-0.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
 

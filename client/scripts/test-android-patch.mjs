@@ -119,12 +119,22 @@ try {
   assert.match(activityOnce, /AndroidSystemBridge/);
   assert.match(activityOnce, /PortusAndroidSystem/);
   assert.match(activityOnce, /setSystemBars/);
+  assert.match(activityOnce, /getSafeInsetsJson/);
   assert.match(activityOnce, /isAppearanceLightStatusBars/);
+  assert.match(activityOnce, /setDecorFitsSystemWindows\(window,\s*false\)/);
+  assert.match(activityOnce, /LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS/);
+  assert.match(activityOnce, /LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES/);
+  assert.match(activityOnce, /view\.setPadding\(0,\s*0,\s*0,\s*if \(imeVisible\) ime\.bottom else 0\)/);
+  assert.doesNotMatch(activityOnce, /view\.setPadding\(sysBars\.left,\s*sysBars\.top,\s*sysBars\.right,\s*bottomInset\)/);
+  assert.match(activityOnce, /--portus-safe-top/);
+  assert.match(activityOnce, /--portus-safe-bottom/);
+  assert.match(activityOnce, /isLongClickable = false/);
+  assert.match(activityOnce, /setOnLongClickListener \{ true \}/);
   assert.match(activityOnce, /OnBackPressedCallback/);
   assert.match(activityOnce, /__PORTUS_HANDLE_BACK__/);
   assert.match(activityOnce, /displayCutout/);
 
-  console.log("Android patch idempotency, XML validity, light adaptive icon, system bar, back handler, and storage bridge checks passed.");
+  console.log("Android patch idempotency, XML validity, light adaptive icon, immersive status bar, safe insets, long-press, back handler, and storage bridge checks passed.");
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }

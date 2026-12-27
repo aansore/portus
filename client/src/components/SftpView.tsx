@@ -101,6 +101,26 @@ export const SftpView: React.FC = () => {
   const isWeb = !isTauri;
   const isAndroid = isTauri && platform?.os === "android";
   const isMobileNative = isTauri && Boolean(platform?.isMobile);
+  const [isDesktopLayout, setIsDesktopLayout] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(min-width: 768px)").matches
+      : true
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onChange = (e: MediaQueryListEvent) => setIsDesktopLayout(e.matches);
+    setIsDesktopLayout(mq.matches);
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    mq.addListener?.(onChange);
+    return () => mq.removeListener?.(onChange);
+  }, []);
+  const allowHtmlDrag = isDesktopLayout && !isMobileNative;
   const filePickerRef = useRef<HTMLInputElement>(null);
   const folderPickerRef = useRef<HTMLInputElement>(null);
   const remotePaneRef = useRef<HTMLDivElement>(null);
@@ -680,7 +700,7 @@ export const SftpView: React.FC = () => {
   );
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden pb-[72px] md:pb-0">
+    <div className="mobile-nav-clearance relative flex h-full flex-col overflow-hidden">
       <input
         ref={filePickerRef}
         type="file"
@@ -1001,7 +1021,7 @@ export const SftpView: React.FC = () => {
                 return (
                   <div
                     key={entry.path}
-                    draggable
+                    draggable={allowHtmlDrag}
                     onDragStart={(e) => {
                       const list: PortusDragEntry[] = checked
                         ? localEntries
@@ -1246,7 +1266,7 @@ export const SftpView: React.FC = () => {
                 return (
                   <div
                     key={entry.path}
-                    draggable
+                    draggable={allowHtmlDrag}
                     onDragStart={(e) => {
                       const dragList: PortusDragEntry[] =
                         !isWeb && checked

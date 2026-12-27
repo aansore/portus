@@ -301,7 +301,7 @@ export const CommandPalette: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[max(4.5rem,calc(env(safe-area-inset-top,0px)+2rem))] backdrop-blur-md dark:bg-black/65 sm:pt-24"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[max(3.5rem,calc(var(--portus-safe-top)+1.5rem))] backdrop-blur-md dark:bg-black/65 sm:pt-24"
       onClick={() => setOpen(false)}
     >
       <div
@@ -309,7 +309,10 @@ export const CommandPalette: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 border-b border-line px-4 py-3.5">
-          <Search className="h-4 w-4 text-ink-muted" />
+          <Search
+            className="h-4 w-4 shrink-0 text-ink-muted"
+            aria-hidden="true"
+          />
           <input
             ref={inputRef}
             type="text"

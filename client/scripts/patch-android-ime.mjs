@@ -145,6 +145,7 @@ import android.os.Environment
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -153,17 +154,33 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import kotlin.math.max
+import kotlin.math.ceil
 
 class MainActivity : TauriActivity() {
   private var lastImeVisible: Boolean? = null
   private var lastImeHeightPx: Int = -1
+  private var lastSafeTopDp: Int = 0
+  private var lastSafeBottomDp: Int = 0
+  private var lastSafeLeftDp: Int = 0
+  private var lastSafeRightDp: Int = 0
   private var attachedWebView: WebView? = null
   private var lastIsDark: Boolean = false
   private var lastBgHex: String? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      window.attributes = window.attributes.apply {
+        layoutInDisplayCutoutMode =
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+      }
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      window.attributes = window.attributes.apply {
+        layoutInDisplayCutoutMode =
+          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      }
+    }
     super.onCreate(savedInstanceState)
 
     val nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
@@ -197,12 +214,30 @@ class MainActivity : TauriActivity() {
       )
       val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
       val imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime()) && ime.bottom > 0
-      val bottomInset = max(sysBars.bottom, ime.bottom)
 
-      view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomInset)
+      // True edge-to-edge immersive: never pad top/left/right or closed-IME bottom.
+      // Only resize bottom padding while the soft keyboard (IME) is visible.
+      view.setPadding(0, 0, 0, if (imeVisible) ime.bottom else 0)
 
-      val density = view.resources.displayMetrics.density
-      val imeHeightDp = if (density > 0f) (ime.bottom / density).toInt() else ime.bottom
+      val density = view.resources.displayMetrics.density.let { if (it > 0f) it else 1f }
+      val topDp = ceil(sysBars.top / density).toInt()
+      val bottomDp = if (imeVisible) 0 else ceil(sysBars.bottom / density).toInt()
+      val leftDp = ceil(sysBars.left / density).toInt()
+      val rightDp = ceil(sysBars.right / density).toInt()
+      if (
+        lastSafeTopDp != topDp ||
+        lastSafeBottomDp != bottomDp ||
+        lastSafeLeftDp != leftDp ||
+        lastSafeRightDp != rightDp
+      ) {
+        lastSafeTopDp = topDp
+        lastSafeBottomDp = bottomDp
+        lastSafeLeftDp = leftDp
+        lastSafeRightDp = rightDp
+        dispatchSafeInsetsToWebView(view, topDp, bottomDp, leftDp, rightDp)
+      }
+
+      val imeHeightDp = (ime.bottom / density).toInt()
       if (lastImeVisible != imeVisible || lastImeHeightPx != ime.bottom) {
         lastImeVisible = imeVisible
         lastImeHeightPx = ime.bottom
@@ -217,15 +252,24 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     attachedWebView = webView
+    webView.isLongClickable = false
+    webView.isHapticFeedbackEnabled = false
+    webView.setOnLongClickListener { true }
+    webView.setBackgroundColor(resolveBgColor(lastIsDark, lastBgHex))
     webView.addJavascriptInterface(AndroidStorageBridge(), "PortusAndroidStorage")
     webView.addJavascriptInterface(AndroidSystemBridge(), "PortusAndroidSystem")
     dispatchStoragePermission(webView)
+    dispatchSafeInsets(webView)
   }
 
   override fun onResume() {
     super.onResume()
     applySystemBars(lastIsDark, lastBgHex)
-    attachedWebView?.let { dispatchStoragePermission(it) }
+    attachedWebView?.let {
+      dispatchStoragePermission(it)
+      dispatchSafeInsets(it)
+    }
+    findViewById<View>(android.R.id.content)?.let { ViewCompat.requestApplyInsets(it) }
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -235,20 +279,26 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private fun resolveBgColor(isDark: Boolean, bgHex: String?): Int {
+    val resolvedHex = bgHex ?: if (isDark) "#090b10" else "#f2f4f8"
+    return try {
+      Color.parseColor(resolvedHex)
+    } catch (_: IllegalArgumentException) {
+      if (isDark) Color.parseColor("#090b10") else Color.parseColor("#f2f4f8")
+    }
+  }
+
   private fun applySystemBars(isDark: Boolean, bgHex: String?) {
     lastIsDark = isDark
     if (!bgHex.isNullOrBlank()) {
       lastBgHex = bgHex
     }
-    val resolvedHex = lastBgHex ?: if (isDark) "#090b10" else "#f2f4f8"
-    val parsedColor = try {
-      Color.parseColor(resolvedHex)
-    } catch (_: IllegalArgumentException) {
-      if (isDark) Color.parseColor("#090b10") else Color.parseColor("#f2f4f8")
-    }
+    val parsedColor = resolveBgColor(isDark, lastBgHex)
+    WindowCompat.setDecorFitsSystemWindows(window, false)
     val decorView = window.decorView
     decorView.setBackgroundColor(parsedColor)
     findViewById<View>(android.R.id.content)?.setBackgroundColor(parsedColor)
+    attachedWebView?.setBackgroundColor(parsedColor)
     val controller = WindowCompat.getInsetsController(window, decorView)
     controller.isAppearanceLightStatusBars = !isDark
     controller.isAppearanceLightNavigationBars = !isDark
@@ -278,6 +328,41 @@ class MainActivity : TauriActivity() {
     return Environment.getExternalStorageDirectory()?.absolutePath ?: "/storage/emulated/0"
   }
 
+  private fun dispatchSafeInsets(webView: WebView) {
+    val topDp = lastSafeTopDp
+    val bottomDp = lastSafeBottomDp
+    val leftDp = lastSafeLeftDp
+    val rightDp = lastSafeRightDp
+    val js = "(function(){" +
+      "var r=document.documentElement;if(r){" +
+      "r.style.setProperty('--portus-safe-top','\${topDp}px');" +
+      "r.style.setProperty('--portus-safe-bottom','\${bottomDp}px');" +
+      "r.style.setProperty('--portus-safe-left','\${leftDp}px');" +
+      "r.style.setProperty('--portus-safe-right','\${rightDp}px');}" +
+      "var d={top:$topDp,bottom:$bottomDp,left:$leftDp,right:$rightDp};" +
+      "window.__PORTUS_SAFE_INSETS__=d;" +
+      "window.dispatchEvent(new CustomEvent('portus:safe-insets',{detail:d}));" +
+      "})();"
+    webView.post {
+      webView.evaluateJavascript(js, null)
+    }
+  }
+
+  private fun dispatchSafeInsetsToWebView(
+    root: View,
+    topDp: Int,
+    bottomDp: Int,
+    leftDp: Int,
+    rightDp: Int
+  ) {
+    lastSafeTopDp = topDp
+    lastSafeBottomDp = bottomDp
+    lastSafeLeftDp = leftDp
+    lastSafeRightDp = rightDp
+    val webView = attachedWebView ?: findWebView(root) ?: return
+    dispatchSafeInsets(webView)
+  }
+
   private fun dispatchStoragePermission(webView: WebView) {
     val granted = checkStorageGranted()
     val escapedPath = externalStoragePath()
@@ -297,6 +382,11 @@ class MainActivity : TauriActivity() {
       runOnUiThread {
         applySystemBars(isDark, bgHex)
       }
+    }
+
+    @JavascriptInterface
+    fun getSafeInsetsJson(): String {
+      return "{\"top\":$lastSafeTopDp,\"bottom\":$lastSafeBottomDp,\"left\":$lastSafeLeftDp,\"right\":$lastSafeRightDp}"
     }
 
     @JavascriptInterface

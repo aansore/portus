@@ -12,6 +12,7 @@ export interface ThemeStorageLike {
 
 interface PortusAndroidSystemBridge {
   setSystemBars?: (isDark: boolean, bgHex: string) => void;
+  getSafeInsetsJson?: () => string;
   exitApp?: () => void;
 }
 
@@ -22,6 +23,37 @@ export function getPortusAndroidSystem(): PortusAndroidSystemBridge | undefined 
       PortusAndroidSystem?: PortusAndroidSystemBridge;
     }
   ).PortusAndroidSystem;
+}
+
+export function syncAndroidSafeInsetsToDocument(): void {
+  if (typeof document === "undefined") return;
+  try {
+    const raw = getPortusAndroidSystem()?.getSafeInsetsJson?.();
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Partial<
+      Record<"top" | "bottom" | "left" | "right", unknown>
+    >;
+    if (!parsed || typeof parsed !== "object") return;
+    const style = document.documentElement.style;
+    style.setProperty(
+      "--portus-safe-top",
+      `${Math.max(0, Number(parsed.top) || 0)}px`
+    );
+    style.setProperty(
+      "--portus-safe-bottom",
+      `${Math.max(0, Number(parsed.bottom) || 0)}px`
+    );
+    style.setProperty(
+      "--portus-safe-left",
+      `${Math.max(0, Number(parsed.left) || 0)}px`
+    );
+    style.setProperty(
+      "--portus-safe-right",
+      `${Math.max(0, Number(parsed.right) || 0)}px`
+    );
+  } catch {
+    // Ignore bridge unavailability or malformed payloads
+  }
 }
 
 export function normalizeUiThemeMode(raw: unknown): UiThemeMode {

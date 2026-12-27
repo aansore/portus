@@ -647,6 +647,10 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       {/* Search Overlay */}
       {searchOpen && (
         <div className="absolute right-3 top-10 z-20 flex items-center gap-1.5 rounded-xl border border-line bg-surface/95 px-2.5 py-1.5 shadow-card backdrop-blur-md">
+          <Search
+            className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+            aria-hidden="true"
+          />
           <input
             type="text"
             autoFocus

@@ -153,7 +153,7 @@ export const PortForwardView: React.FC = () => {
   const hostMap = new Map(hosts.map((h) => [h.id, h]));
 
   return (
-    <div className="mobile-top-safe h-full overflow-y-auto px-4 pb-28 sm:p-6">
+    <div className="mobile-top-safe mobile-bottom-safe h-full overflow-y-auto px-4 sm:px-6 md:py-6">
       <div className="mx-auto max-w-5xl space-y-5">
         {/* Mobile Back Pill */}
         <div className="flex items-center md:hidden">

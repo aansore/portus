@@ -57,6 +57,32 @@
           ) {
             window.PortusAndroidSystem.setSystemBars(isDark, bgHex);
           }
+          if (
+            window.PortusAndroidSystem &&
+            typeof window.PortusAndroidSystem.getSafeInsetsJson === "function"
+          ) {
+            var rawInsets = window.PortusAndroidSystem.getSafeInsetsJson();
+            var parsedInsets = rawInsets ? JSON.parse(rawInsets) : null;
+            if (parsedInsets && typeof parsedInsets === "object") {
+              var rootStyle = document.documentElement.style;
+              rootStyle.setProperty(
+                "--portus-safe-top",
+                Math.max(0, Number(parsedInsets.top) || 0) + "px"
+              );
+              rootStyle.setProperty(
+                "--portus-safe-bottom",
+                Math.max(0, Number(parsedInsets.bottom) || 0) + "px"
+              );
+              rootStyle.setProperty(
+                "--portus-safe-left",
+                Math.max(0, Number(parsedInsets.left) || 0) + "px"
+              );
+              rootStyle.setProperty(
+                "--portus-safe-right",
+                Math.max(0, Number(parsedInsets.right) || 0) + "px"
+              );
+            }
+          }
         } catch (e) {}
       })();
     </script>

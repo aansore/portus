@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useLayoutEffect, useRef } from "react";
 import {
   ChevronRight,
+  Clock,
   Cloud,
   CloudOff,
   Globe,
@@ -36,6 +37,39 @@ export const MobileMoreView: React.FC = () => {
   const lockVault = usePortusStore((s) => s.lockVault);
   const platform = usePortusStore((s) => s.platform);
 
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const restoredRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const saved = usePortusStore.getState().mobileMoreScrollTop;
+    if (!el || saved <= 0) {
+      restoredRef.current = true;
+      return;
+    }
+    el.scrollTop = saved;
+    const rafId = window.requestAnimationFrame(() => {
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = saved;
+      }
+      restoredRef.current = true;
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (!restoredRef.current) return;
+    usePortusStore.getState().setMobileMoreScrollTop(e.currentTarget.scrollTop);
+  };
+
+  const navigateSub = (action: () => void) => {
+    const top = scrollRef.current?.scrollTop ?? 0;
+    usePortusStore.getState().setMobileMoreScrollTop(top);
+    action();
+  };
+
   const activeTunnels = tunnels.filter(
     (tun) => tunnelStats[tun.id]?.active
   ).length;
@@ -51,7 +85,11 @@ export const MobileMoreView: React.FC = () => {
   ];
 
   return (
-    <div className="mobile-top-safe flex h-full w-full flex-col overflow-y-auto px-4 pb-28">
+    <div
+      ref={scrollRef}
+      onScroll={handleScroll}
+      className="mobile-top-safe mobile-bottom-safe h-full w-full overflow-y-auto px-4"
+    >
       {/* Header */}
       <div className="pb-4 pt-1">
         <h1 className="text-[28px] font-bold tracking-tight text-ink">
@@ -68,7 +106,7 @@ export const MobileMoreView: React.FC = () => {
           <div className="liquid-glass-card overflow-hidden rounded-3xl">
             <button
               type="button"
-              onClick={() => setActiveSection("keychain")}
+              onClick={() => navigateSub(() => setActiveSection("keychain"))}
               className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover"
             >
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
@@ -92,7 +130,7 @@ export const MobileMoreView: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setActiveSection("tunnels")}
+              onClick={() => navigateSub(() => setActiveSection("tunnels"))}
               className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover"
             >
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
@@ -120,12 +158,38 @@ export const MobileMoreView: React.FC = () => {
               <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted" />
             </button>
 
+            <div className="mx-4 border-t border-line" />
+
+            <button
+              type="button"
+              onClick={() => navigateSub(() => openMobileSettings("password"))}
+              className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+                <ShieldCheck className="h-[18px] w-[18px]" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-semibold text-ink">
+                  {t("settings.changePwTitle")}
+                </span>
+                <span className="block text-xs text-ink-muted">
+                  {t("more.changePasswordDesc")}
+                </span>
+              </span>
+              {syncStatus.mustChangePassword && (
+                <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                  {t("more.actionRequired")}
+                </span>
+              )}
+              <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted" />
+            </button>
+
             {syncStatus.role === "admin" && (
               <>
                 <div className="mx-4 border-t border-line" />
                 <button
                   type="button"
-                  onClick={() => setActiveSection("admin")}
+                  onClick={() => navigateSub(() => setActiveSection("admin"))}
                   className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover"
                 >
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400">
@@ -146,15 +210,15 @@ export const MobileMoreView: React.FC = () => {
           </div>
         </section>
 
-        {/* Sync & Appearance (device-local personalization) */}
+        {/* Appearance (device-local personalization) */}
         <section>
           <h2 className="mb-2 px-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
-            {t("more.syncAppearance")}
+            {t("more.appearance")}
           </h2>
           <div className="liquid-glass-card overflow-hidden rounded-3xl">
             <button
               type="button"
-              onClick={() => openMobileSettings("terminal")}
+              onClick={() => navigateSub(() => openMobileSettings("terminal"))}
               className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover"
             >
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
@@ -241,11 +305,11 @@ export const MobileMoreView: React.FC = () => {
           <div className="liquid-glass-card overflow-hidden rounded-3xl">
             <button
               type="button"
-              onClick={() => openMobileSettings("session")}
+              onClick={() => navigateSub(() => openMobileSettings("session"))}
               className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover"
             >
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400">
-                <ShieldCheck className="h-[18px] w-[18px]" />
+                <Clock className="h-[18px] w-[18px]" />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-[15px] font-semibold text-ink">
@@ -263,7 +327,7 @@ export const MobileMoreView: React.FC = () => {
             <div className="flex w-full items-center gap-3 px-4 py-3.5">
               <button
                 type="button"
-                onClick={() => openMobileSettings("sync")}
+                onClick={() => navigateSub(() => openMobileSettings("sync"))}
                 className="flex min-w-0 flex-1 items-center gap-3 text-left transition hover:opacity-85"
               >
                 <span
@@ -310,7 +374,7 @@ export const MobileMoreView: React.FC = () => {
               )}
               <button
                 type="button"
-                onClick={() => openMobileSettings("sync")}
+                onClick={() => navigateSub(() => openMobileSettings("sync"))}
                 aria-label={t("more.e2eeSync")}
                 className="shrink-0 p-1 text-ink-muted hover:text-ink"
               >
@@ -322,7 +386,7 @@ export const MobileMoreView: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => openMobileSettings("about")}
+              onClick={() => navigateSub(() => openMobileSettings("about"))}
               className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover"
             >
               <PortusLogo className="h-9 w-9 shrink-0" />
@@ -331,7 +395,7 @@ export const MobileMoreView: React.FC = () => {
                   {t("more.updatesAbout")}
                 </span>
                 <span className="block font-mono text-xs text-ink-muted">
-                  Portus v{platform?.appVersion ?? "0.3.0"}
+                  Portus v{platform?.appVersion ?? "0.3.1"}
                 </span>
               </span>
               <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-semibold text-ink-secondary">
