@@ -112,6 +112,8 @@ export interface SftpEntry {
 }
 
 export type AppLanguage = "en" | "zh";
+export type TerminalCursorStyle = "block" | "underline" | "bar";
+export type UiThemeMode = "system" | "light" | "dark";
 
 export interface AppSettings {
   theme: string;
@@ -124,6 +126,8 @@ export interface AppSettings {
   autoCheckUpdates: boolean;
   virtualKeyboardKeys: string[];
   language: AppLanguage;
+  cursorStyle: TerminalCursorStyle;
+  uiTheme: UiThemeMode;
 }
 
 export interface VaultStatus {
@@ -330,7 +334,8 @@ export type ActiveSection =
   | "tunnels"
   | "snippets"
   | "admin"
-  | "settings";
+  | "settings"
+  | "more";
 
 export interface TerminalSessionMeta {
   sessionId: string;

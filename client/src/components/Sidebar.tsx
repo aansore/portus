@@ -8,19 +8,20 @@ import {
   FolderSync,
   KeyRound,
   Lock,
+  Monitor,
+  Moon,
   Network,
   RefreshCw,
   Search,
   Server,
   Settings,
-  Terminal,
+  Sun,
   TerminalSquare,
   Users,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
-import type { ActiveSection } from "../types";
+import type { ActiveSection, UiThemeMode } from "../types";
 import { PortusLogo } from "./PortusLogo";
 
 const SIDEBAR_COLLAPSED_KEY = "portus_sidebar_collapsed";
@@ -38,6 +39,8 @@ interface NavItem {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }
+
+const THEME_CYCLE: UiThemeMode[] = ["system", "light", "dark"];
 
 export const Sidebar: React.FC = () => {
   const { t } = useI18n();
@@ -58,18 +61,15 @@ export const Sidebar: React.FC = () => {
   const activeSection = usePortusStore((s) => s.activeSection);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
   const setCommandPaletteOpen = usePortusStore((s) => s.setCommandPaletteOpen);
-  const openLocalTerminal = usePortusStore((s) => s.openLocalTerminal);
   const lockVault = usePortusStore((s) => s.lockVault);
   const triggerSyncNow = usePortusStore((s) => s.triggerSyncNow);
+  const uiTheme = usePortusStore((s) => s.settings.uiTheme);
+  const setUiTheme = usePortusStore((s) => s.setUiTheme);
   const tabs = usePortusStore((s) => s.tabs);
   const tunnels = usePortusStore((s) => s.tunnels);
   const tunnelStats = usePortusStore((s) => s.tunnelStats);
   const syncStatus = usePortusStore((s) => s.syncStatus);
   const platform = usePortusStore((s) => s.platform);
-
-  const isTauri = isTauriRuntime();
-  const canUseLocalTerminal =
-    isTauri && Boolean(platform?.isDesktop) && !platform?.isMobile;
 
   const navItems = useMemo<NavItem[]>(() => {
     const items: NavItem[] = [
@@ -91,28 +91,43 @@ export const Sidebar: React.FC = () => {
     (tun) => tunnelStats[tun.id]?.active
   ).length;
 
+  const cycleTheme = () => {
+    const idx = THEME_CYCLE.indexOf(uiTheme ?? "system");
+    const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
+    void setUiTheme(next);
+  };
+
+  const ThemeIcon =
+    uiTheme === "light" ? Sun : uiTheme === "dark" ? Moon : Monitor;
+  const themeLabel =
+    uiTheme === "light"
+      ? t("theme.light")
+      : uiTheme === "dark"
+        ? t("theme.dark")
+        : t("theme.system");
+
   return (
     <aside
-      className={`hidden md:flex h-full shrink-0 flex-col border-r border-slate-800/80 bg-[#0e131d] transition-all duration-200 ${
-        collapsed ? "w-16" : "w-56"
+      className={`hidden md:flex h-full shrink-0 flex-col border-r border-line bg-sidebar transition-all duration-200 ${
+        collapsed ? "w-16" : "w-60"
       }`}
     >
       {/* Brand + Collapse */}
       {collapsed ? (
-        <div className="flex flex-col items-center justify-center gap-1.5 border-b border-slate-800/70 px-2 py-2.5">
+        <div className="flex flex-col items-center justify-center gap-1.5 border-b border-line px-2 py-2.5">
           <button
             type="button"
             onClick={toggleCollapsed}
             title={t("nav.expandSidebar")}
             aria-label={t("nav.expandSidebar")}
-            className="flex shrink-0 items-center justify-center rounded-lg transition hover:opacity-90"
+            className="flex shrink-0 items-center justify-center rounded-xl transition hover:opacity-90"
           >
             <PortusLogo className="h-8 w-8 shrink-0" />
           </button>
           <button
             type="button"
             onClick={toggleCollapsed}
-            className="flex w-full items-center justify-center rounded-md py-1 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+            className="flex w-full items-center justify-center rounded-md py-1 text-ink-muted transition hover:bg-surface-hover hover:text-ink"
             title={t("nav.expandSidebar")}
             aria-label={t("nav.expandSidebar")}
           >
@@ -120,68 +135,54 @@ export const Sidebar: React.FC = () => {
           </button>
         </div>
       ) : (
-        <div className="flex h-14 items-center justify-between border-b border-slate-800/70 px-3">
+        <div className="flex h-16 items-center justify-between border-b border-line px-4">
           <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
-            <PortusLogo className="h-8 w-8 shrink-0" />
+            <PortusLogo className="h-9 w-9 shrink-0 shadow-sm" />
             <div className="min-w-0">
-              <div className="truncate text-sm font-semibold tracking-tight text-slate-100">
+              <div className="truncate text-[15px] font-bold tracking-tight text-ink">
                 Portus
               </div>
-              <div className="truncate font-mono text-[10px] text-slate-500">
-                v{platform?.appVersion ?? "0.2.6"}
+              <div className="truncate font-mono text-[10px] font-medium text-ink-muted">
+                v{platform?.appVersion ?? "0.2.7"}
               </div>
             </div>
           </div>
           <button
             type="button"
             onClick={toggleCollapsed}
-            className="shrink-0 rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+            className="shrink-0 rounded-lg border border-line bg-surface-muted p-1.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink"
             title={t("nav.collapseSidebar")}
             aria-label={t("nav.collapseSidebar")}
           >
-            <ChevronLeft className="h-4 w-4" />
+            <ChevronLeft className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
-      {/* Quick Actions */}
-      <div className="space-y-1.5 p-2.5">
+      {/* Quick Search */}
+      <div className="p-3">
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
           title={t("nav.quickPaletteTitle")}
-          className={`flex w-full items-center gap-2 rounded-lg border border-slate-800 bg-[#141b29] px-2.5 py-2 text-xs text-slate-400 transition hover:border-slate-700 hover:text-slate-200 ${
+          className={`flex w-full items-center gap-2 rounded-full border border-line bg-surface-muted px-3 py-2 text-xs text-ink-muted transition hover:border-line-strong hover:text-ink ${
             collapsed ? "justify-center px-0" : "justify-between"
           }`}
         >
           <span className="flex items-center gap-2">
             <Search className="h-3.5 w-3.5 shrink-0" />
-            {!collapsed && <span>{t("nav.quickSearch")}</span>}
+            {!collapsed && <span className="truncate">{t("nav.quickSearch")}</span>}
           </span>
           {!collapsed && (
-            <kbd className="rounded border border-slate-700 bg-[#0b0e14] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+            <kbd className="rounded-md border border-line bg-surface px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-muted">
               ⌘K
             </kbd>
           )}
         </button>
-
-        {canUseLocalTerminal && (
-          <button
-            type="button"
-            onClick={() => void openLocalTerminal()}
-            title={t("nav.openLocalShell")}
-            className={`flex w-full items-center gap-2 rounded-lg bg-sky-600/15 px-2.5 py-2 text-xs font-medium text-sky-300 transition hover:bg-sky-600/25 ${
-              collapsed ? "justify-center px-0" : ""
-            }`}
-          >
-            <Terminal className="h-3.5 w-3.5 shrink-0" />
-            {!collapsed && <span>{t("nav.localTerminal")}</span>}
-          </button>
-        )}
       </div>
 
       {/* Navigation Links */}
-      <nav className="flex-1 space-y-1 overflow-y-auto px-2.5 py-1">
+      <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-1">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeSection === item.id;
@@ -198,24 +199,30 @@ export const Sidebar: React.FC = () => {
               type="button"
               onClick={() => setActiveSection(item.id)}
               title={item.label}
-              className={`group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+              className={`group flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13px] font-medium transition ${
                 active
-                  ? "bg-[#1a2234] text-slate-100"
-                  : "text-slate-400 hover:bg-[#141b29] hover:text-slate-200"
+                  ? "bg-brand-soft text-brand-text shadow-sm"
+                  : "text-ink-secondary hover:bg-surface-hover hover:text-ink"
               } ${collapsed ? "justify-center px-0" : "justify-between"}`}
             >
               <span className="flex items-center gap-2.5">
                 <Icon
                   className={`h-4 w-4 shrink-0 ${
                     active
-                      ? "text-sky-400"
-                      : "text-slate-400 group-hover:text-slate-300"
+                      ? "text-brand-text"
+                      : "text-ink-muted group-hover:text-ink"
                   }`}
                 />
-                {!collapsed && <span>{item.label}</span>}
+                {!collapsed && <span className="truncate">{item.label}</span>}
               </span>
               {!collapsed && badge !== null && (
-                <span className="rounded-full bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-sky-300">
+                <span
+                  className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                    item.id === "terminal"
+                      ? "bg-rose-500 text-white"
+                      : "bg-brand/15 text-brand-text"
+                  }`}
+                >
                   {badge}
                 </span>
               )}
@@ -224,8 +231,27 @@ export const Sidebar: React.FC = () => {
         })}
       </nav>
 
-      {/* Footer Sync & Lock */}
-      <div className="space-y-1.5 border-t border-slate-800/70 p-2.5">
+      {/* Footer Theme, Sync & Lock */}
+      <div className="space-y-1 border-t border-line p-3">
+        <button
+          type="button"
+          onClick={cycleTheme}
+          title={`${t("theme.label")}: ${themeLabel}`}
+          className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink ${
+            collapsed ? "justify-center px-0" : "justify-between"
+          }`}
+        >
+          <span className="flex items-center gap-2.5">
+            <ThemeIcon className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+            {!collapsed && <span className="truncate">{t("theme.label")}</span>}
+          </span>
+          {!collapsed && (
+            <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-ink-muted">
+              {themeLabel}
+            </span>
+          )}
+        </button>
+
         <button
           type="button"
           onClick={() => {
@@ -240,20 +266,20 @@ export const Sidebar: React.FC = () => {
               ? t("nav.syncTooltip")
               : t("nav.configureSyncTooltip")
           }
-          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs transition hover:bg-[#141b29] ${
+          className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition hover:bg-surface-hover ${
             collapsed ? "justify-center px-0" : "justify-between"
           }`}
         >
-          <span className="flex items-center gap-2">
+          <span className="flex items-center gap-2.5">
             {syncStatus.syncing ? (
-              <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-400" />
+              <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-brand" />
             ) : syncStatus.loggedIn ? (
-              <Cloud className="h-3.5 w-3.5 text-emerald-400" />
+              <Cloud className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
             ) : (
-              <CloudOff className="h-3.5 w-3.5 text-slate-500" />
+              <CloudOff className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
             )}
             {!collapsed && (
-              <span className="truncate text-slate-300">
+              <span className="truncate text-ink-secondary">
                 {syncStatus.syncing
                   ? t("nav.syncing")
                   : syncStatus.loggedIn
@@ -264,7 +290,7 @@ export const Sidebar: React.FC = () => {
           </span>
           {!collapsed && syncStatus.wsConnected && (
             <span
-              className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+              className="h-2 w-2 rounded-full bg-emerald-500"
               title={t("nav.liveWsConnected")}
             />
           )}
@@ -274,12 +300,12 @@ export const Sidebar: React.FC = () => {
           type="button"
           onClick={() => void lockVault()}
           title={t("nav.lockVault")}
-          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-400 transition hover:bg-rose-500/10 hover:text-rose-300 ${
+          className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-ink-secondary transition hover:bg-rose-500/10 hover:text-rose-500 ${
             collapsed ? "justify-center px-0" : ""
           }`}
         >
           <Lock className="h-3.5 w-3.5 shrink-0" />
-          {!collapsed && <span>{t("nav.lockVault")}</span>}
+          {!collapsed && <span className="truncate">{t("nav.lockVault")}</span>}
         </button>
       </div>
     </aside>

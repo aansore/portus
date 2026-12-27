@@ -168,6 +168,14 @@ fn default_language() -> String {
     "en".to_string()
 }
 
+fn default_cursor_style() -> String {
+    "block".to_string()
+}
+
+fn default_ui_theme() -> String {
+    "system".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -182,6 +190,10 @@ pub struct AppSettings {
     pub virtual_keyboard_keys: Vec<String>,
     #[serde(default = "default_language")]
     pub language: String,
+    #[serde(default = "default_cursor_style")]
+    pub cursor_style: String,
+    #[serde(default = "default_ui_theme")]
+    pub ui_theme: String,
 }
 
 impl Default for AppSettings {
@@ -213,6 +225,8 @@ impl Default for AppSettings {
                 "End".to_string(),
             ],
             language: default_language(),
+            cursor_style: default_cursor_style(),
+            ui_theme: default_ui_theme(),
         }
     }
 }
@@ -614,5 +628,7 @@ mod tests {
         }"#;
         let parsed: AppSettings = serde_json::from_str(legacy).expect("parse legacy AppSettings");
         assert_eq!(parsed.language, "en");
+        assert_eq!(parsed.cursor_style, "block");
+        assert_eq!(parsed.ui_theme, "system");
     }
 }

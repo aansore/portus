@@ -53,27 +53,27 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
   const isReady = progress?.status === "ready";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-xl border border-slate-700/60 bg-[#111622] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+      <div className="w-full max-w-lg rounded-2xl border border-line bg-surface shadow-card">
+        <div className="flex items-center justify-between border-b border-line px-5 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
               <ArrowUpCircle className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-slate-100">
+              <h2 className="text-sm font-bold text-ink">
                 {t("updater.availableTitle")}
               </h2>
-              <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-400">
+              <div className="mt-0.5 flex items-center gap-2 text-xs text-ink-secondary">
                 {updateInfo.currentVersion && (
                   <span className="font-mono">v{updateInfo.currentVersion}</span>
                 )}
                 <span>→</span>
-                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono font-medium text-emerald-300">
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono font-semibold text-emerald-600 dark:text-emerald-300">
                   v{updateInfo.version}
                 </span>
                 {updateInfo.pubDate && (
-                  <span className="text-slate-500">
+                  <span className="text-ink-muted">
                     • {new Date(updateInfo.pubDate).toLocaleDateString()}
                   </span>
                 )}
@@ -83,7 +83,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
           <button
             type="button"
             onClick={() => setModalOpen(false)}
-            className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-slate-200"
+            className="rounded-lg p-1.5 text-ink-muted transition hover:bg-surface-hover hover:text-ink"
             aria-label={t("updater.closeDialog")}
           >
             <X className="h-4 w-4" />
@@ -92,36 +92,36 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
 
         <div className="space-y-4 px-5 py-4">
           <div>
-            <div className="mb-1.5 text-xs font-medium uppercase tracking-wider text-slate-400">
+            <div className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-ink-muted">
               {t("updater.releaseNotes")}
             </div>
-            <div className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-800 bg-[#0b0e14] p-3 font-mono text-xs leading-relaxed text-slate-300">
+            <div className="max-h-52 overflow-y-auto whitespace-pre-wrap rounded-xl border border-line bg-surface-muted p-3 font-mono text-xs leading-relaxed text-ink">
               {updateInfo.notes?.trim() || t("updater.defaultNotes")}
             </div>
           </div>
 
           {(installing || progress) && (
-            <div className="space-y-2 rounded-lg border border-slate-800 bg-[#0b0e14] p-3">
+            <div className="space-y-2 rounded-xl border border-line bg-surface-muted p-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5 font-medium text-slate-200">
+                <span className="flex items-center gap-1.5 font-semibold text-ink">
                   {isReady ? (
                     <>
-                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      <CheckCircle2 className="h-4 w-4 text-emerald-500" />
                       {t("updater.verifiedReady")}
                     </>
                   ) : progress?.status === "error" ? (
                     <>
-                      <AlertTriangle className="h-4 w-4 text-rose-400" />
+                      <AlertTriangle className="h-4 w-4 text-rose-500" />
                       {t("updater.downloadError")}
                     </>
                   ) : (
                     <>
-                      <RefreshCw className="h-3.5 w-3.5 animate-spin text-sky-400" />
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin text-brand-text" />
                       {t("updater.downloading")}
                     </>
                   )}
                 </span>
-                <span className="font-mono tabular-nums text-slate-400">
+                <span className="font-mono tabular-nums text-ink-secondary">
                   {progress
                     ? progress.total
                       ? `${formatBytes(progress.downloaded)} / ${formatBytes(
@@ -131,14 +131,14 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
                     : ""}
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-surface">
                 <div
                   className={`h-full transition-all duration-200 ${
                     progress?.status === "error"
                       ? "bg-rose-500"
                       : isReady
                         ? "bg-emerald-500"
-                        : "bg-sky-500"
+                        : "bg-brand"
                   }`}
                   style={{
                     width: `${pct !== null ? pct : installing ? 45 : 0}%`,
@@ -149,18 +149,18 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
           )}
 
           {error && (
-            <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{error}</span>
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 border-t border-slate-800 px-5 py-3.5">
+        <div className="flex items-center justify-end gap-2.5 border-t border-line px-5 py-3.5">
           <button
             type="button"
             onClick={() => setModalOpen(false)}
-            className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800"
+            className="rounded-full border border-line bg-surface-muted px-4 py-2 text-xs font-semibold text-ink-secondary transition hover:bg-surface-hover"
           >
             {t("updater.later")}
           </button>
@@ -168,22 +168,24 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
             <button
               type="button"
               onClick={() => void restartNow()}
-              className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500"
+              className="flex items-center gap-2 rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              {t("updater.restartNow")}
+              <span>{t("updater.restartNow")}</span>
             </button>
           ) : (
             <button
               type="button"
               disabled={installing}
               onClick={() => void downloadAndInstall()}
-              className="flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
+              className="flex items-center gap-2 rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Download className="h-3.5 w-3.5" />
-              {installing
-                ? t("updater.downloadingBtn")
-                : t("updater.downloadInstall")}
+              <span>
+                {installing
+                  ? t("updater.downloadingBtn")
+                  : t("updater.downloadInstall")}
+              </span>
             </button>
           )}
         </div>

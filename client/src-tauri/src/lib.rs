@@ -83,6 +83,8 @@ pub fn run() {
             commands::group_save,
             commands::group_delete,
             commands::history_list,
+            commands::history_delete,
+            commands::history_clear,
             commands::ssh_config_import,
             commands::ssh_config_export,
             // Keychain

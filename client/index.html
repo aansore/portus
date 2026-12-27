@@ -1,12 +1,38 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
     />
-    <meta name="theme-color" content="#0e131d" />
+    <meta name="theme-color" content="#f3f5f9" />
+    <script>
+      (function () {
+        try {
+          var mode = window.localStorage.getItem("portus_ui_theme_mode");
+          if (mode !== "light" && mode !== "dark" && mode !== "system") {
+            mode = "system";
+          }
+          var prefersDark =
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var resolved =
+            mode === "dark" || (mode === "system" && prefersDark)
+              ? "dark"
+              : "light";
+          document.documentElement.classList.toggle("dark", resolved === "dark");
+          document.documentElement.setAttribute("data-theme", resolved);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute(
+              "content",
+              resolved === "dark" ? "#0e131d" : "#f3f5f9"
+            );
+          }
+        } catch (e) {}
+      })();
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
     <link rel="alternate icon" href="/favicon.ico" />
@@ -14,7 +40,7 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>Portus — Encrypted SSH, SFTP &amp; Tunnel Workspace</title>
   </head>
-  <body class="bg-[#0b0e14] text-slate-100 antialiased selection:bg-sky-500/30 selection:text-sky-100">
+  <body class="antialiased selection:bg-blue-500/25 selection:text-blue-900 dark:selection:bg-sky-500/30 dark:selection:text-sky-100">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

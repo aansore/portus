@@ -10,6 +10,8 @@ import {
   webGroupDelete,
   webGroupList,
   webGroupSave,
+  webHistoryClear,
+  webHistoryDelete,
   webHistoryList,
   webHostDelete,
   webHostList,
@@ -235,6 +237,14 @@ export function groupDelete(id: string): Promise<void> {
 
 export function historyList(limit = 50): Promise<ConnectionHistory[]> {
   return invokeCmd("history_list", { limit }, () => webHistoryList(limit));
+}
+
+export function historyDelete(id: string): Promise<void> {
+  return invokeCmd("history_delete", { id }, () => webHistoryDelete(id));
+}
+
+export function historyClear(): Promise<void> {
+  return invokeCmd("history_clear", undefined, () => webHistoryClear());
 }
 
 export function sshConfigImport(content: string): Promise<SshConfigImportResult> {
@@ -626,12 +636,13 @@ export function sftpWebUploadFile(
   sftpId: string,
   transferId: string,
   remoteDir: string,
-  file: File
+  file: File,
+  relativePath?: string
 ): Promise<number> {
   if (isTauriRuntime()) {
     throw new Error("sftpWebUploadFile is only used in Web browser mode.");
   }
-  return webSftpUploadFile(sftpId, transferId, remoteDir, file);
+  return webSftpUploadFile(sftpId, transferId, remoteDir, file, relativePath);
 }
 
 export function sftpWebDownloadUrl(sftpId: string, remotePath: string): string {

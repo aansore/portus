@@ -46,7 +46,7 @@ import type {
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.2.6";
+const APP_VERSION = "0.2.7";
 
 const WEB_SESSION_KEY = "portus_web_session_v1";
 const WEB_LOCK_TIMEOUT_KEY = "portus_web_lock_timeout_minutes_v1";
@@ -85,6 +85,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoCheckUpdates: true,
   virtualKeyboardKeys: DEFAULT_VIRTUAL_KEYS,
   language: detectInitialLanguage(),
+  cursorStyle: "block",
+  uiTheme: "system",
 };
 
 type SyncItemType =
@@ -1942,6 +1944,14 @@ export async function webHistoryList(limit = 50): Promise<ConnectionHistory[]> {
   return state.history.slice(0, Math.max(1, limit));
 }
 
+export async function webHistoryDelete(id: string): Promise<void> {
+  state.history = state.history.filter((h) => h.id !== id);
+}
+
+export async function webHistoryClear(): Promise<void> {
+  state.history = [];
+}
+
 // ============================================================================
 // Client-side ~/.ssh/config Parser & Exporter (mirrors storage/ssh_config.rs)
 // ============================================================================
@@ -2996,18 +3006,29 @@ export async function webSftpChmod(
   });
 }
 
-function joinRemoteDirFile(remoteDir: string, fileName: string): string {
-  if (!remoteDir || remoteDir === "/") return `/${fileName}`;
-  return `${remoteDir.replace(/\/+$/, "")}/${fileName}`;
+function joinRemoteDirFile(remoteDir: string, relativePath: string): string {
+  const segs = relativePath
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s !== "." && s !== "..");
+  const base =
+    !remoteDir || remoteDir === "/"
+      ? ""
+      : remoteDir.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (segs.length === 0) return base || "/";
+  return `${base}/${segs.join("/")}`;
 }
 
 export async function webSftpUploadFile(
   sftpId: string,
   transferId: string,
   remoteDir: string,
-  file: File
+  file: File,
+  relativePath?: string
 ): Promise<number> {
-  const remotePath = joinRemoteDirFile(remoteDir, file.name);
+  const relName = relativePath || file.name;
+  const remotePath = joinRemoteDirFile(remoteDir, relName);
 
   const sendOnce = async (token: string): Promise<{ status: number; body: string }> =>
     new Promise((resolve, reject) => {

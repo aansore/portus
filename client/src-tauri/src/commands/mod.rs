@@ -147,6 +147,16 @@ pub async fn history_list(
 }
 
 #[tauri::command]
+pub async fn history_delete(state: State<'_, AppState>, id: String) -> Result<()> {
+    state.storage.history_delete(&id)
+}
+
+#[tauri::command]
+pub async fn history_clear(state: State<'_, AppState>) -> Result<()> {
+    state.storage.history_clear()
+}
+
+#[tauri::command]
 pub async fn ssh_config_import(
     app: AppHandle,
     state: State<'_, AppState>,

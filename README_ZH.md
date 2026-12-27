@@ -74,21 +74,21 @@ flowchart TB
 | **访问控制** | 私有优先：默认关闭公开注册 + 管理员用户/设备管理界面 | 团队版 |
 | **保险库加密与同步** | 本地 SQLCipher + 客户端 AES-256-GCM E2EE 同步，支持防抖推送与 WebSocket 实时同步 | 云端 E2EE 同步（闭源） |
 | **远程设备吊销** | 内置按设备 JWT/Refresh Token 吊销与实时 WS/SSH 强制下线 | 付费版 |
-| **终端引擎** | `xterm.js`（WebGL + Canvas 回退）、6 套经典主题、内置字体（`JetBrains Mono`、`Source Code Pro`、`Hack`、`Fira Code`、`IBM Plex Mono`）、工具栏字号调整按钮（`A-`/`A+`、`Ctrl/Cmd + =/-/0`）、搜索、可点击链接、长按连发（含 macOS press-and-hold 覆盖与移动端长按连发）、`logout`/`exit` 正常退出自动关闭标签或分屏 | 自研终端渲染器 |
+| **终端引擎** | `xterm.js`（WebGL + Canvas 回退）、7 套主题（6 套经典暗色 + GitHub Light）、可选光标样式（方块 `block` / 下划线 `underline` / 竖线 `bar`，含实时预览与桌面端工具栏快捷切换）、内置字体（`JetBrains Mono`、`Source Code Pro`、`Hack`、`Fira Code`、`IBM Plex Mono`）、工具栏字号调整按钮（`A-`/`A+`、`Ctrl/Cmd + =/-/0`）、搜索、可点击链接、长按连发（含 macOS press-and-hold 覆盖与移动端长按连发）、`logout`/`exit` 正常退出自动关闭标签或分屏 | 自研终端渲染器 |
 | **分屏与广播输入** | 无限层级水平/垂直递归分屏 + 多会话同步广播输入栏 | 付费版 |
-| **本地终端** | 内置桌面端本地 Shell（`portable-pty`，移动端已自动隐藏） | 付费版 |
+| **本地终端** | 内置桌面端本地 Shell（`portable-pty`；已移除 PC 端左侧导航按钮且在移动端自动隐藏） | 付费版 |
 | **SSH 认证** | 密码、Ed25519/RSA/ECDSA 密钥、证书、SSH Agent 转发 | 支持 |
 | **跳板机与代理** | 递归 `ProxyJump` + HTTP CONNECT 与 SOCKS5 代理 | 支持 |
 | **Mosh 支持** | Mosh 会话引导（`mosh-server`）与漫游描述符 | 支持 |
-| **SFTP 客户端** | 原生端双栏本地/远程文件浏览（支持 Android 存储权限与系统文件选择器上传）、网页端远程 SFTP 浏览与上传/下载、显式关闭连接、`chmod` 权限修改、内置文本编辑器 | 付费版 |
+| **SFTP 客户端** | 原生端双栏本地/远程文件浏览（支持 Android 存储权限与系统文件选择器上传）、递归文件与文件夹拖拽上传/下载（原生 OS 拖入、网页端 `webkitGetAsEntry()` 与文件夹选择器、服务端 ZIP 目录打包下载、悬浮拖放下载坞）、显式关闭连接、`chmod` 权限修改、内置文本编辑器 | 付费版 |
 | **端口转发** | 本地（`-L`）、远程（`-R`）、动态 SOCKS5（`-D`），含实时收发流量统计 | 付费版 |
 | **代码片段与批量执行** | 支持 `{{var}}` 占位符变量与多主机并发批量执行抽屉 | 付费版 |
 | **SSH Config 兼容** | 导入与导出标准 `~/.ssh/config` | 支持 |
 | **多语言支持 (i18n)** | 内置英文（`en`）与简体中文（`zh`），可在设置页及保险库解锁页实时切换（随 E2EE 保险库同步） | 部分支持 |
 | **支持平台** | 浏览器网页版、Linux、Windows、macOS（Apple Silicon 与 Intel）、Android（按架构拆分瘦身 APK + 通用 AAB）、iOS | 桌面端、移动端与网页版 |
 | **自动更新** | 自托管 GitHub Releases 代理（可选 `UPDATER_PROXY_DOWNLOAD`） | 厂商托管 |
-| **移动端体验** | 底部导航栏、紧凑可收起主机分组栏、触控滚动缓冲、双指捏合缩放字号、贴合软键盘顶部的 `Esc`/`Tab`/`Ctrl`/`Alt` 与箭头图标虚拟按键（长按连发不收起键盘） | 支持 |
-| **品牌标识与布局** | Web、桌面端、Android、iOS 与应用内界面统一 Portus 锚点 LOGO；桌面端侧边导航栏与全平台主机分组栏均支持收起/展开并持久化状态 | 支持 |
+| **移动端体验** | 悬浮磨砂胶囊底部导航栏、内嵌分组 **更多 (More)** 中心、紧凑可收起主机分组栏、可删除/清空最近连接历史、触控滚动缓冲、双指捏合缩放字号、贴合软键盘顶部的 `Esc`/`Tab`/`Ctrl`/`Alt` 与箭头图标虚拟按键（长按连发不收起键盘） | 支持 |
+| **品牌标识与布局** | Web、桌面端、Android、iOS 与应用内界面统一 Portus 锚点 LOGO；参照全新设计重构桌面端/网页端/移动端界面布局，支持浅色（Light）、深色（Dark）与跟随系统主题（首帧零闪烁预注入）；桌面端侧边导航栏与横向主机分组筛选卡片（含管理弹窗）均支持收起/展开并持久化状态 | 支持 |
 
 ---
 
@@ -124,7 +124,8 @@ portus/
 │   │   ├── test-i18n.mjs                # 中英文翻译键一致性与占位符插值单元测试
 │   │   ├── test-key-repeat.mjs          # TerminalKeyRepeatController 单元测试
 │   │   ├── test-terminal-ux.mjs         # 移动端虚拟按键长按连发与终端标签/分屏自动关闭单元测试
-│   │   └── test-ui-layout.mjs           # hostGroupsUi 辅助函数与统一品牌图标/清单/Dockerfile 校验测试
+│   │   ├── test-ui-layout.mjs           # hostGroupsUi 辅助函数与统一品牌图标/清单/Dockerfile 校验测试
+│   │   └── test-v027-features.mjs       # 主题/光标辅助函数、SFTP 拖拽工具、CSS 变量与侧边栏校验测试
 │   ├── src/
 │   │   ├── App.tsx
 │   │   ├── index.css
@@ -139,19 +140,20 @@ portus/
 │   │   │   ├── BroadcastBar.tsx         # 多会话终端同步广播输入栏
 │   │   │   ├── CommandPalette.tsx       # Cmd/Ctrl+K 全局搜索（主机、分组、代码片段、隧道）
 │   │   │   ├── HostModal.tsx            # 主机、ProxyJump、HTTP/SOCKS5、认证与协议编辑弹窗
-│   │   │   ├── HostsView.tsx            # 可收起嵌套分组栏/抽屉、标签、置顶主机与连接历史
+│   │   │   ├── HostsView.tsx            # 可收起横向分组与标签筛选卡片、主机卡片与可删除/清空连接历史
 │   │   │   ├── KeychainView.tsx         # SSH 密钥库、Ed25519 生成器与 ssh-copy-id 部署
-│   │   │   ├── MobileNav.tsx            # 触控优先的移动端导航栏
+│   │   │   ├── MobileMoreView.tsx       # 移动端内嵌分组「更多」中心（密钥、同步、主题/语言、会话、关于）
+│   │   │   ├── MobileNav.tsx            # 悬浮磨砂胶囊风格移动端底部导航栏
 │   │   │   ├── PortForwardView.tsx      # -L / -R / -D 隧道管理与实时 TX/RX 字节统计
 │   │   │   ├── PortusLogo.tsx           # 统一内联 SVG Portus 品牌 LOGO 组件
 │   │   │   ├── RemoteEditorModal.tsx    # 内置 SFTP 远程文本编辑器
-│   │   │   ├── SettingsView.tsx         # 语言、主题、内置字体、会话自动锁定、E2EE 同步、改密、设备与更新设置
-│   │   │   ├── SftpView.tsx             # 原生端双栏 / 网页端 SFTP 浏览，支持关闭连接、Android 存储访问、chmod、上传下载与拖拽
-│   │   │   ├── Sidebar.tsx              # 可收起桌面端侧边导航栏（状态持久化）
+│   │   │   ├── SettingsView.tsx         # 语言、浅色/深色/跟随系统主题、光标样式与预览、字体、自动锁定、E2EE 同步、设备与更新设置
+│   │   │   ├── SftpView.tsx             # 原生端双栏 / 网页端 SFTP 浏览，支持递归文件/文件夹拖拽、ZIP 下载与悬浮下载坞
+│   │   │   ├── Sidebar.tsx              # 可收起桌面端侧边导航栏（含主题切换按钮与状态持久化）
 │   │   │   ├── SnippetsView.tsx         # 分组代码片段、{{var}} 参数提示与多主机执行
 │   │   │   ├── SplitPaneTree.tsx        # 递归水平/垂直分屏布局树
 │   │   │   ├── SshConfigModal.tsx       # ~/.ssh/config 导入/导出弹窗
-│   │   │   ├── TerminalWorkspace.tsx    # 多标签终端工作区管理器
+│   │   │   ├── TerminalWorkspace.tsx    # 多标签终端工作区管理器（含光标样式快捷切换按钮）
 │   │   │   ├── TransferQueue.tsx        # 支持断点续传与进度的分块 SFTP 传输队列
 │   │   │   ├── UpdateModal.tsx          # 桌面端应用内更新提示与下载进度弹窗
 │   │   │   ├── VaultGate.tsx            # 主密码解锁、网页版 7 天解锁与登录拉取入口
@@ -163,9 +165,11 @@ portus/
 │   │   ├── lib/
 │   │   │   ├── hostGroupsUi.ts          # 主机分组收起状态持久化与当前筛选摘要纯函数工具
 │   │   │   ├── keyRepeat.ts             # 跨平台终端长按连发回退控制器
+│   │   │   ├── sftpDragDrop.ts          # SFTP 文件/文件夹拖拽载荷、路径清洗、网页端递归遍历与面板命中检测
 │   │   │   ├── tauri.ts                 # 双运行时（Tauri IPC + 浏览器）强类型客户端 API
 │   │   │   ├── terminalStreamHub.ts     # Base64 终端数据流分发中心
 │   │   │   ├── terminalTabs.ts          # 终端分屏树与标签移除纯函数工具
+│   │   │   ├── theme.ts                 # UI 主题（浅色/深色/跟随系统）与终端光标样式归一化、缓存与应用工具
 │   │   │   ├── virtualKeyTouch.ts       # 移动端虚拟按键连发、滑动取消与箭头键映射控制器
 │   │   │   ├── webBackend.ts            # 纯浏览器 E2EE 保险库同步、7 天 Cookie 会话、WebSSH WS、Web SFTP 与批量执行
 │   │   │   └── webCrypto.ts             # 纯 JS @noble Argon2id、HKDF-SHA256 与 AES-256-GCM（HTTP 兼容）
@@ -173,7 +177,7 @@ portus/
 │   │   │   └── usePortusStore.ts        # 全局 Zustand 状态管理
 │   │   ├── themes/
 │   │   │   ├── terminalFonts.ts         # 离线内置字体（JetBrains Mono、Source Code Pro、Hack、Fira Code、IBM Plex Mono）
-│   │   │   └── terminalThemes.ts        # Dracula、Nord、Solarized Dark、One Dark、Tokyo Night、Catppuccin Mocha
+│   │   │   └── terminalThemes.ts        # Dracula、Nord、Solarized Dark、One Dark、Tokyo Night、Catppuccin Mocha、GitHub Light
 │   │   └── types/
 │   │       └── index.ts
 │   └── src-tauri/
@@ -248,7 +252,7 @@ cp .env.example .env
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.6`） |
+| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.7`） |
 | `PORTUS_ENV` | `production` | 运行环境；`production` 下强制校验 `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | 宿主机监听地址；**直接 IP/局域网访问填 `0.0.0.0`**，本机前置 Caddy/Nginx 反代建议填 `127.0.0.1` |
 | `PORT` | `8080` | **宿主机对外映射端口**（默认 `8080`，可按需修改如 `18080`；容器内始终监听 `8080` 并兼听 `$PORT`） |
@@ -443,7 +447,7 @@ JWT_SECRET=$(openssl rand -hex 32) \
    - 若服务端 `ALLOW_PUBLIC_REGISTRATION=false`，公开注册将返回 `403 public registration is disabled by server administrator` 提示，请使用管理员创建的账号通过 **Sign In & Pull** 登录。
 
 4. **Docker 运行报 `sqlite: unable to open database file: out of memory (14)`**
-   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.6` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
+   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.7` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
 
 ---
 

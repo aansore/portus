@@ -22,6 +22,7 @@ import {
   MIN_TERMINAL_FONT_SIZE,
   usePortusStore,
 } from "../store/usePortusStore";
+import { normalizeCursorStyle } from "../lib/theme";
 import { useI18n } from "../i18n";
 import { getTerminalTheme } from "../themes/terminalThemes";
 
@@ -121,6 +122,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
 
     const term = new Terminal({
       cursorBlink: true,
+      cursorStyle: normalizeCursorStyle(initialSettings.cursorStyle),
       allowProposedApi: true,
       scrollback: initialSettings.scrollback,
       fontFamily: initialSettings.fontFamily,
@@ -426,6 +428,15 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
+    const style = normalizeCursorStyle(settings.cursorStyle);
+    if (term.options.cursorStyle !== style) {
+      term.options.cursorStyle = style;
+    }
+  }, [settings.cursorStyle]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
     if (term.options.fontSize !== settings.fontSize) {
       term.options.fontSize = settings.fontSize;
     }
@@ -513,40 +524,58 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
 
   const statusColor =
     session?.status === "connected"
-      ? "bg-emerald-400"
+      ? "bg-emerald-500"
       : session?.status === "reconnecting" || session?.status === "connecting"
         ? "bg-amber-400 animate-pulse"
         : session?.status === "error"
-          ? "bg-rose-400"
-          : "bg-slate-500";
+          ? "bg-rose-500"
+          : "bg-slate-400";
+
+  const isLightCanvas = !themePreset.isDark;
 
   return (
     <div
       onMouseDown={onFocus}
       onTouchStart={onFocus}
-      className={`relative flex h-full w-full flex-col overflow-hidden rounded-lg border transition ${
+      className={`relative flex h-full w-full flex-col overflow-hidden rounded-2xl border transition ${
         isFocused
-          ? "border-sky-500/60 shadow-[0_0_0_1px_rgba(56,189,248,0.2)]"
-          : "border-slate-800/90"
+          ? "border-brand/70 shadow-[0_0_0_1px_rgba(37,99,235,0.22)]"
+          : "border-line"
       }`}
       style={{ backgroundColor: themePreset.uiBg }}
     >
       {/* Pane Mini Toolbar */}
-      <div className="flex h-8 shrink-0 items-center justify-between border-b border-white/10 bg-black/25 px-2.5 text-[11px]">
+      <div
+        className={`flex h-8 shrink-0 items-center justify-between border-b px-3 text-[11px] ${
+          isLightCanvas
+            ? "border-slate-200/90 bg-white/80 text-slate-700"
+            : "border-white/10 bg-black/25 text-slate-200"
+        }`}
+      >
         <div className="flex min-w-0 items-center gap-2">
           <span className={`h-2 w-2 shrink-0 rounded-full ${statusColor}`} />
-          <span className="truncate font-medium text-slate-200">
+          <span className="truncate font-semibold">
             {session?.title || "Terminal"}
           </span>
-          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[9px] uppercase text-slate-300">
+          <span
+            className={`rounded-full px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+              isLightCanvas
+                ? "bg-slate-200/80 text-slate-600"
+                : "bg-white/10 text-slate-300"
+            }`}
+          >
             {session?.protocol ?? "ssh"}
           </span>
           {session?.moshPort && (
-            <span className="hidden font-mono text-[10px] text-amber-300 sm:inline">
+            <span className="hidden font-mono text-[10px] text-amber-500 sm:inline">
               UDP:{session.moshPort}
             </span>
           )}
-          <span className="hidden font-mono text-[9px] uppercase text-slate-500 sm:inline">
+          <span
+            className={`hidden font-mono text-[9px] uppercase sm:inline ${
+              isLightCanvas ? "text-slate-400" : "text-slate-500"
+            }`}
+          >
             {rendererKind}
           </span>
         </div>
@@ -559,7 +588,11 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               setSearchOpen((v) => !v);
             }}
             title={t("terminal.searchPlaceholder")}
-            className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-slate-100"
+            className={`rounded-md p-1 transition ${
+              isLightCanvas
+                ? "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+                : "text-slate-400 hover:bg-white/10 hover:text-slate-100"
+            }`}
           >
             <Search className="h-3.5 w-3.5" />
           </button>
@@ -570,7 +603,11 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               onSplitRight();
             }}
             title={t("terminal.splitRight")}
-            className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-slate-100"
+            className={`rounded-md p-1 transition ${
+              isLightCanvas
+                ? "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+                : "text-slate-400 hover:bg-white/10 hover:text-slate-100"
+            }`}
           >
             <SplitSquareHorizontal className="h-3.5 w-3.5" />
           </button>
@@ -581,7 +618,11 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               onSplitDown();
             }}
             title={t("terminal.splitDown")}
-            className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-slate-100"
+            className={`rounded-md p-1 transition ${
+              isLightCanvas
+                ? "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+                : "text-slate-400 hover:bg-white/10 hover:text-slate-100"
+            }`}
           >
             <SplitSquareVertical className="h-3.5 w-3.5" />
           </button>
@@ -592,7 +633,11 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               onClose();
             }}
             title={t("terminal.closePane")}
-            className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+            className={`rounded-md p-1 transition ${
+              isLightCanvas
+                ? "text-slate-500 hover:bg-rose-500/15 hover:text-rose-600"
+                : "text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+            }`}
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -601,7 +646,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
 
       {/* Search Overlay */}
       {searchOpen && (
-        <div className="absolute right-3 top-10 z-20 flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111622] px-2.5 py-1.5 shadow-xl">
+        <div className="absolute right-3 top-10 z-20 flex items-center gap-1.5 rounded-xl border border-line bg-surface/95 px-2.5 py-1.5 shadow-card backdrop-blur-md">
           <input
             type="text"
             autoFocus
@@ -624,15 +669,15 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               }
             }}
             placeholder={t("terminal.searchPlaceholder")}
-            className="w-36 bg-transparent text-xs text-slate-100 placeholder-slate-500 outline-none sm:w-44"
+            className="w-36 bg-transparent text-xs text-ink placeholder-ink-muted outline-none sm:w-44"
           />
           <button
             type="button"
             onClick={() => setCaseSensitive((v) => !v)}
-            className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+            className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
               caseSensitive
-                ? "bg-sky-500/25 text-sky-300"
-                : "text-slate-400 hover:bg-slate-800"
+                ? "bg-brand-soft text-brand-text"
+                : "text-ink-muted hover:bg-surface-hover"
             }`}
             title={t("terminal.caseSensitive")}
           >
@@ -641,10 +686,10 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
           <button
             type="button"
             onClick={() => setRegexSearch((v) => !v)}
-            className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+            className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
               regexSearch
-                ? "bg-sky-500/25 text-sky-300"
-                : "text-slate-400 hover:bg-slate-800"
+                ? "bg-brand-soft text-brand-text"
+                : "text-ink-muted hover:bg-surface-hover"
             }`}
             title={t("terminal.regex")}
           >
@@ -653,7 +698,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
           <button
             type="button"
             onClick={() => runSearch("prev")}
-            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            className="rounded-md p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
             title={t("terminal.prevMatch")}
           >
             <ChevronUp className="h-3.5 w-3.5" />
@@ -661,7 +706,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
           <button
             type="button"
             onClick={() => runSearch("next")}
-            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            className="rounded-md p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
             title={t("terminal.nextMatch")}
           >
             <ChevronDown className="h-3.5 w-3.5" />
@@ -672,7 +717,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               setSearchOpen(false);
               termRef.current?.focus();
             }}
-            className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            className="rounded-md p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
           >
             <X className="h-3.5 w-3.5" />
           </button>

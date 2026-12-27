@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   Activity,
+  ChevronLeft,
   Edit3,
   Info,
   Network,
@@ -36,6 +37,7 @@ export const PortForwardView: React.FC = () => {
   const deleteTunnel = usePortusStore((s) => s.deleteTunnel);
   const startTunnel = usePortusStore((s) => s.startTunnel);
   const stopTunnel = usePortusStore((s) => s.stopTunnel);
+  const setActiveSection = usePortusStore((s) => s.setActiveSection);
   const pushToast = usePortusStore((s) => s.pushToast);
 
   const isTauri = isTauriRuntime();
@@ -123,164 +125,178 @@ export const PortForwardView: React.FC = () => {
   const hostMap = new Map(hosts.map((h) => [h.id, h]));
 
   return (
-    <div className="h-full overflow-y-auto p-4 sm:p-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-base font-semibold text-slate-100">
-            {t("tunnels.pageTitle")}
-          </h1>
-          <p className="mt-0.5 text-xs text-slate-400">
-            {t("tunnels.pageSubtitle")}
-          </p>
+    <div className="pt-safe h-full overflow-y-auto bg-canvas px-4 pb-28 pt-3 sm:p-6">
+      <div className="mx-auto max-w-5xl space-y-5">
+        {/* Mobile Back Pill */}
+        <div className="flex items-center md:hidden">
+          <button
+            type="button"
+            onClick={() => setActiveSection("more")}
+            className="flex h-9 items-center gap-1 rounded-full border border-line bg-surface px-3 text-xs font-semibold text-ink shadow-card"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            <span>{t("nav.more")}</span>
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => openEditor(null)}
-          className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {t("tunnels.newRuleBtn")}
-        </button>
-      </div>
-
-      {!isTauri && (
-        <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3.5 text-xs text-sky-200">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <span className="font-semibold">{t("tunnels.webNoteBold")}</span>{" "}
-            {t("tunnels.webNoteDetail")}
-          </div>
-        </div>
-      )}
-
-      <div className="mt-6 space-y-3">
-        {tunnels.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-800 bg-[#111622]/50 py-12 text-center">
-            <Network className="mx-auto h-8 w-8 text-slate-600" />
-            <p className="mt-2 text-sm font-medium text-slate-300">
-              {t("tunnels.emptyTitle")}
+            <h1 className="text-[28px] font-bold leading-tight tracking-tight text-ink md:text-xl">
+              {t("tunnels.pageTitle")}
+            </h1>
+            <p className="mt-0.5 text-xs text-ink-secondary">
+              {t("tunnels.pageSubtitle")}
             </p>
           </div>
-        ) : (
-          tunnels.map((rule) => {
-            const stats = tunnelStats[rule.id];
-            const active = Boolean(stats?.active);
-            const host = hostMap.get(rule.hostId);
-            const flagLabel =
-              rule.forwardType === "local"
-                ? "-L"
-                : rule.forwardType === "remote"
-                  ? "-R"
-                  : "-D SOCKS5";
 
-            return (
-              <div
-                key={rule.id}
-                className="flex flex-col justify-between gap-4 rounded-xl border border-slate-800/90 bg-[#111622] p-4 sm:flex-row sm:items-center"
-              >
-                <div className="min-w-0 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={`h-2.5 w-2.5 rounded-full ${
-                        active ? "bg-emerald-400" : "bg-slate-600"
-                      }`}
-                    />
-                    <span className="text-sm font-semibold text-slate-100">
-                      {rule.name}
-                    </span>
-                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sky-300">
-                      {flagLabel}
-                    </span>
-                    {host && (
-                      <span className="text-xs text-slate-400">
-                        {t("hosts.viaJump", { name: host.name })}
+          <button
+            type="button"
+            onClick={() => openEditor(null)}
+            className="flex shrink-0 items-center justify-center gap-1.5 rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white shadow-card hover:bg-brand-hover"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t("tunnels.newRuleBtn")}</span>
+          </button>
+        </div>
+
+        {!isTauri && (
+          <div className="flex items-start gap-2.5 rounded-2xl border border-brand/30 bg-brand-soft p-3.5 text-xs text-brand-text">
+            <Info className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <span className="font-semibold">{t("tunnels.webNoteBold")}</span>{" "}
+              {t("tunnels.webNoteDetail")}
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-3">
+          {tunnels.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-line-strong bg-surface/60 py-14 text-center">
+              <Network className="mx-auto h-9 w-9 text-ink-muted" />
+              <p className="mt-3 text-sm font-semibold text-ink">
+                {t("tunnels.emptyTitle")}
+              </p>
+            </div>
+          ) : (
+            tunnels.map((rule) => {
+              const stats = tunnelStats[rule.id];
+              const active = Boolean(stats?.active);
+              const host = hostMap.get(rule.hostId);
+              const flagLabel =
+                rule.forwardType === "local"
+                  ? "-L"
+                  : rule.forwardType === "remote"
+                    ? "-R"
+                    : "-D SOCKS5";
+
+              return (
+                <div
+                  key={rule.id}
+                  className="flex flex-col justify-between gap-4 rounded-2xl border border-line bg-surface p-4 shadow-card sm:flex-row sm:items-center"
+                >
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`h-2.5 w-2.5 rounded-full ${
+                          active ? "bg-emerald-500" : "bg-ink-muted/40"
+                        }`}
+                      />
+                      <span className="text-[15px] font-bold text-ink">
+                        {rule.name}
                       </span>
-                    )}
-                  </div>
-
-                  <div className="font-mono text-xs tabular-nums text-slate-300">
-                    {rule.bindAddress}:{rule.bindPort}
-                    {rule.forwardType !== "dynamic" &&
-                      ` → ${rule.targetHost}:${rule.targetPort}`}
-                  </div>
-
-                  {stats && (
-                    <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] tabular-nums text-slate-400">
-                      <span className="flex items-center gap-1">
-                        <Activity className="h-3 w-3 text-emerald-400" />
-                        {t("tunnels.activeConn", {
-                          count: stats.activeConnections,
-                        })}
+                      <span className="rounded-full bg-brand-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-brand-text">
+                        {flagLabel}
                       </span>
-                      <span>TX: {formatBytes(stats.bytesTx)}</span>
-                      <span>RX: {formatBytes(stats.bytesRx)}</span>
-                      {stats.error && (
-                        <span className="text-rose-400">{stats.error}</span>
+                      {host && (
+                        <span className="text-xs text-ink-secondary">
+                          {t("hosts.viaJump", { name: host.name })}
+                        </span>
                       )}
                     </div>
-                  )}
-                </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={togglingId === rule.id || (!isTauri && !active)}
-                    onClick={() => void handleToggle(rule, active)}
-                    title={
-                      !isTauri && !active
-                        ? t("tunnels.nativeOnlyTip")
-                        : undefined
-                    }
-                    className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-                      active
-                        ? "bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
-                        : "bg-emerald-600 text-white hover:bg-emerald-500"
-                    } disabled:cursor-not-allowed disabled:opacity-45`}
-                  >
-                    {active ? (
-                      <>
-                        <Square className="h-3.5 w-3.5" />
-                        {t("tunnels.stop")}
-                      </>
-                    ) : (
-                      <>
-                        <Play className="h-3.5 w-3.5" />
-                        {t("tunnels.start")}
-                      </>
+                    <div className="font-mono text-xs tabular-nums text-ink-secondary">
+                      {rule.bindAddress}:{rule.bindPort}
+                      {rule.forwardType !== "dynamic" &&
+                        ` → ${rule.targetHost}:${rule.targetPort}`}
+                    </div>
+
+                    {stats && (
+                      <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] tabular-nums text-ink-muted">
+                        <span className="flex items-center gap-1">
+                          <Activity className="h-3 w-3 text-emerald-500" />
+                          {t("tunnels.activeConn", {
+                            count: stats.activeConnections,
+                          })}
+                        </span>
+                        <span>TX: {formatBytes(stats.bytesTx)}</span>
+                        <span>RX: {formatBytes(stats.bytesRx)}</span>
+                        {stats.error && (
+                          <span className="text-rose-500">{stats.error}</span>
+                        )}
+                      </div>
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openEditor(rule)}
-                    className="rounded-lg border border-slate-700 p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                    title={t("tunnels.editRuleTitle")}
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void deleteTunnel(rule.id)}
-                    className="rounded-lg border border-slate-700 p-2 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
-                    title={t("tunnels.deleteRuleTitle")}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={togglingId === rule.id || (!isTauri && !active)}
+                      onClick={() => void handleToggle(rule, active)}
+                      title={
+                        !isTauri && !active
+                          ? t("tunnels.nativeOnlyTip")
+                          : undefined
+                      }
+                      className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition ${
+                        active
+                          ? "bg-rose-500/15 text-rose-600 hover:bg-rose-500/25 dark:text-rose-300"
+                          : "bg-emerald-600 text-white hover:bg-emerald-500"
+                      } disabled:cursor-not-allowed disabled:opacity-45`}
+                    >
+                      {active ? (
+                        <>
+                          <Square className="h-3.5 w-3.5" />
+                          <span>{t("tunnels.stop")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="h-3.5 w-3.5" />
+                          <span>{t("tunnels.start")}</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditor(rule)}
+                      className="rounded-full border border-line bg-surface-muted p-2 text-ink-secondary hover:bg-surface-hover hover:text-ink"
+                      title={t("tunnels.editRuleTitle")}
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void deleteTunnel(rule.id)}
+                      className="rounded-full border border-line bg-surface-muted p-2 text-ink-secondary hover:bg-rose-500/12 hover:text-rose-500"
+                      title={t("tunnels.deleteRuleTitle")}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            );
-          })
-        )}
+              );
+            })
+          )}
+        </div>
       </div>
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
           <form
             onSubmit={handleSave}
-            className="w-full max-w-lg rounded-xl border border-slate-700 bg-[#111622] p-5 shadow-2xl"
+            className="w-full max-w-lg rounded-2xl border border-line bg-surface p-5 shadow-card"
           >
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h2 className="text-sm font-semibold text-slate-100">
+            <div className="flex items-center justify-between border-b border-line pb-3">
+              <h2 className="text-sm font-bold text-ink">
                 {editing
                   ? t("tunnels.editModalTitle")
                   : t("tunnels.createModalTitle")}
@@ -288,7 +304,7 @@ export const PortForwardView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800"
+                className="rounded-lg p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -297,7 +313,7 @@ export const PortForwardView: React.FC = () => {
             <div className="mt-4 space-y-3">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-ink-secondary">
                     {t("tunnels.ruleNameReq")}
                   </label>
                   <input
@@ -305,17 +321,17 @@ export const PortForwardView: React.FC = () => {
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Prod Postgres"
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                    className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 text-xs text-ink outline-none focus:border-brand"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-ink-secondary">
                     {t("tunnels.sshHostReq")}
                   </label>
                   <select
                     value={hostId}
                     onChange={(e) => setHostId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                    className="w-full rounded-xl border border-line bg-surface-muted px-2.5 py-2 text-xs text-ink outline-none focus:border-brand"
                   >
                     <option value="">{t("tunnels.chooseHost")}</option>
                     {hosts.map((h) => (
@@ -328,7 +344,7 @@ export const PortForwardView: React.FC = () => {
               </div>
 
               <div>
-                <label className="mb-1 block text-xs text-slate-300">
+                <label className="mb-1 block text-xs font-medium text-ink-secondary">
                   {t("tunnels.forwardMode")}
                 </label>
                 <div className="grid grid-cols-3 gap-2">
@@ -343,10 +359,10 @@ export const PortForwardView: React.FC = () => {
                       key={m.id}
                       type="button"
                       onClick={() => setForwardType(m.id)}
-                      className={`rounded-lg border py-1.5 text-xs font-medium transition ${
+                      className={`rounded-full border py-1.5 text-xs font-semibold transition ${
                         forwardType === m.id
-                          ? "border-sky-500 bg-sky-500/15 text-sky-300"
-                          : "border-slate-800 bg-[#0b0e14] text-slate-400"
+                          ? "border-brand bg-brand-soft text-brand-text"
+                          : "border-line bg-surface-muted text-ink-secondary"
                       }`}
                     >
                       {m.label}
@@ -357,25 +373,25 @@ export const PortForwardView: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-ink-secondary">
                     {t("tunnels.bindAddress")}
                   </label>
                   <input
                     type="text"
                     value={bindAddress}
                     onChange={(e) => setBindAddress(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+                    className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 font-mono text-xs text-ink outline-none focus:border-brand"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-ink-secondary">
                     {t("tunnels.bindPort")}
                   </label>
                   <input
                     type="number"
                     value={bindPort}
                     onChange={(e) => setBindPort(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+                    className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 font-mono text-xs text-ink outline-none focus:border-brand"
                   />
                 </div>
               </div>
@@ -383,38 +399,38 @@ export const PortForwardView: React.FC = () => {
               {forwardType !== "dynamic" && (
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="mb-1 block text-xs text-slate-300">
+                    <label className="mb-1 block text-xs font-medium text-ink-secondary">
                       {t("tunnels.targetHost")}
                     </label>
                     <input
                       type="text"
                       value={targetHost}
                       onChange={(e) => setTargetHost(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+                      className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 font-mono text-xs text-ink outline-none focus:border-brand"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs text-slate-300">
+                    <label className="mb-1 block text-xs font-medium text-ink-secondary">
                       {t("tunnels.targetPort")}
                     </label>
                     <input
                       type="number"
                       value={targetPort}
                       onChange={(e) => setTargetPort(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+                      className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 font-mono text-xs text-ink outline-none focus:border-brand"
                     />
                   </div>
                 </div>
               )}
 
-              <label className="flex items-center gap-2 text-xs text-slate-300">
+              <label className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
                 <input
                   type="checkbox"
                   checked={autoStart}
                   onChange={(e) => setAutoStart(e.target.checked)}
-                  className="accent-sky-500"
+                  className="accent-blue-600"
                 />
-                {t("tunnels.autoStart")}
+                <span>{t("tunnels.autoStart")}</span>
               </label>
             </div>
 
@@ -422,14 +438,14 @@ export const PortForwardView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
+                className="rounded-full border border-line bg-surface-muted px-4 py-1.5 text-xs font-semibold text-ink-secondary"
               >
                 {t("common.cancel")}
               </button>
               <button
                 type="submit"
                 disabled={!name.trim() || !hostId}
-                className="rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                className="rounded-full bg-brand px-4 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
               >
                 {t("tunnels.saveRule")}
               </button>

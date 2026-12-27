@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ChevronLeft,
+  Code2,
+  FolderSync,
   Keyboard,
   Plus,
   Radio,
@@ -12,13 +15,14 @@ import {
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { isTauriRuntime } from "../lib/tauri";
+import { normalizeCursorStyle } from "../lib/theme";
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
   usePortusStore,
 } from "../store/usePortusStore";
-import type { SplitDirection, SplitPaneNode } from "../types";
+import type { SplitDirection, SplitPaneNode, TerminalCursorStyle } from "../types";
 import { BroadcastBar } from "./BroadcastBar";
 import { SplitPaneTree } from "./SplitPaneTree";
 import { VirtualKeyboardBar } from "./VirtualKeyboardBar";
@@ -36,6 +40,13 @@ function findSessionIdForPane(
   );
 }
 
+const CURSOR_STYLE_CYCLE: TerminalCursorStyle[] = ["block", "underline", "bar"];
+const CURSOR_STYLE_GLYPH: Record<TerminalCursorStyle, string> = {
+  block: "█",
+  underline: "▁",
+  bar: "│",
+};
+
 interface TerminalWorkspaceProps {
   keyboardOpen?: boolean;
 }
@@ -48,12 +59,19 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   const tabs = usePortusStore((s) => s.tabs);
   const activeTabId = usePortusStore((s) => s.activeTabId);
   const hosts = usePortusStore((s) => s.hosts);
+  const sessions = usePortusStore((s) => s.sessions);
   const platform = usePortusStore((s) => s.platform);
   const fontSize = usePortusStore((s) => s.settings.fontSize);
+  const cursorStyle = normalizeCursorStyle(
+    usePortusStore((s) => s.settings.cursorStyle)
+  );
   const setFontSize = usePortusStore((s) => s.setFontSize);
+  const setCursorStyle = usePortusStore((s) => s.setCursorStyle);
   const broadcastEnabled = usePortusStore((s) => s.broadcastEnabled);
   const setBroadcastEnabled = usePortusStore((s) => s.setBroadcastEnabled);
   const setActiveTab = usePortusStore((s) => s.setActiveTab);
+  const setActiveSection = usePortusStore((s) => s.setActiveSection);
+  const openHostInSftp = usePortusStore((s) => s.openHostInSftp);
   const focusPane = usePortusStore((s) => s.focusPane);
   const updateSplitRatio = usePortusStore((s) => s.updateSplitRatio);
   const closePane = usePortusStore((s) => s.closePane);
@@ -148,6 +166,21 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
     return findSessionIdForPane(activeTab.root, activeTab.focusedPaneId);
   }, [activeTab]);
 
+  const focusedSession = focusedSessionId ? sessions[focusedSessionId] : null;
+
+  const cycleCursorStyle = () => {
+    const idx = CURSOR_STYLE_CYCLE.indexOf(cursorStyle);
+    const next = CURSOR_STYLE_CYCLE[(idx + 1) % CURSOR_STYLE_CYCLE.length];
+    void setCursorStyle(next);
+  };
+
+  const cursorLabel =
+    cursorStyle === "underline"
+      ? t("settings.cursorUnderline")
+      : cursorStyle === "bar"
+        ? t("settings.cursorBar")
+        : t("settings.cursorBlock");
+
   const handleOpenSplitPicker = (
     tabId: string,
     paneId: string,
@@ -191,32 +224,112 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
     );
   };
 
+  const handleQuickSftp = () => {
+    if (focusedSession?.hostId) {
+      openHostInSftp(focusedSession.hostId);
+    } else {
+      setActiveSection("sftp");
+    }
+  };
+
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[#0b0e14]">
-      {/* Tab Bar */}
-      <div className="flex h-10 shrink-0 items-center justify-between border-b border-slate-800/80 bg-[#0e131d] px-2">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pr-2">
+    <div
+      className={`flex h-full flex-col overflow-hidden bg-canvas ${
+        !keyboardOpen ? "pb-[72px] md:pb-0" : ""
+      }`}
+    >
+      {/* Mobile Header (Image 3, hidden when soft keyboard is open) */}
+      {!keyboardOpen && (
+        <div className="pt-safe flex shrink-0 items-center justify-between gap-2 px-3 pb-2 pt-2 md:hidden">
+          <button
+            type="button"
+            onClick={() => setActiveSection("hosts")}
+            className="flex shrink-0 items-center gap-1 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink shadow-card transition active:scale-95"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+            <span>{t("nav.hosts")}</span>
+          </button>
+
+          <div className="min-w-0 flex-1 text-center">
+            <div className="truncate text-sm font-bold text-ink">
+              {activeTab?.title ?? t("nav.terminal")}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1 rounded-full border border-line bg-surface p-1 shadow-card">
+            <button
+              type="button"
+              onClick={handleQuickSftp}
+              title={t("nav.sftp")}
+              aria-label={t("nav.sftp")}
+              className="rounded-full p-1.5 text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
+            >
+              <FolderSync className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowVkbOverride(!showVirtualKeyboard)}
+              title={t("terminal.toggleVkb")}
+              aria-label={t("terminal.toggleVkb")}
+              className={`rounded-full p-1.5 transition ${
+                showVirtualKeyboard
+                  ? "bg-brand-soft text-brand-text"
+                  : "text-ink-secondary hover:bg-surface-hover hover:text-ink"
+              }`}
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection("snippets")}
+              title={t("nav.snippets")}
+              aria-label={t("nav.snippets")}
+              className="rounded-full p-1.5 text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
+            >
+              <Code2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Pill Tab Bar & Controls */}
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-line bg-sidebar px-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-2">
           {tabs.map((tab) => {
             const active = tab.id === activeTab?.id;
+            const tabSessionId = findSessionIdForPane(
+              tab.root,
+              tab.focusedPaneId
+            );
+            const tabSession = tabSessionId ? sessions[tabSessionId] : null;
+            const dotClass =
+              tabSession?.status === "connected"
+                ? "bg-emerald-500"
+                : tabSession?.status === "connecting" ||
+                    tabSession?.status === "reconnecting"
+                  ? "bg-amber-400 animate-pulse"
+                  : tabSession?.status === "error"
+                    ? "bg-rose-500"
+                    : "bg-ink-muted";
             return (
               <div
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`group flex h-8 max-w-[190px] shrink-0 cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-xs transition ${
+                className={`group flex h-8 max-w-[190px] shrink-0 cursor-pointer items-center gap-2 rounded-full border px-3 text-xs transition ${
                   active
-                    ? "border-slate-700 bg-[#161c2c] text-slate-100"
-                    : "border-transparent text-slate-400 hover:bg-[#141b29] hover:text-slate-200"
+                    ? "border-brand/40 bg-brand-soft text-brand-text shadow-sm"
+                    : "border-transparent bg-surface-muted/70 text-ink-secondary hover:bg-surface-hover hover:text-ink"
                 }`}
               >
-                <TerminalSquare className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                <span className="truncate font-medium">{tab.title}</span>
+                <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
+                <span className="truncate font-semibold">{tab.title}</span>
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     void closeTab(tab.id);
                   }}
-                  className="ml-auto rounded p-0.5 text-slate-500 hover:bg-slate-700 hover:text-slate-200"
+                  className="ml-auto rounded-full p-0.5 text-ink-muted hover:bg-surface hover:text-ink"
                   title={t("terminal.closeTab")}
                 >
                   <X className="h-3 w-3" />
@@ -231,7 +344,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
               setSplitTarget(null);
               setHostPickerOpen(true);
             }}
-            className="flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-slate-400 transition hover:bg-[#161c2c] hover:text-slate-100"
+            className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-line bg-surface px-2.5 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
             title={t("terminal.newTabTitle")}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -240,10 +353,10 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
         </div>
 
         {/* Workspace Controls */}
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1.5">
           <div
             ref={fontControlsRef}
-            className="flex shrink-0 items-center rounded-md border border-slate-800 bg-[#111622] p-0.5"
+            className="flex shrink-0 items-center rounded-full border border-line bg-surface p-0.5 shadow-sm"
           >
             <button
               type="button"
@@ -257,7 +370,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
               }}
               title={t("terminal.decFont")}
               aria-label={t("terminal.decFontAria")}
-              className="portus-vkb-key rounded px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
+              className="portus-vkb-key rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary transition hover:bg-surface-hover hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent"
             >
               A-
             </button>
@@ -274,7 +387,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                 size: DEFAULT_TERMINAL_FONT_SIZE,
               })}
               aria-label={t("terminal.resetFontAria")}
-              className="portus-vkb-key tabular-nums rounded px-1.5 py-0.5 font-mono text-[10px] text-slate-400 transition hover:bg-slate-800 hover:text-slate-100"
+              className="portus-vkb-key tabular-nums rounded-full px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-muted transition hover:bg-surface-hover hover:text-ink"
             >
               {fontSize}px
             </button>
@@ -290,11 +403,24 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
               }}
               title={t("terminal.incFont")}
               aria-label={t("terminal.incFontAria")}
-              className="portus-vkb-key rounded px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-35 disabled:hover:bg-transparent"
+              className="portus-vkb-key rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary transition hover:bg-surface-hover hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent"
             >
               A+
             </button>
           </div>
+
+          {/* Cursor Style quick-cycle button (desktop/tablet) */}
+          <button
+            type="button"
+            tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={cycleCursorStyle}
+            title={`${t("settings.cursorStyle")}: ${cursorLabel}`}
+            aria-label={`${t("settings.cursorStyle")}: ${cursorLabel}`}
+            className="hidden h-7 min-w-[28px] items-center justify-center rounded-full border border-line bg-surface px-2 font-mono text-xs font-bold text-brand-text shadow-sm transition hover:bg-surface-hover sm:inline-flex"
+          >
+            {CURSOR_STYLE_GLYPH[cursorStyle]}
+          </button>
 
           {activeTab && (
             <>
@@ -308,7 +434,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                   )
                 }
                 title={t("terminal.splitRight")}
-                className="hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 sm:inline-flex"
+                className="hidden rounded-full p-1.5 text-ink-secondary hover:bg-surface-hover hover:text-ink sm:inline-flex"
               >
                 <SplitSquareHorizontal className="h-4 w-4" />
               </button>
@@ -322,7 +448,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                   )
                 }
                 title={t("terminal.splitDown")}
-                className="hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 sm:inline-flex"
+                className="hidden rounded-full p-1.5 text-ink-secondary hover:bg-surface-hover hover:text-ink sm:inline-flex"
               >
                 <SplitSquareVertical className="h-4 w-4" />
               </button>
@@ -333,10 +459,10 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
             type="button"
             onClick={() => setBroadcastEnabled(!broadcastEnabled)}
             title={t("terminal.broadcastTitle")}
-            className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold transition ${
               broadcastEnabled
-                ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
-                : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                ? "bg-amber-500/15 text-amber-600 ring-1 ring-amber-500/40 dark:text-amber-300"
+                : "text-ink-secondary hover:bg-surface-hover hover:text-ink"
             }`}
           >
             <Radio className="h-3.5 w-3.5" />
@@ -347,10 +473,10 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
             type="button"
             onClick={() => setShowVkbOverride(!showVirtualKeyboard)}
             title={t("terminal.toggleVkb")}
-            className={`rounded-md p-1.5 transition ${
+            className={`hidden rounded-full p-1.5 transition md:inline-flex ${
               showVirtualKeyboard
-                ? "bg-sky-500/20 text-sky-300"
-                : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                ? "bg-brand-soft text-brand-text"
+                : "text-ink-secondary hover:bg-surface-hover hover:text-ink"
             }`}
           >
             <Keyboard className="h-4 w-4" />
@@ -361,24 +487,26 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
       <BroadcastBar />
 
       {/* Active Split-Pane Canvas */}
-      <div className="relative min-h-0 flex-1 p-1.5">
+      <div className="relative min-h-0 flex-1 p-2">
         {tabs.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-[#111622]/40 p-6 text-center">
-            <TerminalSquare className="h-10 w-10 text-slate-600" />
-            <h3 className="mt-3 text-sm font-semibold text-slate-200">
+          <div className="flex h-full flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/60 p-6 text-center">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-soft text-brand-text">
+              <TerminalSquare className="h-7 w-7" />
+            </div>
+            <h3 className="mt-4 text-base font-bold text-ink">
               {t("terminal.noActiveSessions")}
             </h3>
-            <p className="mt-1 max-w-sm text-xs text-slate-400">
+            <p className="mt-1 max-w-sm text-xs text-ink-secondary">
               {canUseLocalTerminal
                 ? t("terminal.emptyDesktop")
                 : t("terminal.emptyRemoteOnly")}
             </p>
-            <div className="mt-4 flex flex-wrap justify-center gap-2.5">
+            <div className="mt-5 flex flex-wrap justify-center gap-2.5">
               {canUseLocalTerminal && (
                 <button
                   type="button"
                   onClick={() => void openLocalTerminal()}
-                  className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+                  className="flex items-center gap-1.5 rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-brand-hover"
                 >
                   <Terminal className="h-3.5 w-3.5" />
                   {t("nav.localTerminal")}
@@ -387,10 +515,10 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setHostPickerOpen(true)}
-                className={`flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold ${
+                className={`flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold transition ${
                   canUseLocalTerminal
-                    ? "border border-slate-700 bg-[#161c2c] font-medium text-slate-200 hover:bg-[#1d2538]"
-                    : "bg-sky-600 text-white hover:bg-sky-500"
+                    ? "border border-line-strong bg-surface text-ink hover:bg-surface-hover"
+                    : "bg-brand text-white shadow-sm hover:bg-brand-hover"
                 }`}
               >
                 <Server className="h-3.5 w-3.5" />
@@ -459,18 +587,18 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
       {/* Quick Host / Local Shell Picker Modal for New Tab or Split */}
       {hostPickerOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70"
           onClick={() => {
             setHostPickerOpen(false);
             setSplitTarget(null);
           }}
         >
           <div
-            className="w-full max-w-md overflow-hidden rounded-xl border border-slate-700/70 bg-[#111622] shadow-2xl"
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-surface shadow-card"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
-              <h3 className="text-sm font-semibold text-slate-100">
+            <div className="flex items-center justify-between border-b border-line px-4 py-3">
+              <h3 className="text-sm font-bold text-ink">
                 {splitTarget
                   ? t("terminal.splitPaneTitle", {
                       dir:
@@ -486,24 +614,24 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                   setHostPickerOpen(false);
                   setSplitTarget(null);
                 }}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800"
+                className="rounded-lg p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="max-h-80 space-y-1.5 overflow-y-auto p-3">
+            <div className="max-h-80 space-y-2 overflow-y-auto p-3">
               {canUseLocalTerminal && (
                 <button
                   type="button"
                   onClick={() => void handlePickLocal()}
-                  className="flex w-full items-center gap-3 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2.5 text-left transition hover:bg-sky-500/20"
+                  className="flex w-full items-center gap-3 rounded-xl border border-brand/30 bg-brand-soft px-3.5 py-2.5 text-left transition hover:opacity-90"
                 >
-                  <Terminal className="h-4 w-4 text-sky-400" />
+                  <Terminal className="h-4 w-4 text-brand-text" />
                   <div>
-                    <div className="text-xs font-semibold text-sky-200">
+                    <div className="text-xs font-semibold text-brand-text">
                       {t("terminal.localPtyTitle")}
                     </div>
-                    <div className="text-[11px] text-sky-300/70">
+                    <div className="text-[11px] text-ink-secondary">
                       {t("terminal.localPtyDesc")}
                     </div>
                   </div>
@@ -515,17 +643,17 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                   key={h.id}
                   type="button"
                   onClick={() => void handlePickHost(h.id)}
-                  className="flex w-full items-center justify-between rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2.5 text-left transition hover:border-slate-700 hover:bg-[#161c2c]"
+                  className="flex w-full items-center justify-between rounded-xl border border-line bg-surface-muted/70 px-3.5 py-2.5 text-left transition hover:border-line-strong hover:bg-surface-hover"
                 >
                   <div className="min-w-0">
-                    <div className="truncate text-xs font-medium text-slate-100">
+                    <div className="truncate text-xs font-semibold text-ink">
                       {h.name}
                     </div>
-                    <div className="truncate font-mono text-[11px] text-slate-400">
+                    <div className="truncate font-mono text-[11px] text-ink-secondary">
                       {h.username}@{h.hostname}:{h.port}
                     </div>
                   </div>
-                  <span className="ml-2 shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-300">
+                  <span className="ml-2 shrink-0 rounded-full bg-surface px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-ink-secondary">
                     {h.protocol}
                   </span>
                 </button>

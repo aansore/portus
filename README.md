@@ -74,21 +74,21 @@ flowchart TB
 | **Access Control** | Private-first: closed public registration + Admin User/Device Management UI | Team plans |
 | **Vault Encryption & Sync** | Local SQLCipher + client-side AES-256-GCM E2EE sync with debounced push & WebSocket live sync | Cloud E2EE sync (proprietary) |
 | **Remote Device Revocation** | Built-in per-device JWT/refresh & live WS/SSH invalidation | Paid plans |
-| **Terminal Engine** | `xterm.js` (WebGL + Canvas fallback), 6 classic themes, bundled fonts (`JetBrains Mono`, `Source Code Pro`, `Hack`, `Fira Code`, `IBM Plex Mono`), toolbar font-size buttons (`A-`/`A+`, `Ctrl/Cmd + =/-/0`), search, clickable links, long-press key repeat (incl. macOS press-and-hold override & mobile hold-to-repeat), auto-closing tabs/panes on normal `logout`/`exit` | Custom terminal renderer |
+| **Terminal Engine** | `xterm.js` (WebGL + Canvas fallback), 7 themes (6 classic dark + GitHub Light), selectable cursor style (`block` / `underline` / `bar` with live preview & quick-cycle toolbar button), bundled fonts (`JetBrains Mono`, `Source Code Pro`, `Hack`, `Fira Code`, `IBM Plex Mono`), toolbar font-size buttons (`A-`/`A+`, `Ctrl/Cmd + =/-/0`), search, clickable links, long-press key repeat (incl. macOS press-and-hold override & mobile hold-to-repeat), auto-closing tabs/panes on normal `logout`/`exit` | Custom terminal renderer |
 | **Split Panes & Broadcast** | Unlimited recursive horizontal/vertical splits + multi-session broadcast bar | Paid plans |
-| **Local Terminal** | Built-in desktop local shell (`portable-pty`; automatically hidden on mobile devices) | Paid plans |
+| **Local Terminal** | Built-in desktop local shell (`portable-pty`; PC left sidebar shortcut removed and hidden on mobile devices) | Paid plans |
 | **SSH Authentication** | Password, Ed25519/RSA/ECDSA keys, certificates, SSH agent forwarding | Yes |
 | **Jump Hosts & Proxies** | Recursive `ProxyJump` + HTTP CONNECT & SOCKS5 proxy support | Yes |
 | **Mosh Support** | Mosh session bootstrap (`mosh-server`) & roaming descriptor | Yes |
-| **SFTP Client** | Dual-pane local/remote browser (native, with Android storage permissions & system file picker upload), remote SFTP browser + upload/download (Web), explicit disconnect/close, `chmod`, inline text editor | Paid plans |
+| **SFTP Client** | Dual-pane local/remote browser (native, with Android storage permissions & system file picker upload), recursive file & folder drag-and-drop upload/download (native OS drop, Web `webkitGetAsEntry()` & folder picker, server ZIP directory download, floating drop-to-download dock), explicit disconnect/close, `chmod`, inline text editor | Paid plans |
 | **Port Forwarding** | Local (`-L`), Remote (`-R`), Dynamic SOCKS5 (`-D`) with live TX/RX stats | Paid plans |
 | **Snippets & Batch Exec** | Parameterized `{{var}}` snippets + parallel multi-host execution drawer | Paid plans |
 | **SSH Config Compatibility** | Import & export standard `~/.ssh/config` | Yes |
 | **Localization (i18n)** | Built-in English (`en`) and Simplified Chinese (`zh`) switchable in Settings & Vault lock screen (synced via E2EE vault) | Partial |
 | **Platforms** | Web Browser, Linux, Windows, macOS (Apple Silicon & Intel), Android (slim per-ABI APKs + universal AAB), iOS | Desktop, Mobile & Web |
 | **Auto-Updater** | Self-hosted GitHub Releases proxy (`UPDATER_PROXY_DOWNLOAD` optional) | Vendor-managed |
-| **Mobile Ergonomics** | Bottom nav, compact collapsible Host Groups bar, touch scrollback, pinch-to-zoom, IME-docked `Esc`/`Tab`/`Ctrl`/`Alt` and arrow virtual key buttons with IME-stable hold-to-repeat | Yes |
-| **Brand Identity & Layout** | Unified Portus anchor logo across Web, Desktop, Android, iOS & in-app UI; collapsible desktop navigation sidebar and collapsible Host Groups rail/drawer with persisted state | Yes |
+| **Mobile Ergonomics** | Floating frosted pill bottom nav, inset-grouped **More** hub, compact collapsible Host Groups bar, deletable/clearable connection history, touch scrollback, pinch-to-zoom, IME-docked `Esc`/`Tab`/`Ctrl`/`Alt` and arrow virtual key buttons with IME-stable hold-to-repeat | Yes |
+| **Brand Identity & Layout** | Unified Portus anchor logo across Web, Desktop, Android, iOS & in-app UI; redesigned Desktop/Web/Mobile UI with Light, Dark & Follow-System themes (zero-flash pre-paint); collapsible desktop navigation sidebar and collapsible horizontal Host Groups card with Manage modal and persisted state | Yes |
 
 ---
 
@@ -124,7 +124,8 @@ portus/
 │   │   ├── test-i18n.mjs                # Unit tests for en/zh translation key parity & interpolation
 │   │   ├── test-key-repeat.mjs          # Unit tests for TerminalKeyRepeatController
 │   │   ├── test-terminal-ux.mjs         # Unit tests for mobile virtual key touch repeat & terminal tab/pane auto-close
-│   │   └── test-ui-layout.mjs           # Unit tests for hostGroupsUi helpers & unified brand icon/manifest/Dockerfile checks
+│   │   ├── test-ui-layout.mjs           # Unit tests for hostGroupsUi helpers & unified brand icon/manifest/Dockerfile checks
+│   │   └── test-v027-features.mjs       # Unit tests for theme/cursor helpers, SFTP drag-drop utils, CSS vars & sidebar checks
 │   ├── src/
 │   │   ├── App.tsx
 │   │   ├── index.css
@@ -139,19 +140,20 @@ portus/
 │   │   │   ├── BroadcastBar.tsx         # Multi-session terminal input broadcast bar
 │   │   │   ├── CommandPalette.tsx       # Cmd/Ctrl+K global search across hosts, groups, snippets, tunnels
 │   │   │   ├── HostModal.tsx            # Host, ProxyJump, HTTP/SOCKS5, auth, and protocol editor
-│   │   │   ├── HostsView.tsx            # Collapsible nested group rail/drawer, tags, pinned hosts, connection history
+│   │   │   ├── HostsView.tsx            # Collapsible horizontal Groups & Tags filter card, host cards, deletable/clearable history
 │   │   │   ├── KeychainView.tsx         # SSH key vault, Ed25519 generator, ssh-copy-id deployment
-│   │   │   ├── MobileNav.tsx            # Touch-first mobile navigation bar
+│   │   │   ├── MobileMoreView.tsx       # Mobile inset-grouped More hub (keys, sync, theme/language, session, about)
+│   │   │   ├── MobileNav.tsx            # Floating frosted pill mobile bottom navigation bar
 │   │   │   ├── PortForwardView.tsx      # -L / -R / -D tunnel CRUD and live TX/RX byte telemetry
 │   │   │   ├── PortusLogo.tsx           # Unified inline SVG Portus brand logo component
 │   │   │   ├── RemoteEditorModal.tsx    # Built-in SFTP remote text editor
-│   │   │   ├── SettingsView.tsx         # Language, themes, built-in fonts, session auto-lock, E2EE sync, password rotation, devices, updater
-│   │   │   ├── SftpView.tsx             # Dual-pane native / Web SFTP browser with disconnect, Android storage access, chmod, upload/download & drag-and-drop
-│   │   │   ├── Sidebar.tsx              # Collapsible desktop navigation sidebar with persisted state
+│   │   │   ├── SettingsView.tsx         # Language, Light/Dark/System theme, cursor style & preview, fonts, auto-lock, E2EE sync, devices, updater
+│   │   │   ├── SftpView.tsx             # Dual-pane native / Web SFTP browser with recursive file & folder drag-and-drop, ZIP download & dock
+│   │   │   ├── Sidebar.tsx              # Collapsible desktop navigation sidebar with theme switcher & persisted state
 │   │   │   ├── SnippetsView.tsx         # Grouped snippets with {{var}} prompts & multi-host execution
 │   │   │   ├── SplitPaneTree.tsx        # Recursive horizontal/vertical split-pane layout tree
 │   │   │   ├── SshConfigModal.tsx       # ~/.ssh/config import/export modal
-│   │   │   ├── TerminalWorkspace.tsx    # Multi-tab terminal workspace manager
+│   │   │   ├── TerminalWorkspace.tsx    # Multi-tab terminal workspace manager with cursor quick-cycle button
 │   │   │   ├── TransferQueue.tsx        # Chunked SFTP upload/download queue with resume & progress
 │   │   │   ├── UpdateModal.tsx          # In-app desktop update prompt and download progress
 │   │   │   ├── VaultGate.tsx            # Master password unlock, Web 7-day unlock & Sign In & Pull
@@ -163,9 +165,11 @@ portus/
 │   │   ├── lib/
 │   │   │   ├── hostGroupsUi.ts          # Pure host groups collapse persistence & active group summary helpers
 │   │   │   ├── keyRepeat.ts             # Cross-platform long-press terminal key-repeat fallback controller
+│   │   │   ├── sftpDragDrop.ts          # SFTP file/folder drag-and-drop payload, path sanitizer, recursive web walker & pane hit-test
 │   │   │   ├── tauri.ts                 # Dual-runtime (Tauri IPC + Web browser) typed client API
 │   │   │   ├── terminalStreamHub.ts     # Base64 terminal data stream dispatcher
 │   │   │   ├── terminalTabs.ts          # Pure terminal split-pane & tab removal helpers
+│   │   │   ├── theme.ts                 # UI theme (light/dark/system) & terminal cursor style normalize/cache/apply helpers
 │   │   │   ├── virtualKeyTouch.ts       # Mobile virtual key repeat, swipe-cancel & arrow key mapping controller
 │   │   │   ├── webBackend.ts            # Pure-browser E2EE vault sync, 7d cookie session, WebSSH WS, Web SFTP & Exec
 │   │   │   └── webCrypto.ts             # Pure-JS @noble Argon2id, HKDF-SHA256 & AES-256-GCM (HTTP-safe)
@@ -173,7 +177,7 @@ portus/
 │   │   │   └── usePortusStore.ts        # Global Zustand state
 │   │   ├── themes/
 │   │   │   ├── terminalFonts.ts         # Offline bundled fonts (JetBrains Mono, Source Code Pro, Hack, Fira Code, IBM Plex Mono)
-│   │   │   └── terminalThemes.ts        # Dracula, Nord, Solarized Dark, One Dark, Tokyo Night, Catppuccin Mocha
+│   │   │   └── terminalThemes.ts        # Dracula, Nord, Solarized Dark, One Dark, Tokyo Night, Catppuccin Mocha, GitHub Light
 │   │   └── types/
 │   │       └── index.ts
 │   └── src-tauri/
@@ -248,7 +252,7 @@ Edit `server/.env` (pay close attention to the settings below):
 
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | Container image tag (recommended: `latest` or pinned to `0.2.6`) |
+| `PORTUS_VERSION` | `latest` | Container image tag (recommended: `latest` or pinned to `0.2.7`) |
 | `PORTUS_ENV` | `production` | Runtime environment; `production` strictly requires `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | Host bind address; use `0.0.0.0` for direct LAN/IP access, or `127.0.0.1` behind a host Caddy/Nginx reverse proxy |
 | `PORT` | `8080` | **Host-exposed port** (default `8080`, customizable e.g. `18080`; inside Docker the server always listens on `8080` and also binds `$PORT` if different) |
@@ -443,7 +447,7 @@ JWT_SECRET=$(openssl rand -hex 32) \
    - When `ALLOW_PUBLIC_REGISTRATION=false`, public registration returns `403 public registration is disabled by server administrator`; sign in with an admin-created account via **Sign In & Pull**.
 
 4. **Docker fails with `sqlite: unable to open database file: out of memory (14)`**
-   - The host-mounted `/data` directory is not writable by UID/GID `10001:10001`, preventing SQLite WAL file creation. Upgrade to the `0.2.6` / `latest` image (which includes `docker-entrypoint.sh` to fix directory ownership automatically).
+   - The host-mounted `/data` directory is not writable by UID/GID `10001:10001`, preventing SQLite WAL file creation. Upgrade to the `0.2.7` / `latest` image (which includes `docker-entrypoint.sh` to fix directory ownership automatically).
 
 ---
 

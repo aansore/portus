@@ -1,6 +1,7 @@
 package webssh
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -1266,6 +1267,76 @@ func TestSFTPEndpointsIsolationAndReaper(t *testing.T) {
 	if !bytes.Equal(dlBytes, payload) {
 		t.Fatalf("downloaded bytes mismatch: got %q", string(dlBytes))
 	}
+
+	// 8b. Multipart upload into missing nested parent directories (auto MkdirAll)
+	var nestedBuf bytes.Buffer
+	nmw := multipart.NewWriter(&nestedBuf)
+	_ = nmw.WriteField("sftp_id", openData.SFTPID)
+	nestedDir := filepath.Join(subDir, "bundle")
+	nestedFile := filepath.Join(nestedDir, "deep", "nested.txt")
+	_ = nmw.WriteField("remote_path", nestedFile)
+	nfw, _ := nmw.CreateFormFile("file", "nested.txt")
+	_, _ = nfw.Write([]byte("nested-zip-payload"))
+	_ = nmw.Close()
+
+	nupReq := httptest.NewRequest(http.MethodPost, "/api/v1/web/sftp/upload", &nestedBuf)
+	nupReq.Header.Set("Content-Type", nmw.FormDataContentType())
+	nupReq.Header.Set("X-Test-User", "user-a")
+	nupReq.Header.Set("X-Test-Device", "dev-user-a")
+	nupResp, err := app.Test(nupReq, 10000)
+	if err != nil {
+		t.Fatalf("nested upload app.Test: %v", err)
+	}
+	if nupResp.StatusCode != http.StatusOK {
+		t.Fatalf("nested upload status = %d", nupResp.StatusCode)
+	}
+	_ = nupResp.Body.Close()
+	if err := os.MkdirAll(filepath.Join(nestedDir, "empty-sub"), 0o755); err != nil {
+		t.Fatalf("mkdir empty-sub: %v", err)
+	}
+
+	// 8c. Directory download streams a valid ZIP containing nested file & empty subdir
+	zipReq := httptest.NewRequest(http.MethodGet, "/api/v1/web/sftp/download?sftp_id="+openData.SFTPID+"&remote_path="+nestedDir, nil)
+	zipReq.Header.Set("X-Test-User", "user-a")
+	zipReq.Header.Set("X-Test-Device", "dev-user-a")
+	zipResp, err := app.Test(zipReq, 10000)
+	if err != nil {
+		t.Fatalf("zip download app.Test: %v", err)
+	}
+	if zipResp.StatusCode != http.StatusOK {
+		t.Fatalf("zip download status = %d", zipResp.StatusCode)
+	}
+	if ct := zipResp.Header.Get(fiber.HeaderContentType); ct != "application/zip" {
+		t.Fatalf("expected application/zip, got %q", ct)
+	}
+	if cd := zipResp.Header.Get(fiber.HeaderContentDisposition); !strings.Contains(cd, "bundle.zip") {
+		t.Fatalf("expected bundle.zip attachment disposition, got %q", cd)
+	}
+	zipBytes, _ := io.ReadAll(zipResp.Body)
+	_ = zipResp.Body.Close()
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatalf("parse downloaded zip: %v", err)
+	}
+	foundFile := false
+	foundEmpty := false
+	for _, f := range zr.File {
+		if f.Name == "deep/nested.txt" {
+			rc, _ := f.Open()
+			body, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			if string(body) == "nested-zip-payload" {
+				foundFile = true
+			}
+		}
+		if f.Name == "empty-sub/" {
+			foundEmpty = true
+		}
+	}
+	if !foundFile || !foundEmpty {
+		t.Fatalf("zip missing expected entries (foundFile=%v, foundEmpty=%v)", foundFile, foundEmpty)
+	}
+	_ = os.RemoveAll(nestedDir)
 
 	// 9. Delete file + symlink-safe recursive directory delete
 	delFileResp := doJSONReq(t, app, http.MethodPost, "/api/v1/web/sftp/delete", "user-a", map[string]any{

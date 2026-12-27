@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Check,
+  ChevronLeft,
   Copy,
   Eye,
   EyeOff,
@@ -80,6 +81,7 @@ async function copyTextSafe(text: string): Promise<boolean> {
 export const AdminUsersView: React.FC = () => {
   const { t } = useI18n();
   const syncStatus = usePortusStore((s) => s.syncStatus);
+  const setActiveSection = usePortusStore((s) => s.setActiveSection);
   const pushToast = usePortusStore((s) => s.pushToast);
 
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
@@ -383,20 +385,32 @@ export const AdminUsersView: React.FC = () => {
   };
 
   return (
-    <div className="h-full overflow-y-auto p-4 sm:p-6">
-      <div className="mx-auto max-w-6xl space-y-6">
+    <div className="pt-safe h-full overflow-y-auto bg-canvas px-4 pb-28 pt-3 sm:p-6">
+      <div className="mx-auto max-w-6xl space-y-5">
+        {/* Mobile Back Pill */}
+        <div className="flex items-center md:hidden">
+          <button
+            type="button"
+            onClick={() => setActiveSection("more")}
+            className="flex h-9 items-center gap-1 rounded-full border border-line bg-surface px-3 text-xs font-semibold text-ink shadow-card"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            <span>{t("nav.more")}</span>
+          </button>
+        </div>
+
         {/* Header */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-base font-semibold text-slate-100">
+              <h1 className="text-[28px] font-bold leading-tight tracking-tight text-ink md:text-xl">
                 {t("admin.pageTitle")}
               </h1>
-              <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+              <span className="rounded-full bg-brand-soft px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-brand-text">
                 {t("admin.badge")}
               </span>
             </div>
-            <p className="mt-0.5 text-xs text-slate-400">
+            <p className="mt-0.5 text-xs text-ink-secondary">
               {t("admin.pageSubtitle")}
             </p>
           </div>
@@ -406,62 +420,62 @@ export const AdminUsersView: React.FC = () => {
               type="button"
               disabled={loading}
               onClick={() => void loadUsers()}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111622] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-[#1a2234] disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3.5 py-2 text-xs font-semibold text-ink shadow-sm transition hover:bg-surface-hover disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
               />
-              {t("admin.refresh")}
+              <span>{t("admin.refresh")}</span>
             </button>
             <button
               type="button"
               onClick={openAddModal}
-              className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-sky-500"
+              className="flex items-center gap-1.5 rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-brand-hover"
             >
               <UserPlus className="h-3.5 w-3.5" />
-              {t("admin.addUser")}
+              <span>{t("admin.addUser")}</span>
             </button>
           </div>
         </div>
 
         {/* Stats Cards */}
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="rounded-xl border border-slate-800/90 bg-[#111622] p-4">
-            <div className="flex items-center justify-between text-xs text-slate-400">
+          <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
+            <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
               <span>{t("admin.statTotal")}</span>
-              <Users className="h-4 w-4 text-sky-400" />
+              <Users className="h-4 w-4 text-brand-text" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-100">
+            <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-ink">
               {stats.total}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-800/90 bg-[#111622] p-4">
-            <div className="flex items-center justify-between text-xs text-slate-400">
+          <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
+            <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
               <span>{t("admin.statActive")}</span>
-              <UserCheck className="h-4 w-4 text-emerald-400" />
+              <UserCheck className="h-4 w-4 text-emerald-500" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-100">
+            <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-ink">
               {stats.active}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-800/90 bg-[#111622] p-4">
-            <div className="flex items-center justify-between text-xs text-slate-400">
+          <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
+            <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
               <span>{t("admin.statAdmins")}</span>
-              <ShieldCheck className="h-4 w-4 text-amber-400" />
+              <ShieldCheck className="h-4 w-4 text-amber-500" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-100">
+            <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-ink">
               {stats.admins}
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-800/90 bg-[#111622] p-4">
-            <div className="flex items-center justify-between text-xs text-slate-400">
+          <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
+            <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
               <span>{t("admin.statDevices")}</span>
-              <Laptop className="h-4 w-4 text-indigo-400" />
+              <Laptop className="h-4 w-4 text-indigo-500" />
             </div>
-            <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-100">
+            <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-ink">
               {stats.devices}
             </div>
           </div>
@@ -469,30 +483,30 @@ export const AdminUsersView: React.FC = () => {
 
         {/* Search */}
         <div className="relative max-w-md">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t("admin.searchPlaceholder")}
-            className="w-full rounded-lg border border-slate-800 bg-[#111622] py-2 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-sky-500"
+            className="w-full rounded-full border border-line bg-surface py-2 pl-10 pr-4 text-xs text-ink placeholder-ink-muted shadow-card outline-none focus:border-brand"
           />
         </div>
 
         {/* Users Table */}
-        <div className="overflow-x-auto rounded-xl border border-slate-800/90 bg-[#111622]">
+        <div className="overflow-x-auto rounded-2xl border border-line bg-surface shadow-card">
           {loading && users.length === 0 ? (
-            <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-400">
-              <RefreshCw className="h-4 w-4 animate-spin text-sky-400" />
-              {t("admin.loadingUsers")}
+            <div className="flex items-center justify-center gap-2 py-12 text-xs text-ink-secondary">
+              <RefreshCw className="h-4 w-4 animate-spin text-brand-text" />
+              <span>{t("admin.loadingUsers")}</span>
             </div>
           ) : filteredUsers.length === 0 ? (
-            <div className="py-12 text-center text-xs text-slate-500">
+            <div className="py-12 text-center text-xs text-ink-muted">
               {t("admin.noMatch")}
             </div>
           ) : (
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-500">
+              <thead className="border-b border-line bg-surface-muted/50 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                 <tr>
                   <th className="px-4 py-3">{t("admin.colUser")}</th>
                   <th className="px-4 py-3">{t("admin.role")}</th>
@@ -502,7 +516,7 @@ export const AdminUsersView: React.FC = () => {
                   <th className="px-4 py-3 text-right">{t("admin.actions")}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/70">
+              <tbody className="divide-y divide-line">
                 {filteredUsers.map((user) => {
                   const isSelf =
                     Boolean(syncStatus.email) &&
@@ -512,20 +526,20 @@ export const AdminUsersView: React.FC = () => {
                   return (
                     <tr
                       key={user.id}
-                      className="transition hover:bg-[#161c2c]/80"
+                      className="transition hover:bg-surface-hover"
                     >
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2">
-                          <span className="font-medium text-slate-100">
+                          <span className="font-semibold text-ink">
                             {user.displayName || user.email}
                           </span>
                           {isSelf && (
-                            <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                            <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-semibold text-brand-text">
                               {t("admin.youBadge")}
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 font-mono text-[11px] text-slate-400">
+                        <div className="mt-0.5 font-mono text-[11px] text-ink-secondary">
                           {user.email}
                         </div>
                       </td>
@@ -536,16 +550,18 @@ export const AdminUsersView: React.FC = () => {
                           disabled={rowBusy}
                           onClick={() => void handleToggleRole(user)}
                           title={t("admin.toggleRoleTip")}
-                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
                             user.role === "admin"
-                              ? "border-amber-500/30 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-                              : "border-slate-700 bg-[#0b0e14] text-slate-300 hover:border-slate-600"
+                              ? "border-amber-500/30 bg-amber-500/12 text-amber-600 hover:bg-amber-500/20 dark:text-amber-300"
+                              : "border-line bg-surface-muted text-ink-secondary hover:border-line-strong"
                           }`}
                         >
                           <Shield className="h-3 w-3" />
-                          {user.role === "admin"
-                            ? t("admin.roleAdmin")
-                            : t("admin.roleUser")}
+                          <span>
+                            {user.role === "admin"
+                              ? t("admin.roleAdmin")
+                              : t("admin.roleUser")}
+                          </span>
                         </button>
                       </td>
 
@@ -560,26 +576,26 @@ export const AdminUsersView: React.FC = () => {
                                 ? t("admin.enableTip")
                                 : t("admin.disableTip")
                             }
-                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition disabled:opacity-50 ${
                               user.disabled
-                                ? "border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
-                                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                                ? "border-rose-500/30 bg-rose-500/10 text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
+                                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20 dark:text-emerald-300"
                             }`}
                           >
                             {user.disabled ? (
                               <>
                                 <UserX className="h-3 w-3" />
-                                {t("admin.statusDisabled")}
+                                <span>{t("admin.statusDisabled")}</span>
                               </>
                             ) : (
                               <>
                                 <UserCheck className="h-3 w-3" />
-                                {t("admin.statusActive")}
+                                <span>{t("admin.statusActive")}</span>
                               </>
                             )}
                           </button>
                           {user.mustChangePassword && (
-                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
                               {t("admin.tempPwBadge")}
                             </span>
                           )}
@@ -590,14 +606,14 @@ export const AdminUsersView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => void openDevicesModal(user)}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-slate-700/80 bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-slate-300 transition hover:border-sky-500/50 hover:text-sky-300"
+                          className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-muted px-2.5 py-1 font-mono text-[11px] text-ink-secondary transition hover:border-brand/50 hover:text-brand-text"
                         >
                           <Laptop className="h-3 w-3" />
-                          {user.deviceCount}
+                          <span>{user.deviceCount}</span>
                         </button>
                       </td>
 
-                      <td className="px-4 py-3 font-mono tabular-nums text-slate-400">
+                      <td className="px-4 py-3 font-mono tabular-nums text-ink-secondary">
                         #{user.syncCursor}
                       </td>
 
@@ -606,11 +622,11 @@ export const AdminUsersView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => openResetModal(user)}
-                            className="flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-1.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
+                            className="flex items-center gap-1 rounded-full border border-line bg-surface-muted px-3 py-1.5 text-[11px] font-semibold text-ink hover:bg-surface-hover"
                             title={t("admin.resetPwTip")}
                           >
-                            <KeyRound className="h-3 w-3 text-sky-400" />
-                            {t("admin.resetPwShort")}
+                            <KeyRound className="h-3 w-3 text-brand-text" />
+                            <span>{t("admin.resetPwShort")}</span>
                           </button>
                           <button
                             type="button"
@@ -621,7 +637,7 @@ export const AdminUsersView: React.FC = () => {
                                 ? t("admin.cannotDeleteSelf")
                                 : t("admin.deleteUserTip")
                             }
-                            className="rounded-lg border border-slate-700 p-1.5 text-slate-400 transition hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-35"
+                            className="rounded-full border border-line bg-surface-muted p-1.5 text-ink-muted transition hover:border-rose-500/40 hover:bg-rose-500/12 hover:text-rose-500 disabled:cursor-not-allowed disabled:opacity-35"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -638,22 +654,22 @@ export const AdminUsersView: React.FC = () => {
 
       {/* Add User Modal */}
       {addOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
           <form
             onSubmit={handleAddSubmit}
-            className="w-full max-w-md rounded-xl border border-slate-700 bg-[#111622] p-5 shadow-2xl"
+            className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-card"
           >
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <div className="flex items-center justify-between border-b border-line pb-3">
               <div className="flex items-center gap-2">
-                <Plus className="h-4 w-4 text-sky-400" />
-                <h2 className="text-sm font-semibold text-slate-100">
+                <Plus className="h-4 w-4 text-brand-text" />
+                <h2 className="text-sm font-bold text-ink">
                   {t("admin.createModalTitle")}
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setAddOpen(false)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800"
+                className="rounded-lg p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -661,7 +677,7 @@ export const AdminUsersView: React.FC = () => {
 
             <div className="mt-4 space-y-3.5">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">
+                <label className="mb-1 block text-xs font-medium text-ink-secondary">
                   {t("admin.emailReq")}
                 </label>
                 <input
@@ -670,13 +686,13 @@ export const AdminUsersView: React.FC = () => {
                   value={addEmail}
                   onChange={(e) => setAddEmail(e.target.value)}
                   placeholder="engineer@example.com"
-                  className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                  className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 text-xs text-ink outline-none focus:border-brand"
                 />
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-ink-secondary">
                     {t("admin.displayName")}
                   </label>
                   <input
@@ -684,11 +700,11 @@ export const AdminUsersView: React.FC = () => {
                     value={addDisplayName}
                     onChange={(e) => setAddDisplayName(e.target.value)}
                     placeholder="Alex Ops"
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                    className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 text-xs text-ink outline-none focus:border-brand"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-ink-secondary">
                     {t("admin.role")}
                   </label>
                   <select
@@ -696,7 +712,7 @@ export const AdminUsersView: React.FC = () => {
                     onChange={(e) =>
                       setAddRole(e.target.value as "admin" | "user")
                     }
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                    className="w-full rounded-xl border border-line bg-surface-muted px-2.5 py-2 text-xs text-ink outline-none focus:border-brand"
                   >
                     <option value="user">{t("admin.roleUserOpt")}</option>
                     <option value="admin">{t("admin.roleAdminOpt")}</option>
@@ -706,7 +722,7 @@ export const AdminUsersView: React.FC = () => {
 
               <div>
                 <div className="mb-1 flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-300">
+                  <label className="text-xs font-medium text-ink-secondary">
                     {t("admin.initPwReq")}
                   </label>
                   <div className="flex items-center gap-1.5">
@@ -716,11 +732,11 @@ export const AdminUsersView: React.FC = () => {
                         setAddPassword(generateStrongPassword());
                         setAddCopied(false);
                       }}
-                      className="text-[11px] font-medium text-sky-400 hover:underline"
+                      className="text-[11px] font-semibold text-brand-text hover:underline"
                     >
                       {t("admin.generatePw")}
                     </button>
-                    <span className="text-slate-700">•</span>
+                    <span className="text-ink-muted">•</span>
                     <button
                       type="button"
                       onClick={async () => {
@@ -729,17 +745,17 @@ export const AdminUsersView: React.FC = () => {
                           setTimeout(() => setAddCopied(false), 1800);
                         }
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-300 hover:text-white"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
                     >
                       {addCopied ? (
                         <>
-                          <Check className="h-3 w-3 text-emerald-400" />
-                          {t("common.copied")}
+                          <Check className="h-3 w-3 text-emerald-500" />
+                          <span>{t("common.copied")}</span>
                         </>
                       ) : (
                         <>
                           <Copy className="h-3 w-3" />
-                          {t("common.copy")}
+                          <span>{t("common.copy")}</span>
                         </>
                       )}
                     </button>
@@ -751,12 +767,12 @@ export const AdminUsersView: React.FC = () => {
                     value={addPassword}
                     onChange={(e) => setAddPassword(e.target.value)}
                     placeholder={t("settings.newPwPlaceholder")}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] py-2 pl-3 pr-9 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+                    className="w-full rounded-xl border border-line bg-surface-muted py-2 pl-3 pr-9 font-mono text-xs text-ink outline-none focus:border-brand"
                   />
                   <button
                     type="button"
                     onClick={() => setAddShowPassword((v) => !v)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
                   >
                     {addShowPassword ? (
                       <EyeOff className="h-3.5 w-3.5" />
@@ -765,23 +781,23 @@ export const AdminUsersView: React.FC = () => {
                     )}
                   </button>
                 </div>
-                <p className="mt-1 text-[11px] text-slate-500">
+                <p className="mt-1 text-[11px] text-ink-muted">
                   {t("admin.argonHint")}
                 </p>
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-slate-300">
+              <label className="flex items-center gap-2 text-xs text-ink-secondary">
                 <input
                   type="checkbox"
                   checked={addMustChange}
                   onChange={(e) => setAddMustChange(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-sky-500"
+                  className="h-3.5 w-3.5 accent-blue-600"
                 />
-                {t("admin.mustChangeFirst")}
+                <span>{t("admin.mustChangeFirst")}</span>
               </label>
 
               {addError && (
-                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
                   {addError}
                 </div>
               )}
@@ -791,17 +807,19 @@ export const AdminUsersView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setAddOpen(false)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
+                className="rounded-full border border-line bg-surface-muted px-4 py-1.5 text-xs font-semibold text-ink-secondary"
               >
                 {t("common.cancel")}
               </button>
               <button
                 type="submit"
                 disabled={addBusy}
-                className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                className="flex items-center gap-1.5 rounded-full bg-brand px-4 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
               >
                 {addBusy && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                {addBusy ? t("admin.derivingKeys") : t("admin.createUserBtn")}
+                <span>
+                  {addBusy ? t("admin.derivingKeys") : t("admin.createUserBtn")}
+                </span>
               </button>
             </div>
           </form>
@@ -810,19 +828,19 @@ export const AdminUsersView: React.FC = () => {
 
       {/* Reset Password Modal */}
       {resetTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
           <form
             onSubmit={handleResetSubmit}
-            className="w-full max-w-md rounded-xl border border-slate-700 bg-[#111622] p-5 shadow-2xl"
+            className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-card"
           >
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h2 className="text-sm font-semibold text-slate-100">
+            <div className="flex items-center justify-between border-b border-line pb-3">
+              <h2 className="text-sm font-bold text-ink">
                 {t("admin.resetModalTitle", { email: resetTarget.email })}
               </h2>
               <button
                 type="button"
                 onClick={() => setResetTarget(null)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800"
+                className="rounded-lg p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -831,7 +849,7 @@ export const AdminUsersView: React.FC = () => {
             <div className="mt-4 space-y-3.5">
               <div>
                 <div className="mb-1 flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-300">
+                  <label className="text-xs font-medium text-ink-secondary">
                     {t("admin.newMasterPwReq")}
                   </label>
                   <div className="flex items-center gap-1.5">
@@ -841,11 +859,11 @@ export const AdminUsersView: React.FC = () => {
                         setResetPassword(generateStrongPassword());
                         setResetCopied(false);
                       }}
-                      className="text-[11px] font-medium text-sky-400 hover:underline"
+                      className="text-[11px] font-semibold text-brand-text hover:underline"
                     >
                       {t("admin.generatePw")}
                     </button>
-                    <span className="text-slate-700">•</span>
+                    <span className="text-ink-muted">•</span>
                     <button
                       type="button"
                       onClick={async () => {
@@ -854,17 +872,17 @@ export const AdminUsersView: React.FC = () => {
                           setTimeout(() => setResetCopied(false), 1800);
                         }
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-300 hover:text-white"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-secondary hover:text-ink"
                     >
                       {resetCopied ? (
                         <>
-                          <Check className="h-3 w-3 text-emerald-400" />
-                          {t("common.copied")}
+                          <Check className="h-3 w-3 text-emerald-500" />
+                          <span>{t("common.copied")}</span>
                         </>
                       ) : (
                         <>
                           <Copy className="h-3 w-3" />
-                          {t("common.copy")}
+                          <span>{t("common.copy")}</span>
                         </>
                       )}
                     </button>
@@ -875,12 +893,12 @@ export const AdminUsersView: React.FC = () => {
                     type={resetShowPassword ? "text" : "password"}
                     value={resetPassword}
                     onChange={(e) => setResetPassword(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] py-2 pl-3 pr-9 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+                    className="w-full rounded-xl border border-line bg-surface-muted py-2 pl-3 pr-9 font-mono text-xs text-ink outline-none focus:border-brand"
                   />
                   <button
                     type="button"
                     onClick={() => setResetShowPassword((v) => !v)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink"
                   >
                     {resetShowPassword ? (
                       <EyeOff className="h-3.5 w-3.5" />
@@ -891,18 +909,18 @@ export const AdminUsersView: React.FC = () => {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-slate-300">
+              <label className="flex items-center gap-2 text-xs text-ink-secondary">
                 <input
                   type="checkbox"
                   checked={resetMustChange}
                   onChange={(e) => setResetMustChange(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-sky-500"
+                  className="h-3.5 w-3.5 accent-blue-600"
                 />
-                {t("admin.mustChangeNext")}
+                <span>{t("admin.mustChangeNext")}</span>
               </label>
 
-              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
-                <label className="flex items-start gap-2 text-xs text-amber-200">
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+                <label className="flex items-start gap-2 text-xs text-amber-800 dark:text-amber-200">
                   <input
                     type="checkbox"
                     checked={resetClearVault}
@@ -913,7 +931,7 @@ export const AdminUsersView: React.FC = () => {
                     <span className="font-semibold">
                       {t("admin.clearVaultTitle")}
                     </span>
-                    <span className="mt-0.5 block text-[11px] text-amber-300/80">
+                    <span className="mt-0.5 block text-[11px] opacity-85">
                       {t("admin.clearVaultDesc")}
                     </span>
                   </span>
@@ -921,7 +939,7 @@ export const AdminUsersView: React.FC = () => {
               </div>
 
               {resetError && (
-                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
                   {resetError}
                 </div>
               )}
@@ -931,19 +949,21 @@ export const AdminUsersView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setResetTarget(null)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
+                className="rounded-full border border-line bg-surface-muted px-4 py-1.5 text-xs font-semibold text-ink-secondary"
               >
                 {t("common.cancel")}
               </button>
               <button
                 type="submit"
                 disabled={resetBusy}
-                className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                className="flex items-center gap-1.5 rounded-full bg-brand px-4 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
               >
                 {resetBusy && (
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                 )}
-                {resetBusy ? t("admin.resetting") : t("admin.resetBtn")}
+                <span>
+                  {resetBusy ? t("admin.resetting") : t("admin.resetBtn")}
+                </span>
               </button>
             </div>
           </form>
@@ -952,21 +972,21 @@ export const AdminUsersView: React.FC = () => {
 
       {/* User Devices Modal */}
       {devicesUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-xl border border-slate-700 bg-[#111622] p-5 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+          <div className="w-full max-w-lg rounded-2xl border border-line bg-surface p-5 shadow-card">
+            <div className="flex items-center justify-between border-b border-line pb-3">
               <div>
-                <h2 className="text-sm font-semibold text-slate-100">
+                <h2 className="text-sm font-bold text-ink">
                   {t("admin.devicesModalTitle", { email: devicesUser.email })}
                 </h2>
-                <p className="mt-0.5 text-[11px] text-slate-400">
+                <p className="mt-0.5 text-[11px] text-ink-secondary">
                   {t("admin.devicesModalDesc")}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setDevicesUser(null)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800"
+                className="rounded-lg p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -974,43 +994,43 @@ export const AdminUsersView: React.FC = () => {
 
             <div className="mt-4 max-h-80 space-y-2 overflow-y-auto">
               {devicesLoading ? (
-                <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
-                  <RefreshCw className="h-4 w-4 animate-spin text-sky-400" />
-                  {t("admin.loadingDevices")}
+                <div className="flex items-center justify-center gap-2 py-8 text-xs text-ink-secondary">
+                  <RefreshCw className="h-4 w-4 animate-spin text-brand-text" />
+                  <span>{t("admin.loadingDevices")}</span>
                 </div>
               ) : userDevices.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-500">
+                <div className="py-8 text-center text-xs text-ink-muted">
                   {t("admin.noDevices")}
                 </div>
               ) : (
                 userDevices.map((dev) => (
                   <div
                     key={dev.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2.5 text-xs"
+                    className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface-muted/50 px-3.5 py-2.5 text-xs"
                   >
                     <div className="flex min-w-0 items-center gap-3">
                       {dev.platform === "android" || dev.platform === "ios" ? (
-                        <Smartphone className="h-4 w-4 shrink-0 text-sky-400" />
+                        <Smartphone className="h-4 w-4 shrink-0 text-brand-text" />
                       ) : (
-                        <Laptop className="h-4 w-4 shrink-0 text-sky-400" />
+                        <Laptop className="h-4 w-4 shrink-0 text-brand-text" />
                       )}
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="truncate font-medium text-slate-100">
+                          <span className="truncate font-semibold text-ink">
                             {dev.name}
                           </span>
                           {dev.isCurrent && (
-                            <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                            <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-semibold text-brand-text">
                               {t("settings.thisDevice")}
                             </span>
                           )}
                           {dev.revoked && (
-                            <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
+                            <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-300">
                               {t("settings.revoked")}
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                        <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
                           {dev.platform} {dev.osVersion} • v{dev.appVersion} •{" "}
                           {new Date(dev.lastSeenAt).toLocaleString()}
                         </div>
@@ -1021,19 +1041,19 @@ export const AdminUsersView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void handleRevokeUserDevice(dev.id)}
-                        className="flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20"
+                        className="flex shrink-0 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-3 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
                       >
                         <Trash2 className="h-3 w-3" />
-                        {t("settings.revoke")}
+                        <span>{t("settings.revoke")}</span>
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => void handleDeleteUserDevice(dev.id)}
-                        className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-200"
+                        className="flex shrink-0 items-center gap-1 rounded-full border border-line-strong bg-surface px-3 py-1 text-[11px] font-semibold text-ink-secondary hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-500"
                       >
                         <Trash2 className="h-3 w-3" />
-                        {t("common.delete")}
+                        <span>{t("common.delete")}</span>
                       </button>
                     )}
                   </div>
@@ -1045,7 +1065,7 @@ export const AdminUsersView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setDevicesUser(null)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
+                className="rounded-full border border-line bg-surface-muted px-4 py-1.5 text-xs font-semibold text-ink-secondary"
               >
                 {t("common.close")}
               </button>
@@ -1056,17 +1076,17 @@ export const AdminUsersView: React.FC = () => {
 
       {/* Delete User Confirmation Modal */}
       {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-[#111622] p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+          <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-card">
             <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-rose-500/15 text-rose-400">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-500">
                 <AlertTriangle className="h-5 w-5" />
               </div>
               <div>
-                <h2 className="text-sm font-semibold text-slate-100">
+                <h2 className="text-sm font-bold text-ink">
                   {t("admin.deleteModalTitle")}
                 </h2>
-                <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
                   {t("admin.deleteModalDesc", { email: deleteTarget.email })}
                 </p>
               </div>
@@ -1077,7 +1097,7 @@ export const AdminUsersView: React.FC = () => {
                 type="button"
                 disabled={deleteBusy}
                 onClick={() => setDeleteTarget(null)}
-                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
+                className="rounded-full border border-line bg-surface-muted px-4 py-1.5 text-xs font-semibold text-ink-secondary"
               >
                 {t("common.cancel")}
               </button>
@@ -1085,12 +1105,12 @@ export const AdminUsersView: React.FC = () => {
                 type="button"
                 disabled={deleteBusy}
                 onClick={() => void handleConfirmDelete()}
-                className="flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                className="flex items-center gap-1.5 rounded-full bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
               >
                 {deleteBusy && (
                   <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                 )}
-                {t("admin.deleteUserBtn")}
+                <span>{t("admin.deleteUserBtn")}</span>
               </button>
             </div>
           </div>

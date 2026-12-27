@@ -1054,6 +1054,20 @@ impl VaultStorage {
         })
     }
 
+    pub fn history_delete(&self, id: &str) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM connection_history WHERE id = ?1", params![id])?;
+            Ok(())
+        })
+    }
+
+    pub fn history_clear(&self) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute("DELETE FROM connection_history", [])?;
+            Ok(())
+        })
+    }
+
     pub fn ssh_config_import(&self, content: &str) -> Result<SshConfigImportResult> {
         let keys = self.key_list()?;
         let existing_hosts = self.host_list()?;
@@ -2197,12 +2211,23 @@ mod tests {
 
         // Connection history
         let hid = storage.history_record_start(&newer, "ssh").unwrap();
+        let hid2 = storage.history_record_start(&newer, "mosh").unwrap();
         storage
             .history_update(&hid, "disconnected", Some(12))
             .unwrap();
         let hist = storage.history_list(10).unwrap();
-        assert_eq!(hist.len(), 1);
-        assert_eq!(hist[0].duration_secs, Some(12));
+        assert_eq!(hist.len(), 2);
+        assert!(hist
+            .iter()
+            .any(|h| h.id == hid && h.duration_secs == Some(12)));
+
+        storage.history_delete(&hid).unwrap();
+        let after_del = storage.history_list(10).unwrap();
+        assert_eq!(after_del.len(), 1);
+        assert_eq!(after_del[0].id, hid2);
+
+        storage.history_clear().unwrap();
+        assert!(storage.history_list(10).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

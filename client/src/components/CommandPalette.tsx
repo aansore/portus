@@ -299,15 +299,15 @@ export const CommandPalette: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/65 px-4 pt-16 backdrop-blur-sm sm:pt-24"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-4 pt-16 backdrop-blur-sm dark:bg-black/70 sm:pt-24"
       onClick={() => setOpen(false)}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-xl border border-slate-700/70 bg-[#111622] shadow-2xl"
+        className="w-full max-w-xl overflow-hidden rounded-2xl border border-line bg-surface shadow-card"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-3">
-          <Search className="h-4 w-4 text-slate-400" />
+        <div className="flex items-center gap-2.5 border-b border-line px-4 py-3.5">
+          <Search className="h-4 w-4 text-ink-muted" />
           <input
             ref={inputRef}
             type="text"
@@ -318,16 +318,16 @@ export const CommandPalette: React.FC = () => {
             }}
             onKeyDown={handleKeyDown}
             placeholder={t("palette.placeholder")}
-            className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 outline-none"
+            className="w-full bg-transparent text-sm text-ink placeholder-ink-muted outline-none"
           />
-          <kbd className="rounded border border-slate-700 bg-[#0b0e14] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+          <kbd className="rounded-md border border-line bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink-muted">
             ESC
           </kbd>
         </div>
 
         <div className="max-h-80 overflow-y-auto p-2">
           {filtered.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-500">
+            <div className="py-8 text-center text-xs text-ink-muted">
               {t("palette.noResults")}
             </div>
           ) : (
@@ -340,26 +340,28 @@ export const CommandPalette: React.FC = () => {
                   type="button"
                   onMouseEnter={() => setSelectedIndex(idx)}
                   onClick={item.onSelect}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition ${
-                    selected ? "bg-[#1c2538]" : "hover:bg-[#161d2d]"
+                  className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left transition ${
+                    selected
+                      ? "bg-brand-soft"
+                      : "hover:bg-surface-hover"
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-3">
                     <Icon
                       className={`h-4 w-4 shrink-0 ${
-                        selected ? "text-sky-400" : "text-slate-400"
+                        selected ? "text-brand-text" : "text-ink-muted"
                       }`}
                     />
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-medium text-slate-100">
+                      <div className="truncate text-xs font-semibold text-ink">
                         {item.title}
                       </div>
-                      <div className="truncate font-mono text-[11px] text-slate-400">
+                      <div className="truncate font-mono text-[11px] text-ink-secondary">
                         {item.subtitle}
                       </div>
                     </div>
                   </div>
-                  <span className="ml-3 shrink-0 rounded bg-slate-800/90 px-2 py-0.5 text-[10px] font-medium text-slate-400">
+                  <span className="ml-3 shrink-0 rounded-full bg-surface-muted px-2.5 py-0.5 text-[10px] font-semibold text-ink-secondary">
                     {item.category}
                   </span>
                 </button>

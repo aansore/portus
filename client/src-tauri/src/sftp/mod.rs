@@ -386,6 +386,28 @@ impl SftpManager {
         resume: bool,
     ) -> Result<()> {
         let sess = self.get_session(sftp_id).await?;
+        let local_meta = tokio::fs::metadata(local_path).await.map_err(|e| {
+            let err = format!("Failed to stat local path '{local_path}': {e}");
+            emit_progress(
+                &app,
+                transfer_id,
+                "upload",
+                local_path,
+                remote_path,
+                0,
+                0,
+                "error",
+                Some(err.clone()),
+            );
+            PortusError::Sftp(err)
+        })?;
+
+        if local_meta.is_dir() {
+            return self
+                .upload_dir_recursive(&app, &sess, transfer_id, local_path, remote_path)
+                .await;
+        }
+
         let mut local_file = tokio::fs::File::open(local_path).await.map_err(|e| {
             let err = format!("Failed to open local file '{local_path}': {e}");
             emit_progress(
@@ -403,6 +425,9 @@ impl SftpManager {
         })?;
 
         let total_bytes = local_file.metadata().await?.len();
+        if let Some(parent) = remote_parent_dir(remote_path) {
+            ensure_remote_dir_all(&sess.sftp, &parent).await;
+        }
         let mut offset = 0u64;
 
         if resume {
@@ -544,6 +569,173 @@ impl SftpManager {
         Ok(())
     }
 
+    async fn upload_dir_recursive(
+        &self,
+        app: &AppHandle,
+        sess: &ActiveSftpSession,
+        transfer_id: &str,
+        local_root: &str,
+        remote_root: &str,
+    ) -> Result<()> {
+        let (subdirs, files, total_bytes) =
+            collect_local_dir_entries(std::path::Path::new(local_root)).inspect_err(|e| {
+                emit_progress(
+                    app,
+                    transfer_id,
+                    "upload",
+                    local_root,
+                    remote_root,
+                    0,
+                    0,
+                    "error",
+                    Some(e.to_string()),
+                );
+            })?;
+
+        emit_progress(
+            app,
+            transfer_id,
+            "upload",
+            local_root,
+            remote_root,
+            0,
+            total_bytes,
+            "running",
+            None,
+        );
+
+        let clean_remote_root = if remote_root == "/" {
+            "/".to_string()
+        } else {
+            remote_root.trim_end_matches('/').to_string()
+        };
+        ensure_remote_dir_all(&sess.sftp, &clean_remote_root).await;
+        for rel_dir in subdirs {
+            let target_dir = join_remote_posix(&clean_remote_root, &rel_dir);
+            ensure_remote_dir_all(&sess.sftp, &target_dir).await;
+        }
+
+        let mut transferred = 0u64;
+        let mut buf = vec![0u8; CHUNK_SIZE];
+        let mut last_emit = Instant::now();
+
+        for (local_file_path, rel_path, _) in files {
+            let remote_file_path = join_remote_posix(&clean_remote_root, &rel_path);
+            if let Some(parent) = remote_parent_dir(&remote_file_path) {
+                ensure_remote_dir_all(&sess.sftp, &parent).await;
+            }
+            let mut local_file = tokio::fs::File::open(&local_file_path).await.map_err(|e| {
+                let err = format!("Failed to open '{}': {e}", local_file_path.display());
+                emit_progress(
+                    app,
+                    transfer_id,
+                    "upload",
+                    local_root,
+                    remote_root,
+                    transferred,
+                    total_bytes,
+                    "error",
+                    Some(err.clone()),
+                );
+                PortusError::Sftp(err)
+            })?;
+            let mut remote_file = sess.sftp.create(&remote_file_path).await.map_err(|e| {
+                let err = format!("Failed to create '{remote_file_path}': {e}");
+                emit_progress(
+                    app,
+                    transfer_id,
+                    "upload",
+                    local_root,
+                    remote_root,
+                    transferred,
+                    total_bytes,
+                    "error",
+                    Some(err.clone()),
+                );
+                PortusError::Sftp(err)
+            })?;
+
+            loop {
+                let n = local_file.read(&mut buf).await.map_err(|e| {
+                    let err = format!("Local read failed: {e}");
+                    emit_progress(
+                        app,
+                        transfer_id,
+                        "upload",
+                        local_root,
+                        remote_root,
+                        transferred,
+                        total_bytes,
+                        "error",
+                        Some(err.clone()),
+                    );
+                    PortusError::Sftp(err)
+                })?;
+                if n == 0 {
+                    break;
+                }
+                remote_file.write_all(&buf[..n]).await.map_err(|e| {
+                    let err = format!("Remote write failed: {e}");
+                    emit_progress(
+                        app,
+                        transfer_id,
+                        "upload",
+                        local_root,
+                        remote_root,
+                        transferred,
+                        total_bytes,
+                        "error",
+                        Some(err.clone()),
+                    );
+                    PortusError::Sftp(err)
+                })?;
+                transferred += n as u64;
+                if last_emit.elapsed().as_millis() >= 80 {
+                    emit_progress(
+                        app,
+                        transfer_id,
+                        "upload",
+                        local_root,
+                        remote_root,
+                        transferred,
+                        total_bytes,
+                        "running",
+                        None,
+                    );
+                    last_emit = Instant::now();
+                }
+            }
+            remote_file.shutdown().await.map_err(|e| {
+                let err = format!("Failed to finalize '{remote_file_path}': {e}");
+                emit_progress(
+                    app,
+                    transfer_id,
+                    "upload",
+                    local_root,
+                    remote_root,
+                    transferred,
+                    total_bytes,
+                    "error",
+                    Some(err.clone()),
+                );
+                PortusError::Sftp(err)
+            })?;
+        }
+
+        emit_progress(
+            app,
+            transfer_id,
+            "upload",
+            local_root,
+            remote_root,
+            transferred,
+            total_bytes.max(transferred),
+            "completed",
+            None,
+        );
+        Ok(())
+    }
+
     pub async fn download(
         &self,
         app: AppHandle,
@@ -569,6 +761,11 @@ impl SftpManager {
             );
             PortusError::Sftp(err)
         })?;
+        if remote_meta.is_dir() {
+            return self
+                .download_dir_recursive(&app, &sess, transfer_id, remote_path, local_path)
+                .await;
+        }
         let total_bytes = remote_meta.len();
 
         let mut offset = 0u64;
@@ -702,6 +899,211 @@ impl SftpManager {
         Ok(())
     }
 
+    async fn download_dir_recursive(
+        &self,
+        app: &AppHandle,
+        sess: &ActiveSftpSession,
+        transfer_id: &str,
+        remote_root: &str,
+        local_root: &str,
+    ) -> Result<()> {
+        let mut subdirs: Vec<String> = Vec::new();
+        let mut files: Vec<(String, String, u64)> = Vec::new();
+        let mut total_bytes = 0u64;
+        let mut stack: Vec<(String, String)> = vec![(remote_root.to_string(), String::new())];
+
+        while let Some((cur_remote, cur_rel)) = stack.pop() {
+            let rd = sess.sftp.read_dir(&cur_remote).await.map_err(|e| {
+                let err = format!("Failed to read remote dir '{cur_remote}': {e}");
+                emit_progress(
+                    app,
+                    transfer_id,
+                    "download",
+                    local_root,
+                    remote_root,
+                    0,
+                    0,
+                    "error",
+                    Some(err.clone()),
+                );
+                PortusError::Sftp(err)
+            })?;
+
+            for entry in rd {
+                let name = entry.file_name();
+                if name == "." || name == ".." {
+                    continue;
+                }
+                let meta = entry.metadata();
+                if meta.is_symlink() {
+                    continue;
+                }
+                let child_remote = entry.path();
+                let child_rel = if cur_rel.is_empty() {
+                    name
+                } else {
+                    format!("{cur_rel}/{name}")
+                };
+                if meta.is_dir() {
+                    subdirs.push(child_rel.clone());
+                    stack.push((child_remote, child_rel));
+                } else {
+                    let size = meta.len();
+                    total_bytes += size;
+                    files.push((child_remote, child_rel, size));
+                }
+            }
+        }
+
+        emit_progress(
+            app,
+            transfer_id,
+            "download",
+            local_root,
+            remote_root,
+            0,
+            total_bytes,
+            "running",
+            None,
+        );
+
+        let local_root_path = std::path::Path::new(local_root);
+        tokio::fs::create_dir_all(local_root_path)
+            .await
+            .map_err(|e| {
+                let err = format!("Failed to create local dir '{local_root}': {e}");
+                emit_progress(
+                    app,
+                    transfer_id,
+                    "download",
+                    local_root,
+                    remote_root,
+                    0,
+                    total_bytes,
+                    "error",
+                    Some(err.clone()),
+                );
+                PortusError::Sftp(err)
+            })?;
+        for rel_dir in subdirs {
+            let mut target = local_root_path.to_path_buf();
+            for seg in rel_dir.split('/').filter(|s| !s.is_empty() && *s != "..") {
+                target.push(seg);
+            }
+            let _ = tokio::fs::create_dir_all(&target).await;
+        }
+
+        let mut transferred = 0u64;
+        let mut buf = vec![0u8; CHUNK_SIZE];
+        let mut last_emit = Instant::now();
+
+        for (remote_file_path, rel_path, _) in files {
+            let mut target = local_root_path.to_path_buf();
+            for seg in rel_path.split('/').filter(|s| !s.is_empty() && *s != "..") {
+                target.push(seg);
+            }
+            if let Some(parent) = target.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            let mut remote_file = sess.sftp.open(&remote_file_path).await.map_err(|e| {
+                let err = format!("Failed to open remote file '{remote_file_path}': {e}");
+                emit_progress(
+                    app,
+                    transfer_id,
+                    "download",
+                    local_root,
+                    remote_root,
+                    transferred,
+                    total_bytes,
+                    "error",
+                    Some(err.clone()),
+                );
+                PortusError::Sftp(err)
+            })?;
+            let mut local_file = tokio::fs::File::create(&target).await.map_err(|e| {
+                let err = format!("Failed to create local file '{}': {e}", target.display());
+                emit_progress(
+                    app,
+                    transfer_id,
+                    "download",
+                    local_root,
+                    remote_root,
+                    transferred,
+                    total_bytes,
+                    "error",
+                    Some(err.clone()),
+                );
+                PortusError::Sftp(err)
+            })?;
+
+            loop {
+                let n = remote_file.read(&mut buf).await.map_err(|e| {
+                    let err = format!("Remote read failed: {e}");
+                    emit_progress(
+                        app,
+                        transfer_id,
+                        "download",
+                        local_root,
+                        remote_root,
+                        transferred,
+                        total_bytes,
+                        "error",
+                        Some(err.clone()),
+                    );
+                    PortusError::Sftp(err)
+                })?;
+                if n == 0 {
+                    break;
+                }
+                local_file.write_all(&buf[..n]).await.map_err(|e| {
+                    let err = format!("Local write failed: {e}");
+                    emit_progress(
+                        app,
+                        transfer_id,
+                        "download",
+                        local_root,
+                        remote_root,
+                        transferred,
+                        total_bytes,
+                        "error",
+                        Some(err.clone()),
+                    );
+                    PortusError::Sftp(err)
+                })?;
+                transferred += n as u64;
+                if last_emit.elapsed().as_millis() >= 80 {
+                    emit_progress(
+                        app,
+                        transfer_id,
+                        "download",
+                        local_root,
+                        remote_root,
+                        transferred,
+                        total_bytes,
+                        "running",
+                        None,
+                    );
+                    last_emit = Instant::now();
+                }
+            }
+            local_file.flush().await?;
+            let _ = remote_file.close().await;
+        }
+
+        emit_progress(
+            app,
+            transfer_id,
+            "download",
+            local_root,
+            remote_root,
+            transferred,
+            total_bytes.max(transferred),
+            "completed",
+            None,
+        );
+        Ok(())
+    }
+
     async fn get_stream_upload(&self, transfer_id: &str) -> Result<Arc<Mutex<ActiveStreamUpload>>> {
         self.stream_uploads
             .lock()
@@ -736,6 +1138,9 @@ impl SftpManager {
         total_bytes: u64,
     ) -> Result<()> {
         let sess = self.get_session(sftp_id).await?;
+        if let Some(parent) = remote_parent_dir(remote_path) {
+            ensure_remote_dir_all(&sess.sftp, &parent).await;
+        }
         let file = sess.sftp.create(remote_path).await.map_err(|e| {
             let err = format!("Failed to create remote file '{remote_path}': {e}");
             emit_progress(
@@ -980,6 +1385,98 @@ fn resolve_default_local_dir(candidates: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+fn remote_parent_dir(remote_path: &str) -> Option<String> {
+    let trimmed = remote_path.trim_end_matches('/');
+    let idx = trimmed.rfind('/')?;
+    if idx == 0 {
+        return None;
+    }
+    Some(trimmed[..idx].to_string())
+}
+
+fn remote_parent_dirs(remote_dir: &str) -> Vec<String> {
+    let clean = remote_dir.trim();
+    if clean.is_empty() || clean == "/" {
+        return Vec::new();
+    }
+    let absolute = clean.starts_with('/');
+    let mut current = String::new();
+    let mut out = Vec::new();
+    for seg in clean.split('/').filter(|s| !s.is_empty()) {
+        if current.is_empty() {
+            if absolute {
+                current = format!("/{seg}");
+            } else {
+                current = seg.to_string();
+            }
+        } else {
+            current = format!("{current}/{seg}");
+        }
+        out.push(current.clone());
+    }
+    out
+}
+
+fn join_remote_posix(base: &str, rel: &str) -> String {
+    let clean_rel = rel.trim_start_matches('/');
+    if base.is_empty() || base == "/" {
+        format!("/{clean_rel}")
+    } else {
+        format!("{}/{clean_rel}", base.trim_end_matches('/'))
+    }
+}
+
+async fn ensure_remote_dir_all(sftp: &SftpSession, remote_dir: &str) {
+    for prefix in remote_parent_dirs(remote_dir) {
+        let _ = sftp.create_dir(&prefix).await;
+    }
+}
+
+type LocalDirWalk = (Vec<String>, Vec<(PathBuf, String, u64)>, u64);
+
+fn collect_local_dir_entries(root: &std::path::Path) -> Result<LocalDirWalk> {
+    let mut subdirs: Vec<String> = Vec::new();
+    let mut files: Vec<(PathBuf, String, u64)> = Vec::new();
+    let mut total_bytes = 0u64;
+    let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
+
+    while let Some((cur_dir, cur_rel)) = stack.pop() {
+        let rd = std::fs::read_dir(&cur_dir).map_err(|e| {
+            PortusError::Sftp(format!(
+                "Failed to read local dir '{}': {e}",
+                cur_dir.display()
+            ))
+        })?;
+        let mut children: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+        children.sort_by_key(|e| e.file_name());
+        for entry in children {
+            let path = entry.path();
+            let sym_meta = std::fs::symlink_metadata(&path).map_err(|e| {
+                PortusError::Sftp(format!("Failed to stat '{}': {e}", path.display()))
+            })?;
+            if sym_meta.file_type().is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let rel = if cur_rel.is_empty() {
+                name
+            } else {
+                format!("{cur_rel}/{name}")
+            };
+            if sym_meta.is_dir() {
+                subdirs.push(rel.clone());
+                stack.push((path, rel));
+            } else if sym_meta.is_file() {
+                let len = sym_meta.len();
+                total_bytes += len;
+                files.push((path, rel, len));
+            }
+        }
+    }
+
+    Ok((subdirs, files, total_bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1042,6 +1539,36 @@ mod tests {
             msg.contains("No readable local directory"),
             "unexpected error: {msg}"
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_parent_dirs_and_collect_local_dir_entries_work() {
+        assert_eq!(
+            remote_parent_dirs("/home/user/a/b"),
+            vec!["/home", "/home/user", "/home/user/a", "/home/user/a/b"]
+        );
+        assert_eq!(remote_parent_dirs("/"), Vec::<String>::new());
+        assert_eq!(remote_parent_dir("/a/b/c.txt"), Some("/a/b".to_string()));
+        assert_eq!(remote_parent_dir("/c.txt"), None);
+        assert_eq!(join_remote_posix("/root", "sub/f.txt"), "/root/sub/f.txt");
+        assert_eq!(join_remote_posix("/", "sub/f.txt"), "/sub/f.txt");
+
+        let root = temp_test_root("collect_dir");
+        std::fs::create_dir_all(root.join("nested/deep")).unwrap();
+        std::fs::create_dir_all(root.join("empty_dir")).unwrap();
+        std::fs::write(root.join("top.txt"), b"hello").unwrap();
+        std::fs::write(root.join("nested/deep/inner.bin"), b"1234567").unwrap();
+
+        let (subdirs, files, total_bytes) = collect_local_dir_entries(&root).unwrap();
+        assert!(subdirs.contains(&"empty_dir".to_string()));
+        assert!(subdirs.contains(&"nested".to_string()));
+        assert!(subdirs.contains(&"nested/deep".to_string()));
+        let rel_files: Vec<String> = files.iter().map(|(_, rel, _)| rel.clone()).collect();
+        assert!(rel_files.contains(&"top.txt".to_string()));
+        assert!(rel_files.contains(&"nested/deep/inner.bin".to_string()));
+        assert_eq!(total_bytes, 12);
 
         let _ = std::fs::remove_dir_all(&root);
     }

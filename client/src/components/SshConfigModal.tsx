@@ -100,33 +100,33 @@ export const SshConfigModal: React.FC<SshConfigModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-2xl overflow-hidden rounded-xl border border-slate-700/70 bg-[#111622] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+      <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
           <div className="flex items-center gap-2">
-            <FileCode className="h-4 w-4 text-sky-400" />
-            <h2 className="text-sm font-semibold text-slate-100">
+            <FileCode className="h-4 w-4 text-brand-text" />
+            <h2 className="text-sm font-bold text-ink">
               {t("sshConfig.title")}
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+            className="rounded-lg p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="border-b border-slate-800 px-5 pt-3">
+        <div className="border-b border-line px-5 pt-3">
           <div className="flex gap-4">
             <button
               type="button"
               onClick={() => setTab("import")}
               className={`border-b-2 pb-2.5 text-xs font-semibold transition ${
                 tab === "import"
-                  ? "border-sky-400 text-sky-300"
-                  : "border-transparent text-slate-400 hover:text-slate-200"
+                  ? "border-brand text-brand-text"
+                  : "border-transparent text-ink-muted hover:text-ink"
               }`}
             >
               {t("sshConfig.importTab")}
@@ -136,8 +136,8 @@ export const SshConfigModal: React.FC<SshConfigModalProps> = ({
               onClick={() => void handleLoadExport()}
               className={`border-b-2 pb-2.5 text-xs font-semibold transition ${
                 tab === "export"
-                  ? "border-sky-400 text-sky-300"
-                  : "border-transparent text-slate-400 hover:text-slate-200"
+                  ? "border-brand text-brand-text"
+                  : "border-transparent text-ink-muted hover:text-ink"
               }`}
             >
               {t("sshConfig.exportTab")}
@@ -149,12 +149,12 @@ export const SshConfigModal: React.FC<SshConfigModalProps> = ({
           {tab === "import" ? (
             <>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-slate-400">
+                <span className="text-xs text-ink-secondary">
                   {t("sshConfig.importDesc")}
                 </span>
-                <label className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-[#161c2c] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#1d2538]">
+                <label className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-surface-muted px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-hover">
                   <Upload className="h-3.5 w-3.5" />
-                  {t("sftp.uploadFiles")}
+                  <span>{t("sftp.uploadFiles")}</span>
                   <input
                     type="file"
                     onChange={handleFileUpload}
@@ -167,11 +167,11 @@ export const SshConfigModal: React.FC<SshConfigModalProps> = ({
                 value={importText}
                 onChange={(e) => setImportText(e.target.value)}
                 placeholder={`Host prod-edge\n  HostName 198.51.100.20\n  User ops\n  Port 22\n  ForwardAgent yes`}
-                className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] p-3 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+                className="w-full rounded-xl border border-line bg-surface-muted p-3 font-mono text-xs text-ink outline-none focus:border-brand"
               />
               {warnings.length > 0 && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-                  <ul className="list-disc pl-4 space-y-0.5">
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
+                  <ul className="list-disc space-y-0.5 pl-4">
                     {warnings.map((w, idx) => (
                       <li key={idx}>{w}</li>
                     ))}
@@ -182,7 +182,7 @@ export const SshConfigModal: React.FC<SshConfigModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="rounded-lg border border-slate-700 px-3.5 py-2 text-xs text-slate-300 hover:bg-slate-800"
+                  className="rounded-full border border-line bg-surface-muted px-4 py-2 text-xs font-semibold text-ink-secondary hover:bg-surface-hover"
                 >
                   {t("common.cancel")}
                 </button>
@@ -190,7 +190,7 @@ export const SshConfigModal: React.FC<SshConfigModalProps> = ({
                   type="button"
                   disabled={busy || !importText.trim()}
                   onClick={() => void handleImport()}
-                  className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-60"
+                  className="rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
                 >
                   {busy ? t("common.loading") : t("sshConfig.importBtn")}
                 </button>
@@ -202,29 +202,29 @@ export const SshConfigModal: React.FC<SshConfigModalProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleCopy()}
-                  className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#161c2c] px-2.5 py-1.5 text-xs text-slate-200 hover:bg-[#1d2538]"
+                  className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface-muted px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-hover"
                 >
                   {copied ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    <Check className="h-3.5 w-3.5 text-emerald-500" />
                   ) : (
                     <Copy className="h-3.5 w-3.5" />
                   )}
-                  {copied ? t("common.copied") : t("sshConfig.exportCopy")}
+                  <span>{copied ? t("common.copied") : t("sshConfig.exportCopy")}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleDownloadFile}
-                  className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+                  className="flex items-center gap-1.5 rounded-full bg-brand px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  {t("sshConfig.exportDownload")}
+                  <span>{t("sshConfig.exportDownload")}</span>
                 </button>
               </div>
               <textarea
                 readOnly
                 rows={12}
                 value={busy ? t("common.loading") : exportText}
-                className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] p-3 font-mono text-xs text-slate-200 outline-none"
+                className="w-full rounded-xl border border-line bg-surface-muted p-3 font-mono text-xs text-ink outline-none"
               />
             </>
           )}

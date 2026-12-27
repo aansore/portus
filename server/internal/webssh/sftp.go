@@ -1,6 +1,7 @@
 package webssh
 
 import (
+	"archive/zip"
 	"errors"
 	"fmt"
 	"io"
@@ -622,6 +623,9 @@ func (m *Manager) HandleUpload(c *fiber.Ctx) error {
 	defer func() { _ = src.Close() }()
 
 	remotePath := resolveSFTPPath(sess, remotePathRaw)
+	if dir := path.Dir(remotePath); dir != "" && dir != "/" && dir != "." {
+		_ = sess.client.MkdirAll(dir)
+	}
 	dst, err := sess.client.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return writeSFTPOpErr(c, fmt.Sprintf("failed to create remote file '%s'", remotePath), err)
@@ -655,6 +659,88 @@ func (s *sftpDownloadStream) Close() error {
 	return s.file.Close()
 }
 
+func streamSFTPDirZip(sess *sftpSession, root string, pw *io.PipeWriter) {
+	zw := zip.NewWriter(pw)
+	type frame struct {
+		abs string
+		rel string
+	}
+	stack := []frame{{abs: root, rel: ""}}
+	var streamErr error
+
+	for len(stack) > 0 && streamErr == nil {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		sess.touch()
+
+		infos, err := sess.client.ReadDir(cur.abs)
+		if err != nil {
+			streamErr = err
+			break
+		}
+
+		wroteChild := false
+		for _, info := range infos {
+			name := info.Name()
+			if name == "." || name == ".." {
+				continue
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				continue
+			}
+			wroteChild = true
+			childAbs := path.Join(cur.abs, name)
+			childRel := name
+			if cur.rel != "" {
+				childRel = cur.rel + "/" + name
+			}
+			if info.IsDir() {
+				stack = append(stack, frame{abs: childAbs, rel: childRel})
+				continue
+			}
+
+			hdr, hErr := zip.FileInfoHeader(info)
+			if hErr != nil {
+				streamErr = hErr
+				break
+			}
+			hdr.Name = childRel
+			hdr.Method = zip.Deflate
+			w, cErr := zw.CreateHeader(hdr)
+			if cErr != nil {
+				streamErr = cErr
+				break
+			}
+			f, oErr := sess.client.Open(childAbs)
+			if oErr != nil {
+				streamErr = oErr
+				break
+			}
+			_, cpErr := io.Copy(w, &sftpDownloadStream{file: f, sess: sess})
+			_ = f.Close()
+			if cpErr != nil {
+				streamErr = cpErr
+				break
+			}
+		}
+
+		if streamErr == nil && !wroteChild && cur.rel != "" {
+			if _, err := zw.Create(cur.rel + "/"); err != nil {
+				streamErr = err
+			}
+		}
+	}
+
+	if closeErr := zw.Close(); streamErr == nil {
+		streamErr = closeErr
+	}
+	if streamErr != nil {
+		_ = pw.CloseWithError(streamErr)
+	} else {
+		_ = pw.Close()
+	}
+}
+
 // HandleDownload handles GET /api/v1/web/sftp/download?sftp_id=...&remote_path=...
 func (m *Manager) HandleDownload(c *fiber.Ctx) error {
 	userID, _, ok := authIdentity(c)
@@ -679,7 +765,20 @@ func (m *Manager) HandleDownload(c *fiber.Ctx) error {
 		return writeSFTPOpErr(c, fmt.Sprintf("failed to stat '%s'", remotePath), err)
 	}
 	if stat.IsDir() {
-		return c.Status(fiber.StatusBadRequest).JSON(errorResponse{Error: "cannot download a directory"})
+		base := path.Base(path.Clean(remotePath))
+		if base == "" || base == "/" || base == "." {
+			base = "folder"
+		}
+		zipName := base + ".zip"
+		disposition := mime.FormatMediaType("attachment", map[string]string{"filename": zipName})
+		if disposition == "" {
+			disposition = "attachment"
+		}
+		c.Set(fiber.HeaderContentDisposition, disposition)
+		c.Set(fiber.HeaderContentType, "application/zip")
+		pr, pw := io.Pipe()
+		go streamSFTPDirZip(sess, remotePath, pw)
+		return c.SendStream(pr, -1)
 	}
 
 	f, err := sess.client.Open(remotePath)

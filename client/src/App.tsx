@@ -10,7 +10,8 @@ import { AdminUsersView } from "./components/AdminUsersView";
 import { CommandPalette } from "./components/CommandPalette";
 import { HostsView } from "./components/HostsView";
 import { KeychainView } from "./components/KeychainView";
-import { MobileHeader, MobileNav } from "./components/MobileNav";
+import { MobileMoreView } from "./components/MobileMoreView";
+import { MobileNav } from "./components/MobileNav";
 import { PortForwardView } from "./components/PortForwardView";
 import { PortusLogo } from "./components/PortusLogo";
 import { SettingsView } from "./components/SettingsView";
@@ -28,6 +29,12 @@ import {
   vaultTouchActivity,
   vaultTryAutoUnlock,
 } from "./lib/tauri";
+import {
+  applyUiThemeToDocument,
+  getSystemPrefersDark,
+  normalizeUiThemeMode,
+  resolveUiTheme,
+} from "./lib/theme";
 import { usePortusStore } from "./store/usePortusStore";
 
 export const App: React.FC = () => {
@@ -36,6 +43,8 @@ export const App: React.FC = () => {
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
   const syncStatus = usePortusStore((s) => s.syncStatus);
   const activeSection = usePortusStore((s) => s.activeSection);
+  const setActiveSection = usePortusStore((s) => s.setActiveSection);
+  const uiTheme = usePortusStore((s) => s.settings.uiTheme);
   const bootstrap = usePortusStore((s) => s.bootstrap);
   const toasts = usePortusStore((s) => s.toasts);
   const dismissToast = usePortusStore((s) => s.dismissToast);
@@ -53,6 +62,41 @@ export const App: React.FC = () => {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  useEffect(() => {
+    const mode = normalizeUiThemeMode(uiTheme);
+    const syncDocumentTheme = () => {
+      applyUiThemeToDocument(resolveUiTheme(mode, getSystemPrefersDark()));
+    };
+    syncDocumentTheme();
+    if (
+      mode !== "system" ||
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => syncDocumentTheme();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    mq.addListener?.(onChange);
+    return () => mq.removeListener?.(onChange);
+  }, [uiTheme]);
+
+  useEffect(() => {
+    if (activeSection !== "more") return;
+    const checkViewport = () => {
+      if (window.innerWidth >= 768) {
+        setActiveSection("settings");
+      }
+    };
+    checkViewport();
+    window.addEventListener("resize", checkViewport);
+    return () => window.removeEventListener("resize", checkViewport);
+  }, [activeSection, setActiveSection]);
 
   useEffect(() => {
     let active = true;
@@ -170,9 +214,6 @@ export const App: React.FC = () => {
     };
   }, [vaultStatus.unlocked, syncStatus.loggedIn]);
 
-  const hideMobileChromeForTerminalIme =
-    keyboardOpen && activeSection === "terminal";
-
   const rootViewportStyle: React.CSSProperties | undefined =
     !nativeImeManaged && viewportHeight !== null
       ? {
@@ -187,12 +228,12 @@ export const App: React.FC = () => {
   return (
     <div
       style={rootViewportStyle}
-      className="relative h-[100dvh] w-screen overflow-hidden bg-[#0b0e14] text-slate-100"
+      className="relative h-[100dvh] w-screen overflow-hidden bg-canvas text-ink transition-colors duration-150"
     >
       {!bootstrapped ? (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3">
-          <PortusLogo className="h-11 w-11 animate-pulse" />
-          <span className="text-xs font-medium tracking-wide text-slate-400">
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-canvas">
+          <PortusLogo className="h-12 w-12 animate-pulse" />
+          <span className="text-xs font-medium tracking-wide text-ink-muted">
             {t("common.initializing")}
           </span>
         </div>
@@ -201,9 +242,8 @@ export const App: React.FC = () => {
       ) : (
         <div className="flex h-full w-full flex-col md:flex-row">
           <Sidebar />
-          {!hideMobileChromeForTerminalIme && <MobileHeader />}
 
-          <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+          <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas">
             {activeSection === "hosts" && <HostsView />}
             <div
               className={`h-full w-full ${
@@ -225,6 +265,7 @@ export const App: React.FC = () => {
             {activeSection === "admin" && syncStatus.role === "admin" && (
               <AdminUsersView />
             )}
+            {activeSection === "more" && <MobileMoreView />}
             {activeSection === "settings" && (
               <SettingsView updater={updater} />
             )}
@@ -238,7 +279,7 @@ export const App: React.FC = () => {
 
       {/* Toast Notification Stack */}
       {toasts.length > 0 && (
-        <div className="pointer-events-none fixed bottom-16 right-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 md:bottom-4">
+        <div className="pointer-events-none fixed bottom-24 right-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 md:bottom-4">
           {toasts.map((toast) => {
             const Icon =
               toast.kind === "success"
@@ -250,25 +291,25 @@ export const App: React.FC = () => {
                     : Info;
             const tone =
               toast.kind === "success"
-                ? "border-emerald-500/40 text-emerald-300"
+                ? "border-emerald-500/40 text-emerald-600 dark:text-emerald-300"
                 : toast.kind === "error"
-                  ? "border-rose-500/40 text-rose-300"
+                  ? "border-rose-500/40 text-rose-600 dark:text-rose-300"
                   : toast.kind === "warning"
-                    ? "border-amber-500/40 text-amber-300"
-                    : "border-sky-500/40 text-sky-300";
+                    ? "border-amber-500/40 text-amber-600 dark:text-amber-300"
+                    : "border-sky-500/40 text-sky-600 dark:text-sky-300";
 
             return (
               <div
                 key={toast.id}
-                className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border bg-[#111622]/95 p-3 shadow-2xl backdrop-blur ${tone}`}
+                className={`pointer-events-auto flex items-start gap-2.5 rounded-2xl border bg-surface/95 p-3 shadow-card backdrop-blur-md ${tone}`}
               >
                 <Icon className="mt-0.5 h-4 w-4 shrink-0" />
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold text-slate-100">
+                  <div className="text-xs font-semibold text-ink">
                     {toast.title}
                   </div>
                   {toast.message && (
-                    <div className="mt-0.5 break-words text-[11px] text-slate-400">
+                    <div className="mt-0.5 break-words text-[11px] text-ink-secondary">
                       {toast.message}
                     </div>
                   )}
@@ -276,7 +317,7 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => dismissToast(toast.id)}
-                  className="rounded p-0.5 text-slate-500 hover:text-slate-200"
+                  className="rounded-md p-0.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>

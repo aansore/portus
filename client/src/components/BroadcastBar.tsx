@@ -46,7 +46,7 @@ export const BroadcastBar: React.FC = () => {
     <div className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+          <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300">
             <Radio className="h-3.5 w-3.5 animate-pulse" />
             {t("broadcast.label", {
               active: activeTargets.length,
@@ -59,14 +59,14 @@ export const BroadcastBar: React.FC = () => {
             onClick={() =>
               setBroadcastSessionIds(sessionList.map((s) => s.sessionId))
             }
-            className="rounded border border-amber-500/30 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-500/20"
+            className="rounded-full border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-200"
           >
             {t("common.all")}
           </button>
           <button
             type="button"
             onClick={() => setBroadcastSessionIds([])}
-            className="rounded border border-amber-500/30 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-500/20"
+            className="rounded-full border border-amber-500/40 px-2 py-0.5 text-[10px] font-semibold text-amber-700 hover:bg-amber-500/20 dark:text-amber-200"
           >
             {t("common.none")}
           </button>
@@ -78,14 +78,14 @@ export const BroadcastBar: React.FC = () => {
                 key={sess.sessionId}
                 type="button"
                 onClick={() => toggleBroadcastSession(sess.sessionId)}
-                className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition ${
+                className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
                   selected
-                    ? "bg-amber-500/25 text-amber-100 ring-1 ring-amber-400/50"
-                    : "bg-[#111622] text-slate-400 hover:text-slate-200"
+                    ? "bg-amber-500/25 text-amber-900 ring-1 ring-amber-500/50 dark:text-amber-100"
+                    : "bg-surface text-ink-secondary hover:text-ink"
                 }`}
               >
                 {selected ? (
-                  <CheckSquare className="h-3 w-3 text-amber-300" />
+                  <CheckSquare className="h-3 w-3 text-amber-600 dark:text-amber-300" />
                 ) : (
                   <Square className="h-3 w-3" />
                 )}
@@ -98,7 +98,7 @@ export const BroadcastBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setBroadcastEnabled(false)}
-          className="rounded p-1 text-amber-300 hover:bg-amber-500/20"
+          className="rounded-full p-1 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300"
           title={t("broadcast.exit")}
         >
           <X className="h-3.5 w-3.5" />
@@ -118,24 +118,24 @@ export const BroadcastBar: React.FC = () => {
               ? t("broadcast.placeholder", { count: activeTargets.length })
               : t("broadcast.placeholderEmpty")
           }
-          className="flex-1 rounded-lg border border-amber-500/30 bg-[#0b0e14] px-3 py-1.5 font-mono text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-amber-400"
+          className="flex-1 rounded-xl border border-amber-500/40 bg-surface px-3 py-1.5 font-mono text-xs text-ink placeholder-ink-muted outline-none focus:border-amber-500"
         />
-        <label className="hidden items-center gap-1 text-[11px] text-amber-200 sm:flex">
+        <label className="hidden items-center gap-1 text-[11px] font-medium text-amber-800 dark:text-amber-200 sm:flex">
           <input
             type="checkbox"
             checked={appendNewline}
             onChange={(e) => setAppendNewline(e.target.checked)}
-            className="accent-amber-400"
+            className="accent-amber-500"
           />
           {t("broadcast.enter")}
         </label>
         <button
           type="submit"
           disabled={!commandInput || activeTargets.length === 0}
-          className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
+          className="flex items-center gap-1.5 rounded-full bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
         >
           <Send className="h-3.5 w-3.5" />
-          {t("broadcast.send")}
+          <span>{t("broadcast.send")}</span>
         </button>
       </form>
     </div>

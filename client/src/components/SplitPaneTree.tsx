@@ -104,14 +104,14 @@ export const SplitPaneTree: React.FC<SplitPaneTreeProps> = ({
         role="separator"
         aria-orientation={isHorizontal ? "vertical" : "horizontal"}
         onPointerDown={handleStartDrag}
-        className={`group flex shrink-0 items-center justify-center bg-transparent transition hover:bg-sky-500/30 ${
+        className={`group flex shrink-0 items-center justify-center bg-transparent transition hover:bg-brand/25 ${
           isHorizontal
             ? "w-1.5 cursor-col-resize px-0.5"
             : "h-1.5 cursor-row-resize py-0.5"
         }`}
       >
         <div
-          className={`rounded-full bg-slate-700/70 group-hover:bg-sky-400 ${
+          className={`rounded-full bg-line-strong group-hover:bg-brand ${
             isHorizontal ? "h-8 w-0.5" : "h-0.5 w-8"
           }`}
         />

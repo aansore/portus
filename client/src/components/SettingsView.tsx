@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  ChevronLeft,
   Clock,
   Cloud,
   Eye,
@@ -10,10 +11,13 @@ import {
   Laptop,
   Lock,
   LogOut,
+  Monitor,
+  Moon,
   Palette,
   RefreshCw,
   ShieldAlert,
   Smartphone,
+  Sun,
   Trash2,
 } from "lucide-react";
 import type { UpdaterController } from "../hooks/useUpdater";
@@ -29,6 +33,7 @@ import {
   syncLogout,
   syncRevokeDevice,
 } from "../lib/tauri";
+import { normalizeCursorStyle, normalizeUiThemeMode } from "../lib/theme";
 import {
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
@@ -38,7 +43,11 @@ import {
   matchFontPreset,
   TERMINAL_FONT_PRESETS,
 } from "../themes/terminalFonts";
-import { TERMINAL_THEME_LIST } from "../themes/terminalThemes";
+import {
+  getTerminalTheme,
+  TERMINAL_THEME_LIST,
+} from "../themes/terminalThemes";
+import type { TerminalCursorStyle, UiThemeMode } from "../types";
 
 interface SettingsViewProps {
   updater: UpdaterController;
@@ -49,7 +58,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const settings = usePortusStore((s) => s.settings);
   const saveSettings = usePortusStore((s) => s.saveSettings);
   const setLanguage = usePortusStore((s) => s.setLanguage);
+  const setUiTheme = usePortusStore((s) => s.setUiTheme);
+  const setCursorStyle = usePortusStore((s) => s.setCursorStyle);
   const setFontSize = usePortusStore((s) => s.setFontSize);
+  const setActiveSection = usePortusStore((s) => s.setActiveSection);
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
   const lockVault = usePortusStore((s) => s.lockVault);
   const setLockTimeout = usePortusStore((s) => s.setLockTimeout);
@@ -61,6 +73,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const pushToast = usePortusStore((s) => s.pushToast);
 
   const isTauri = isTauriRuntime();
+  const uiThemeMode = normalizeUiThemeMode(settings.uiTheme);
+  const cursorStyle = normalizeCursorStyle(settings.cursorStyle);
+  const activeTerminalTheme = getTerminalTheme(settings.theme);
 
   const [serverUrl, setServerUrl] = useState(
     syncStatus.serverUrl ||
@@ -109,7 +124,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   ]);
 
   const newPwStrength = (() => {
-    if (!newPw) return { label: "", pct: 0, color: "bg-slate-700" };
+    if (!newPw) return { label: "", pct: 0, color: "bg-slate-400" };
     let score = 0;
     if (newPw.length >= 8) score += 1;
     if (newPw.length >= 12) score += 1;
@@ -120,7 +135,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     if (score === 2)
       return { label: t("auth.strengthFair"), pct: 50, color: "bg-amber-500" };
     if (score === 3)
-      return { label: t("auth.strengthStrong"), pct: 75, color: "bg-sky-500" };
+      return { label: t("auth.strengthStrong"), pct: 75, color: "bg-blue-500" };
     return {
       label: t("auth.strengthExcellent"),
       pct: 100,
@@ -313,43 +328,118 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     }
   };
 
+  const themeChoices: Array<{
+    id: UiThemeMode;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    { id: "system", label: t("theme.system"), icon: Monitor },
+    { id: "light", label: t("theme.light"), icon: Sun },
+    { id: "dark", label: t("theme.dark"), icon: Moon },
+  ];
+
+  const cursorChoices: Array<{
+    id: TerminalCursorStyle;
+    label: string;
+    glyph: string;
+  }> = [
+    { id: "block", label: t("settings.cursorBlock"), glyph: "█" },
+    { id: "underline", label: t("settings.cursorUnderline"), glyph: "▁" },
+    { id: "bar", label: t("settings.cursorBar"), glyph: "│" },
+  ];
+
   return (
-    <div className="h-full overflow-y-auto p-4 sm:p-6">
-      <div className="mx-auto max-w-4xl space-y-6">
+    <div className="pt-safe h-full overflow-y-auto bg-canvas px-4 pb-28 pt-3 sm:p-6">
+      <div className="mx-auto max-w-4xl space-y-5">
+        {/* Mobile Back Pill */}
+        <div className="flex items-center md:hidden">
+          <button
+            type="button"
+            onClick={() => setActiveSection("more")}
+            className="flex h-9 items-center gap-1 rounded-full border border-line bg-surface px-3 text-xs font-semibold text-ink shadow-card"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            <span>{t("nav.more")}</span>
+          </button>
+        </div>
+
         <div>
-          <h1 className="text-base font-semibold text-slate-100">
+          <h1 className="text-[28px] font-bold leading-tight tracking-tight text-ink md:text-xl">
             {t("settings.title")}
           </h1>
-          <p className="mt-0.5 text-xs text-slate-400">
+          <p className="mt-0.5 text-xs text-ink-secondary">
             {isTauri
               ? t("settings.subtitleNative")
               : t("settings.subtitleWeb")}
           </p>
         </div>
 
-        {/* Language Section */}
-        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5">
+        {/* Interface Theme Section */}
+        <section className="rounded-2xl border border-line bg-surface p-5 shadow-card">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-start gap-3">
-              <Globe className="mt-0.5 h-5 w-5 text-sky-400" />
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
+                <Palette className="h-[18px] w-[18px]" />
+              </span>
               <div>
-                <div className="text-sm font-semibold text-slate-100">
+                <div className="text-sm font-bold text-ink">
+                  {t("theme.label")}
+                </div>
+                <p className="mt-0.5 text-xs text-ink-secondary">
+                  {t("theme.description")}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 rounded-full border border-line bg-surface-muted p-1">
+              {themeChoices.map((choice) => {
+                const Icon = choice.icon;
+                const active = uiThemeMode === choice.id;
+                return (
+                  <button
+                    key={choice.id}
+                    type="button"
+                    onClick={() => void setUiTheme(choice.id)}
+                    className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? "bg-brand text-white shadow-sm"
+                        : "text-ink-secondary hover:text-ink"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{choice.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* Language Section */}
+        <section className="rounded-2xl border border-line bg-surface p-5 shadow-card">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-300">
+                <Globe className="h-[18px] w-[18px]" />
+              </span>
+              <div>
+                <div className="text-sm font-bold text-ink">
                   {t("settings.languageTitle")}
                 </div>
-                <p className="mt-0.5 text-xs text-slate-400">
+                <p className="mt-0.5 text-xs text-ink-secondary">
                   {t("settings.languageDesc")}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0b0e14] p-1">
+            <div className="flex items-center gap-1 rounded-full border border-line bg-surface-muted p-1">
               <button
                 type="button"
                 onClick={() => void handleSelectLanguage("en")}
-                className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition ${
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
                   lang === "en"
-                    ? "bg-sky-600 text-white"
-                    : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                    ? "bg-brand text-white shadow-sm"
+                    : "text-ink-secondary hover:text-ink"
                 }`}
               >
                 {t("settings.langEn")}
@@ -357,10 +447,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               <button
                 type="button"
                 onClick={() => void handleSelectLanguage("zh")}
-                className={`rounded-md px-3.5 py-1.5 text-xs font-semibold transition ${
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
                   lang === "zh"
-                    ? "bg-sky-600 text-white"
-                    : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                    ? "bg-brand text-white shadow-sm"
+                    : "text-ink-secondary hover:text-ink"
                 }`}
               >
                 {t("settings.langZh")}
@@ -369,11 +459,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
           </div>
         </section>
 
-        {/* Appearance Section */}
-        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <Palette className="h-4 w-4 text-sky-400" />
-            {t("settings.appearanceTitle")}
+        {/* Terminal Appearance & Cursor Section */}
+        <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-card">
+          <div className="flex items-center gap-2 text-sm font-bold text-ink">
+            <Palette className="h-4 w-4 text-brand-text" />
+            <span>{t("settings.appearanceTitle")}</span>
           </div>
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -386,19 +476,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                   key={preset.id}
                   type="button"
                   onClick={() => void handleAppearanceSave({ theme: preset.id })}
-                  className={`flex flex-col rounded-xl border p-3 text-left transition ${
+                  className={`flex flex-col rounded-2xl border p-3 text-left transition ${
                     selected
-                      ? "border-sky-500 bg-sky-500/10"
-                      : "border-slate-800 bg-[#0b0e14] hover:border-slate-700"
+                      ? "border-brand bg-brand-soft"
+                      : "border-line bg-surface-muted/50 hover:border-line-strong"
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-100">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-bold text-ink">
                       {preset.name}
                     </span>
-                    <div className="flex gap-1">
+                    <div className="flex shrink-0 gap-1">
                       <span
-                        className="h-3 w-3 rounded-full border border-white/15"
+                        className="h-3 w-3 rounded-full border border-black/15 dark:border-white/20"
                         style={{ backgroundColor: preset.theme.background }}
                       />
                       <span
@@ -415,7 +505,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                       />
                     </div>
                   </div>
-                  <span className="mt-1 text-[11px] text-slate-400">
+                  <span className="mt-1 text-[11px] text-ink-secondary">
                     {preset.description}
                   </span>
                 </button>
@@ -423,9 +513,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             })}
           </div>
 
-          <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-3">
+          {/* Cursor Style 3-way selector */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-surface-muted/50 p-3.5">
             <div>
-              <label className="mb-1 block text-xs text-slate-300">
+              <div className="text-xs font-bold text-ink">
+                {t("settings.cursorStyle")}
+              </div>
+              <div className="mt-0.5 text-[11px] text-ink-secondary">
+                {t("settings.cursorStyleDesc")}
+              </div>
+            </div>
+            <div className="flex items-center gap-1 rounded-full border border-line bg-surface p-1 shadow-sm">
+              {cursorChoices.map((choice) => {
+                const active = cursorStyle === choice.id;
+                return (
+                  <button
+                    key={choice.id}
+                    type="button"
+                    onClick={() => void setCursorStyle(choice.id)}
+                    className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? "bg-brand text-white shadow-sm"
+                        : "text-ink-secondary hover:text-ink"
+                    }`}
+                  >
+                    <span className="font-mono text-sm leading-none">
+                      {choice.glyph}
+                    </span>
+                    <span>{choice.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 pt-1 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-ink-secondary">
                 {t("settings.fontFamily")}
               </label>
               <select
@@ -446,7 +570,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     void handleAppearanceSave({ fontFamily: preset.family });
                   }
                 }}
-                className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 text-xs text-ink outline-none focus:border-brand"
               >
                 {TERMINAL_FONT_PRESETS.map((preset) => (
                   <option key={preset.id} value={preset.id}>
@@ -465,13 +589,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     void handleAppearanceSave({ fontFamily: e.target.value })
                   }
                   placeholder='"JetBrains Mono", monospace'
-                  className="mt-2 w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+                  className="mt-2 w-full rounded-xl border border-line bg-surface-muted px-3 py-2 font-mono text-xs text-ink outline-none focus:border-brand"
                 />
               )}
             </div>
 
             <div>
-              <label className="mb-1 block text-xs text-slate-300">
+              <label className="mb-1 block text-xs font-medium text-ink-secondary">
                 {t("settings.fontSize", { size: settings.fontSize })}
               </label>
               <input
@@ -480,12 +604,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 max={MAX_TERMINAL_FONT_SIZE}
                 value={settings.fontSize}
                 onChange={(e) => setFontSize(Number(e.target.value))}
-                className="mt-2 w-full accent-sky-500"
+                className="mt-2.5 w-full accent-blue-600"
               />
             </div>
 
             <div>
-              <label className="mb-1 block text-xs text-slate-300">
+              <label className="mb-1 block text-xs font-medium text-ink-secondary">
                 {t("settings.scrollback")}
               </label>
               <input
@@ -499,55 +623,77 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     scrollback: Math.max(500, Number(e.target.value) || 5000),
                   })
                 }
-                className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+                className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 font-mono text-xs text-ink outline-none focus:border-brand"
               />
             </div>
           </div>
 
-          <div className="rounded-lg border border-slate-800 bg-[#0b0e14] px-3.5 py-2.5">
-            <div className="mb-1 text-[10px] uppercase tracking-wider text-slate-500">
+          {/* Live Font & Blinking Cursor Preview */}
+          <div
+            className="rounded-xl border border-line px-4 py-3 transition-colors"
+            style={{
+              backgroundColor: activeTerminalTheme.theme.background ?? "#0f172a",
+              color: activeTerminalTheme.theme.foreground ?? "#f1f5f9",
+            }}
+          >
+            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider opacity-60">
               {t("settings.fontPreview")}
             </div>
             <div
-              className="truncate text-slate-200"
+              className="flex items-center truncate"
               style={{
                 fontFamily: settings.fontFamily,
                 fontSize: `${settings.fontSize}px`,
               }}
             >
-              ssh ops@prod-01:~$ 0O1lI []{"{}"} =&gt; != ~/portus
+              <span>ssh ops@prod-01:~$ 0O1lI []{"{}"} =&gt; ~/portus&nbsp;</span>
+              <span
+                aria-hidden="true"
+                className={`portus-cursor-preview inline-block align-middle ${
+                  cursorStyle === "block"
+                    ? "h-[1.15em] w-[0.6em]"
+                    : cursorStyle === "underline"
+                      ? "mt-[0.85em] h-[2px] w-[0.65em]"
+                      : "h-[1.15em] w-[2px]"
+                }`}
+                style={{
+                  backgroundColor: activeTerminalTheme.theme.cursor ?? "#38bdf8",
+                }}
+              />
             </div>
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-slate-300">
+          <label className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
             <input
               type="checkbox"
               checked={settings.copyOnSelect}
               onChange={(e) =>
                 void handleAppearanceSave({ copyOnSelect: e.target.checked })
               }
-              className="accent-sky-500"
+              className="accent-blue-600"
             />
-            {t("settings.copyOnSelect")}
+            <span>{t("settings.copyOnSelect")}</span>
           </label>
         </section>
 
         {/* Session & Auto-Lock */}
-        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
+        <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-card">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex items-start gap-3">
-              <Clock className="mt-0.5 h-5 w-5 text-sky-400" />
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                <Clock className="h-[18px] w-[18px]" />
+              </span>
               <div>
-                <div className="text-sm font-semibold text-slate-100">
+                <div className="text-sm font-bold text-ink">
                   {t("settings.sessionTitle")}
                 </div>
-                <p className="mt-0.5 text-xs text-slate-400">
+                <p className="mt-0.5 text-xs text-ink-secondary">
                   {isTauri
                     ? t("settings.sessionDescNative")
                     : t("settings.sessionDescWeb")}
                 </p>
                 {!isTauri && vaultStatus.sessionExpiresAt && (
-                  <p className="mt-1 font-mono text-[11px] text-sky-300/90">
+                  <p className="mt-1 font-mono text-[11px] text-brand-text">
                     {t("settings.cookieValidUntil", {
                       date: new Date(
                         vaultStatus.sessionExpiresAt
@@ -567,7 +713,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     : String(vaultStatus.lockTimeoutMinutes)
                 }
                 onChange={(e) => void handleLockTimeoutChange(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-sky-500"
+                className="rounded-full border border-line bg-surface-muted px-3.5 py-1.5 text-xs font-medium text-ink outline-none focus:border-brand"
               >
                 <option value="never">
                   {isTauri
@@ -590,10 +736,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               <button
                 type="button"
                 onClick={() => void lockVault()}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+                className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3.5 py-1.5 text-xs font-semibold text-ink transition hover:bg-surface-hover"
               >
-                <Lock className="h-3.5 w-3.5 text-sky-400" />
-                {t("settings.lockNow")}
+                <Lock className="h-3.5 w-3.5 text-brand-text" />
+                <span>{t("settings.lockNow")}</span>
               </button>
             </div>
           </div>
@@ -601,39 +747,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
 
         {/* Change Master Password (Sync Account) */}
         {syncStatus.loggedIn && (
-          <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
+          <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-card">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                <KeyRound className="h-4 w-4 text-sky-400" />
-                {t("settings.changePwTitle")}
+              <div className="flex items-center gap-2 text-sm font-bold text-ink">
+                <KeyRound className="h-4 w-4 text-brand-text" />
+                <span>{t("settings.changePwTitle")}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowPwFields((v) => !v)}
-                className="flex items-center gap-1 rounded-md border border-slate-700 bg-[#0b0e14] px-2.5 py-1 text-[11px] text-slate-300 hover:text-white"
+                className="flex items-center gap-1 rounded-full border border-line bg-surface-muted px-3 py-1 text-[11px] font-semibold text-ink-secondary hover:text-ink"
               >
                 {showPwFields ? (
                   <>
                     <EyeOff className="h-3 w-3" />
-                    {t("common.hide")}
+                    <span>{t("common.hide")}</span>
                   </>
                 ) : (
                   <>
                     <Eye className="h-3 w-3" />
-                    {t("common.show")}
+                    <span>{t("common.show")}</span>
                   </>
                 )}
               </button>
             </div>
 
             {syncStatus.mustChangePassword && (
-              <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
                 <div>
                   <div className="font-semibold">
                     {t("settings.tempPwActive")}
                   </div>
-                  <p className="mt-0.5 text-[11px] text-amber-300/90">
+                  <p className="mt-0.5 text-[11px] opacity-90">
                     {t("settings.tempPwDesc")}
                   </p>
                 </div>
@@ -643,7 +789,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             <form onSubmit={handleChangePassword} className="space-y-3">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-xs text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-ink-secondary">
                     {t("settings.currentPw")}
                   </label>
                   <input
@@ -651,11 +797,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     value={currentPw}
                     onChange={(e) => setCurrentPw(e.target.value)}
                     placeholder={t("settings.currentPwPlaceholder")}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                    className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 text-xs text-ink outline-none focus:border-brand"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-ink-secondary">
                     {t("settings.newPw")}
                   </label>
                   <input
@@ -663,11 +809,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     value={newPw}
                     onChange={(e) => setNewPw(e.target.value)}
                     placeholder={t("settings.newPwPlaceholder")}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                    className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 text-xs text-ink outline-none focus:border-brand"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-ink-secondary">
                     {t("settings.confirmNewPw")}
                   </label>
                   <input
@@ -675,20 +821,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     value={confirmNewPw}
                     onChange={(e) => setConfirmNewPw(e.target.value)}
                     placeholder={t("settings.confirmNewPwPlaceholder")}
-                    className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                    className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 text-xs text-ink outline-none focus:border-brand"
                   />
                 </div>
               </div>
 
               {newPw && (
                 <div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
                     <div
                       className={`h-full transition-all ${newPwStrength.color}`}
                       style={{ width: `${newPwStrength.pct}%` }}
                     />
                   </div>
-                  <div className="mt-1 flex justify-between text-[11px] text-slate-400">
+                  <div className="mt-1 flex justify-between text-[11px] text-ink-muted">
                     <span>{t("settings.reencryptHint")}</span>
                     <span>{newPwStrength.label}</span>
                   </div>
@@ -696,7 +842,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               )}
 
               {pwError && (
-                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
                   {pwError}
                 </div>
               )}
@@ -705,14 +851,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 <button
                   type="submit"
                   disabled={changingPw}
-                  className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-sky-500 disabled:opacity-50"
+                  className="flex items-center gap-1.5 rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white transition hover:bg-brand-hover disabled:opacity-50"
                 >
                   {changingPw && (
                     <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                   )}
-                  {changingPw
-                    ? t("settings.reencryptingBtn")
-                    : t("settings.updatePwBtn")}
+                  <span>
+                    {changingPw
+                      ? t("settings.reencryptingBtn")
+                      : t("settings.updatePwBtn")}
+                  </span>
                 </button>
               </div>
             </form>
@@ -720,11 +868,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
         )}
 
         {/* E2EE Self-Hosted Sync Server */}
-        <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
+        <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-card">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <Cloud className="h-4 w-4 text-emerald-400" />
-              {t("settings.syncTitle")}
+            <div className="flex items-center gap-2 text-sm font-bold text-ink">
+              <Cloud className="h-4 w-4 text-emerald-500" />
+              <span>{t("settings.syncTitle")}</span>
             </div>
             {syncStatus.loggedIn && (
               <div className="flex items-center gap-2">
@@ -732,22 +880,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                   type="button"
                   disabled={syncStatus.syncing}
                   onClick={() => void triggerSyncNow()}
-                  className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                  className="flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${
                       syncStatus.syncing ? "animate-spin" : ""
                     }`}
                   />
-                  {t("settings.syncNow")}
+                  <span>{t("settings.syncNow")}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleLogout()}
-                  className="flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+                  className="flex items-center gap-1 rounded-full border border-line-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-surface-hover"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  {t("settings.signOut")}
+                  <span>{t("settings.signOut")}</span>
                 </button>
               </div>
             )}
@@ -755,17 +903,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
 
           {syncStatus.loggedIn ? (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-800 bg-[#0b0e14] p-3 text-xs sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 rounded-xl border border-line bg-surface-muted/60 p-3.5 text-xs sm:grid-cols-3">
                 <div>
-                  <span className="text-slate-500">{t("settings.account")}</span>
-                  <div className="mt-0.5 flex items-center gap-2 font-medium text-slate-200">
+                  <span className="text-ink-muted">{t("settings.account")}</span>
+                  <div className="mt-0.5 flex items-center gap-2 font-semibold text-ink">
                     <span className="truncate">{syncStatus.email}</span>
                     {syncStatus.role && (
                       <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
                           syncStatus.role === "admin"
-                            ? "bg-amber-500/20 text-amber-300"
-                            : "bg-slate-800 text-slate-300"
+                            ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
+                            : "bg-surface text-ink-secondary"
                         }`}
                       >
                         {syncStatus.role}
@@ -774,20 +922,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                   </div>
                 </div>
                 <div>
-                  <span className="text-slate-500">{t("settings.server")}</span>
-                  <div className="mt-0.5 truncate font-mono text-slate-300">
+                  <span className="text-ink-muted">{t("settings.server")}</span>
+                  <div className="mt-0.5 truncate font-mono text-ink-secondary">
                     {syncStatus.serverUrl}
                   </div>
                 </div>
                 <div>
-                  <span className="text-slate-500">{t("settings.cursorWs")}</span>
-                  <div className="mt-0.5 font-mono text-slate-300">
+                  <span className="text-ink-muted">{t("settings.cursorWs")}</span>
+                  <div className="mt-0.5 font-mono text-ink-secondary">
                     #{syncStatus.serverCursor} •{" "}
                     <span
                       className={
                         syncStatus.wsConnected
-                          ? "text-emerald-400"
-                          : "text-amber-400"
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-amber-600 dark:text-amber-400"
                       }
                     >
                       {syncStatus.wsConnected
@@ -799,38 +947,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               </div>
 
               <div>
-                <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
                   {t("settings.authorizedDevices", { count: devices.length })}
                 </div>
                 <div className="space-y-2">
                   {devices.map((dev) => (
                     <div
                       key={dev.id}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0b0e14] px-3 py-2.5 text-xs"
+                      className="flex items-center justify-between gap-3 rounded-xl border border-line bg-surface-muted/50 px-3.5 py-2.5 text-xs"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex min-w-0 items-center gap-3">
                         {dev.platform === "android" || dev.platform === "ios" ? (
-                          <Smartphone className="h-4 w-4 shrink-0 text-sky-400" />
+                          <Smartphone className="h-4 w-4 shrink-0 text-brand-text" />
                         ) : (
-                          <Laptop className="h-4 w-4 shrink-0 text-sky-400" />
+                          <Laptop className="h-4 w-4 shrink-0 text-brand-text" />
                         )}
                         <div className="min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="truncate font-medium text-slate-100">
+                            <span className="truncate font-semibold text-ink">
                               {dev.name}
                             </span>
                             {dev.isCurrent && (
-                              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                              <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-semibold text-brand-text">
                                 {t("settings.thisDevice")}
                               </span>
                             )}
                             {dev.revoked && (
-                              <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
+                              <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-300">
                                 {t("settings.revoked")}
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                          <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
                             {dev.platform} {dev.osVersion} • v{dev.appVersion} •{" "}
                             {t("settings.lastSeen", {
                               date: new Date(dev.lastSeenAt).toLocaleString(),
@@ -843,20 +991,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                         <button
                           type="button"
                           onClick={() => void handleRevokeDevice(dev.id)}
-                          className="flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20"
+                          className="flex shrink-0 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-3 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
                         >
                           <Trash2 className="h-3 w-3" />
-                          {t("settings.revoke")}
+                          <span>{t("settings.revoke")}</span>
                         </button>
                       )}
                       {dev.revoked && (
                         <button
                           type="button"
                           onClick={() => void handleDeleteDevice(dev.id)}
-                          className="flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-200"
+                          className="flex shrink-0 items-center gap-1 rounded-full border border-line-strong bg-surface px-3 py-1 text-[11px] font-semibold text-ink-secondary hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-500"
                         >
                           <Trash2 className="h-3 w-3" />
-                          {t("common.delete")}
+                          <span>{t("common.delete")}</span>
                         </button>
                       )}
                     </div>
@@ -877,13 +1025,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                         setConnStatus(null);
                       }}
                       placeholder={t("auth.serverUrlPlaceholder")}
-                      className="flex-1 rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                      className="flex-1 rounded-xl border border-line bg-surface-muted px-3 py-2 text-xs text-ink outline-none focus:border-brand"
                     />
                     <button
                       type="button"
                       disabled={testingConn || syncBusy}
                       onClick={() => void handleTestConnection()}
-                      className="shrink-0 rounded-lg border border-slate-700 bg-[#161c2c] px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-[#1e263b] disabled:opacity-50"
+                      className="shrink-0 rounded-full border border-line-strong bg-surface px-3.5 py-2 text-xs font-semibold text-ink transition hover:bg-surface-hover disabled:opacity-50"
                     >
                       {testingConn
                         ? t("auth.testing")
@@ -892,10 +1040,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                   </div>
                   {connStatus && (
                     <div
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] break-words ${
+                      className={`break-words rounded-xl border px-3 py-1.5 text-[11px] ${
                         connStatus.ok
-                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                          : "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                          : "border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-300"
                       }`}
                     >
                       {connStatus.text}
@@ -910,28 +1058,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder={t("auth.emailPlaceholder")}
-                  className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                  className="rounded-xl border border-line bg-surface-muted px-3 py-2 text-xs text-ink outline-none focus:border-brand"
                 />
                 <input
                   type="password"
                   value={masterPassword}
                   onChange={(e) => setMasterPassword(e.target.value)}
                   placeholder={t("auth.masterPwDerivePlaceholder")}
-                  className="rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 text-xs text-slate-100 outline-none focus:border-sky-500"
+                  className="rounded-xl border border-line bg-surface-muted px-3 py-2 text-xs text-ink outline-none focus:border-brand"
                 />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                  <ShieldAlert className="h-3.5 w-3.5 text-emerald-400" />
-                  {isTauri
-                    ? t("settings.syncHintNative")
-                    : t("settings.syncHintWeb")}
+                <span className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                  <ShieldAlert className="h-3.5 w-3.5 text-emerald-500" />
+                  <span>
+                    {isTauri
+                      ? t("settings.syncHintNative")
+                      : t("settings.syncHintWeb")}
+                  </span>
                 </span>
                 <button
                   type="submit"
                   disabled={syncBusy}
-                  className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                  className="rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
                 >
                   {syncBusy
                     ? t("settings.connecting")
@@ -944,21 +1094,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
 
         {/* Custom Updater & About (Native Tauri only) */}
         {isTauri && (
-          <section className="rounded-xl border border-slate-800/90 bg-[#111622] p-5 space-y-4">
+          <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-card">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                <PortusLogo className="h-5 w-5 shrink-0" />
-                {t("settings.updaterTitle")}
+              <div className="flex items-center gap-2.5 text-sm font-bold text-ink">
+                <PortusLogo className="h-6 w-6 shrink-0" />
+                <span>{t("settings.updaterTitle")}</span>
               </div>
-              <div className="rounded-md border border-slate-800 bg-[#0b0e14] px-2.5 py-1 font-mono text-[11px] text-slate-300">
-                v{platform?.appVersion ?? "0.2.6"} • {platform?.os ?? "desktop"}{" "}
+              <div className="rounded-full border border-line bg-surface-muted px-3 py-1 font-mono text-[11px] font-medium text-ink-secondary">
+                v{platform?.appVersion ?? "0.2.7"} • {platform?.os ?? "desktop"}{" "}
                 ({platform?.arch ?? "x86_64"})
               </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs text-slate-300">
+                <label className="mb-1 block text-xs font-medium text-ink-secondary">
                   {t("settings.customUpdaterLabel")}
                 </label>
                 <input
@@ -970,12 +1120,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     })
                   }
                   placeholder="https://updates.example.com"
-                  className="w-full rounded-lg border border-slate-700 bg-[#0b0e14] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-sky-500"
+                  className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 font-mono text-xs text-ink outline-none focus:border-brand"
                 />
               </div>
 
               <div className="flex items-end justify-between gap-3">
-                <label className="flex items-center gap-2 pb-2 text-xs text-slate-300">
+                <label className="flex items-center gap-2 pb-2 text-xs font-medium text-ink-secondary">
                   <input
                     type="checkbox"
                     checked={settings.autoCheckUpdates}
@@ -984,31 +1134,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                         autoCheckUpdates: e.target.checked,
                       })
                     }
-                    className="accent-sky-500"
+                    className="accent-blue-600"
                   />
-                  {t("settings.autoCheckUpdates")}
+                  <span>{t("settings.autoCheckUpdates")}</span>
                 </label>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-3">
-              <span className="text-xs text-slate-400">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+              <span className="text-xs text-ink-secondary">
                 {updater.statusMessage || t("settings.updaterVerifyNote")}
               </span>
               <button
                 type="button"
                 disabled={updater.checking}
                 onClick={() => void updater.checkForUpdates({ silent: false })}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#161c2c] px-3.5 py-2 text-xs font-semibold text-slate-100 hover:bg-[#1e263b] disabled:opacity-50"
+                className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-4 py-2 text-xs font-semibold text-ink shadow-sm hover:bg-surface-hover disabled:opacity-50"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${
                     updater.checking ? "animate-spin" : ""
                   }`}
                 />
-                {updater.checking
-                  ? t("settings.checkingUpdates")
-                  : t("settings.checkUpdates")}
+                <span>
+                  {updater.checking
+                    ? t("settings.checkingUpdates")
+                    : t("settings.checkUpdates")}
+                </span>
               </button>
             </div>
           </section>

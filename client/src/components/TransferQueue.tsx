@@ -33,18 +33,18 @@ export const TransferQueue: React.FC = () => {
   if (transfers.length === 0) return null;
 
   return (
-    <div className="border-t border-slate-800/90 bg-[#0e131d] px-4 py-2.5">
+    <div className="border-t border-line bg-sidebar px-4 py-2.5">
       <div className="mb-2 flex items-center justify-between">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
           {t("transfer.queueTitle", { count: transfers.length })}
         </span>
         <button
           type="button"
           onClick={clearCompletedTransfers}
-          className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200"
+          className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-hover hover:text-ink"
         >
           <Trash2 className="h-3 w-3" />
-          {t("transfer.clearFinished")}
+          <span>{t("transfer.clearFinished")}</span>
         </button>
       </div>
 
@@ -63,20 +63,20 @@ export const TransferQueue: React.FC = () => {
           return (
             <div
               key={item.transferId}
-              className="flex items-center gap-3 rounded-lg border border-slate-800 bg-[#111622] px-3 py-2 text-xs"
+              className="flex items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2 text-xs shadow-sm"
             >
               {item.direction === "upload" ? (
-                <ArrowUpCircle className="h-4 w-4 shrink-0 text-sky-400" />
+                <ArrowUpCircle className="h-4 w-4 shrink-0 text-brand-text" />
               ) : (
-                <ArrowDownCircle className="h-4 w-4 shrink-0 text-emerald-400" />
+                <ArrowDownCircle className="h-4 w-4 shrink-0 text-emerald-500" />
               )}
 
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium text-slate-200">
+                  <span className="truncate font-semibold text-ink">
                     {item.fileName}
                   </span>
-                  <span className="shrink-0 font-mono text-[10px] tabular-nums text-slate-400">
+                  <span className="shrink-0 font-mono text-[10px] tabular-nums text-ink-muted">
                     {formatBytes(item.bytesTransferred)}
                     {item.totalBytes > 0
                       ? ` / ${formatBytes(item.totalBytes)} (${pct}%)`
@@ -84,20 +84,20 @@ export const TransferQueue: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
                   <div
                     className={`h-full transition-all ${
                       item.status === "error"
                         ? "bg-rose-500"
                         : item.status === "completed"
                           ? "bg-emerald-500"
-                          : "bg-sky-500"
+                          : "bg-brand"
                     }`}
                     style={{ width: `${pct}%` }}
                   />
                 </div>
                 {item.error && (
-                  <div className="mt-1 truncate text-[10px] text-rose-300">
+                  <div className="mt-1 truncate text-[10px] text-rose-500">
                     {item.error}
                   </div>
                 )}
@@ -105,19 +105,19 @@ export const TransferQueue: React.FC = () => {
 
               <div className="shrink-0">
                 {item.status === "completed" ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
                 ) : item.status === "error" ? (
                   <button
                     type="button"
                     onClick={() => void retryTransfer(item)}
                     title={t("transfer.resumeTitle")}
-                    className="flex items-center gap-1 rounded bg-rose-500/20 px-2 py-1 text-[10px] font-medium text-rose-200 hover:bg-rose-500/30"
+                    className="flex items-center gap-1 rounded-full bg-rose-500/15 px-2.5 py-1 text-[10px] font-semibold text-rose-600 hover:bg-rose-500/25 dark:text-rose-300"
                   >
                     <RotateCcw className="h-3 w-3" />
-                    {t("transfer.resume")}
+                    <span>{t("transfer.resume")}</span>
                   </button>
                 ) : (
-                  <span className="flex items-center gap-1 text-[10px] text-sky-300">
+                  <span className="flex items-center gap-1 text-[10px] font-medium text-brand-text">
                     <AlertCircle className="hidden" />
                     {t("transfer.running")}
                   </span>

@@ -1,9 +1,13 @@
-import { create } from "zustand";
+import {
+  create,
+} from "zustand";
 import {
   appPlatformInfo,
   groupDelete,
   groupList,
   groupSave,
+  historyClear,
+  historyDelete,
   historyList,
   hostDelete,
   hostList,
@@ -23,6 +27,7 @@ import {
   settingsGet,
   settingsSave,
   sftpDownload,
+  sftpMkdir,
   sftpUpload,
   sftpUploadStreamChunk,
   sftpUploadStreamFinish,
@@ -58,6 +63,18 @@ import {
   setActiveStoreLanguage,
   tStore,
 } from "../i18n/core";
+import {
+  extractInputFilesWithRelativePaths,
+  isDroppedUploadBatch,
+  normalizeRelativeUploadPath,
+  type DroppedUploadBatch,
+} from "../lib/sftpDragDrop";
+import {
+  normalizeCursorStyle,
+  normalizeUiThemeMode,
+  readCachedUiThemeMode,
+  writeCachedUiThemeMode,
+} from "../lib/theme";
 import { randomUuid } from "../lib/webCrypto";
 import { terminalStreamHub } from "../lib/terminalStreamHub";
 import {
@@ -84,11 +101,13 @@ import type {
   SshKey,
   SyncDevice,
   SyncStatus,
+  TerminalCursorStyle,
   TerminalSessionInfo,
   TerminalSessionMeta,
   TerminalStatusState,
   TerminalTab,
   TunnelStats,
+  UiThemeMode,
   VaultStatus,
 } from "../types";
 
@@ -106,6 +125,16 @@ export const DEFAULT_TERMINAL_FONT_SIZE = 14;
 const INITIAL_LANGUAGE = detectInitialLanguage();
 persistLanguagePreference(INITIAL_LANGUAGE);
 setActiveStoreLanguage(INITIAL_LANGUAGE);
+
+const getThemeStorage = (): Storage | null => {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+};
+
+const INITIAL_UI_THEME: UiThemeMode = readCachedUiThemeMode(getThemeStorage());
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "tokyo-night",
@@ -134,6 +163,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     "End",
   ],
   language: INITIAL_LANGUAGE,
+  cursorStyle: "block",
+  uiTheme: INITIAL_UI_THEME,
 };
 
 function genId(prefix: string): string {
@@ -206,6 +237,10 @@ interface PortusStore {
   stopTunnel: (ruleId: string) => Promise<void>;
   saveSettings: (settings: AppSettings) => Promise<void>;
   setLanguage: (lang: AppLanguage) => Promise<void>;
+  setUiTheme: (mode: UiThemeMode) => Promise<void>;
+  setCursorStyle: (style: TerminalCursorStyle) => Promise<void>;
+  deleteHistoryEntry: (id: string) => Promise<void>;
+  clearHistory: () => Promise<void>;
   setFontSize: (fontSize: number) => void;
   triggerSyncNow: () => Promise<void>;
   backgroundSync: () => Promise<void>;
@@ -247,12 +282,12 @@ interface PortusStore {
   queueFileUploads: (
     sftpId: string,
     remoteDir: string,
-    files: FileList | File[]
+    files: FileList | File[] | DroppedUploadBatch
   ) => Promise<void>;
   queueWebUploads: (
     sftpId: string,
     remoteDir: string,
-    files: FileList | File[]
+    files: FileList | File[] | DroppedUploadBatch
   ) => Promise<void>;
   queueDownload: (
     sftpId: string,
@@ -611,6 +646,9 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         const normalizedLang = normalizeLanguage(settings.language);
         persistLanguagePreference(normalizedLang);
         setActiveStoreLanguage(normalizedLang);
+        const normalizedUiTheme = normalizeUiThemeMode(settings.uiTheme);
+        writeCachedUiThemeMode(getThemeStorage(), normalizedUiTheme);
+        const normalizedCursor = normalizeCursorStyle(settings.cursorStyle);
 
         set((state) => ({
           hosts,
@@ -628,6 +666,8 @@ export const usePortusStore = create<PortusStore>((set, get) => {
                 ? settings.virtualKeyboardKeys
                 : DEFAULT_SETTINGS.virtualKeyboardKeys,
             language: normalizedLang,
+            uiTheme: normalizedUiTheme,
+            cursorStyle: normalizedCursor,
           },
           syncStatus: sStatus,
           devices,
@@ -662,6 +702,9 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         const normalizedLang = normalizeLanguage(settings.language);
         persistLanguagePreference(normalizedLang);
         setActiveStoreLanguage(normalizedLang);
+        const normalizedUiTheme = normalizeUiThemeMode(settings.uiTheme);
+        writeCachedUiThemeMode(getThemeStorage(), normalizedUiTheme);
+        const normalizedCursor = normalizeCursorStyle(settings.cursorStyle);
         set({
           hosts,
           groups,
@@ -676,6 +719,8 @@ export const usePortusStore = create<PortusStore>((set, get) => {
                 ? settings.virtualKeyboardKeys
                 : DEFAULT_SETTINGS.virtualKeyboardKeys,
             language: normalizedLang,
+            uiTheme: normalizedUiTheme,
+            cursorStyle: normalizedCursor,
           },
         });
       } catch {
@@ -935,6 +980,9 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       const normalizedLang = normalizeLanguage(newSettings.language);
       persistLanguagePreference(normalizedLang);
       setActiveStoreLanguage(normalizedLang);
+      const normalizedUiTheme = normalizeUiThemeMode(newSettings.uiTheme);
+      writeCachedUiThemeMode(getThemeStorage(), normalizedUiTheme);
+      const normalizedCursor = normalizeCursorStyle(newSettings.cursorStyle);
       const optimistic: AppSettings = {
         ...DEFAULT_SETTINGS,
         ...newSettings,
@@ -943,6 +991,8 @@ export const usePortusStore = create<PortusStore>((set, get) => {
             ? newSettings.virtualKeyboardKeys
             : DEFAULT_SETTINGS.virtualKeyboardKeys,
         language: normalizedLang,
+        uiTheme: normalizedUiTheme,
+        cursorStyle: normalizedCursor,
       };
       set({ settings: optimistic });
       const saved = await settingsSave(optimistic);
@@ -950,7 +1000,18 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         const savedLang = normalizeLanguage(saved.language);
         persistLanguagePreference(savedLang);
         setActiveStoreLanguage(savedLang);
-        set({ settings: { ...saved, language: savedLang } });
+        const savedUiTheme = normalizeUiThemeMode(saved.uiTheme);
+        writeCachedUiThemeMode(getThemeStorage(), savedUiTheme);
+        const savedCursor = normalizeCursorStyle(saved.cursorStyle);
+        set({
+          settings: {
+            ...DEFAULT_SETTINGS,
+            ...saved,
+            language: savedLang,
+            uiTheme: savedUiTheme,
+            cursorStyle: savedCursor,
+          },
+        });
       }
     },
 
@@ -971,6 +1032,53 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           });
         }
       }
+    },
+
+    setUiTheme: async (mode) => {
+      const normalized = normalizeUiThemeMode(mode);
+      writeCachedUiThemeMode(getThemeStorage(), normalized);
+      const next: AppSettings = { ...get().settings, uiTheme: normalized };
+      set({ settings: next });
+      if (get().vaultStatus.unlocked) {
+        try {
+          await get().saveSettings(next);
+        } catch (err) {
+          get().pushToast({
+            kind: "error",
+            title: tStore("settings.saveFailed"),
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    },
+
+    setCursorStyle: async (style) => {
+      const normalized = normalizeCursorStyle(style);
+      const next: AppSettings = { ...get().settings, cursorStyle: normalized };
+      set({ settings: next });
+      if (get().vaultStatus.unlocked) {
+        try {
+          await get().saveSettings(next);
+        } catch (err) {
+          get().pushToast({
+            kind: "error",
+            title: tStore("settings.saveFailed"),
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    },
+
+    deleteHistoryEntry: async (id) => {
+      await historyDelete(id);
+      set((state) => ({
+        history: state.history.filter((entry) => entry.id !== id),
+      }));
+    },
+
+    clearHistory: async () => {
+      await historyClear();
+      set({ history: [] });
     },
 
     setFontSize: (fontSize) => {
@@ -1271,23 +1379,46 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       }
     },
 
-    queueFileUploads: async (sftpId, remoteDir, files) => {
-      const list = Array.from(files);
+    queueFileUploads: async (sftpId, remoteDir, filesOrBatch) => {
+      const batch: DroppedUploadBatch = isDroppedUploadBatch(filesOrBatch)
+        ? filesOrBatch
+        : extractInputFilesWithRelativePaths(filesOrBatch);
       const isTauri = isTauriRuntime();
       const STREAM_CHUNK_BYTES = 256 * 1024;
-      for (const file of list) {
+
+      const createdDirs = new Set<string>();
+      for (const emptyDir of batch.emptyDirs) {
+        const parts = emptyDir
+          .replace(/\\/g, "/")
+          .split("/")
+          .map((seg) => seg.trim())
+          .filter((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+        let prefix = "";
+        for (const part of parts) {
+          prefix = prefix ? `${prefix}/${part}` : part;
+          const targetDir = normalizeRelativeUploadPath(remoteDir, prefix);
+          if (createdDirs.has(targetDir)) continue;
+          createdDirs.add(targetDir);
+          try {
+            await sftpMkdir(sftpId, targetDir);
+          } catch {
+            // Directory may already exist on the remote host.
+          }
+        }
+      }
+
+      for (const entry of batch.files) {
+        const { file, relativePath } = entry;
         const transferId = genId("tx");
-        const remotePath =
-          !remoteDir || remoteDir === "/"
-            ? `/${file.name}`
-            : `${remoteDir.replace(/\/+$/, "")}/${file.name}`;
+        const remotePath = normalizeRelativeUploadPath(remoteDir, relativePath);
+        const displayName = relativePath || file.name;
         const item: SftpTransferItem = {
           transferId,
           sftpId,
           direction: "upload",
-          localPath: file.name,
+          localPath: displayName,
           remotePath,
-          fileName: file.name,
+          fileName: displayName,
           bytesTransferred: 0,
           totalBytes: file.size,
           status: "running",
@@ -1302,7 +1433,8 @@ export const usePortusStore = create<PortusStore>((set, get) => {
               sftpId,
               transferId,
               remoteDir,
-              file
+              file,
+              relativePath
             );
             set((state) => ({
               transfers: state.transfers.map((t) =>
@@ -1320,7 +1452,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
             await sftpUploadStreamStart(
               sftpId,
               transferId,
-              file.name,
+              displayName,
               remotePath,
               file.size
             );
@@ -1360,7 +1492,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           }));
           get().pushToast({
             kind: "error",
-            title: tStore("transfer.uploadFailed", { name: file.name }),
+            title: tStore("transfer.uploadFailed", { name: displayName }),
             message,
           });
         }
