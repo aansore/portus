@@ -11,8 +11,9 @@ import {
   Network,
   Palette,
   RefreshCw,
-  Settings,
+  ShieldCheck,
   Sun,
+  TerminalSquare,
   Users,
 } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -24,6 +25,7 @@ export const MobileMoreView: React.FC = () => {
   const { lang, t } = useI18n();
   const setLanguage = usePortusStore((s) => s.setLanguage);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
+  const openMobileSettings = usePortusStore((s) => s.openMobileSettings);
   const keys = usePortusStore((s) => s.keys);
   const tunnels = usePortusStore((s) => s.tunnels);
   const tunnelStats = usePortusStore((s) => s.tunnelStats);
@@ -34,7 +36,9 @@ export const MobileMoreView: React.FC = () => {
   const lockVault = usePortusStore((s) => s.lockVault);
   const platform = usePortusStore((s) => s.platform);
 
-  const activeTunnels = tunnels.filter((tun) => tunnelStats[tun.id]?.active).length;
+  const activeTunnels = tunnels.filter(
+    (tun) => tunnelStats[tun.id]?.active
+  ).length;
 
   const themeOptions: Array<{
     id: UiThemeMode;
@@ -47,9 +51,9 @@ export const MobileMoreView: React.FC = () => {
   ];
 
   return (
-    <div className="pt-safe flex h-full w-full flex-col overflow-y-auto bg-canvas px-4 pb-28">
+    <div className="mobile-top-safe flex h-full w-full flex-col overflow-y-auto px-4 pb-28">
       {/* Header */}
-      <div className="pb-4 pt-3">
+      <div className="pb-4 pt-1">
         <h1 className="text-[28px] font-bold tracking-tight text-ink">
           {t("nav.more")}
         </h1>
@@ -61,7 +65,7 @@ export const MobileMoreView: React.FC = () => {
           <h2 className="mb-2 px-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
             {t("more.keysSecurity")}
           </h2>
-          <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+          <div className="liquid-glass-card overflow-hidden rounded-3xl">
             <button
               type="button"
               onClick={() => setActiveSection("keychain")}
@@ -109,7 +113,9 @@ export const MobileMoreView: React.FC = () => {
                     : "bg-surface-muted text-ink-secondary"
                 }`}
               >
-                {activeTunnels > 0 ? `${activeTunnels}/${tunnels.length}` : tunnels.length}
+                {activeTunnels > 0
+                  ? `${activeTunnels}/${tunnels.length}`
+                  : tunnels.length}
               </span>
               <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted" />
             </button>
@@ -140,26 +146,26 @@ export const MobileMoreView: React.FC = () => {
           </div>
         </section>
 
-        {/* Sync & Appearance */}
+        {/* Sync & Appearance (device-local personalization) */}
         <section>
           <h2 className="mb-2 px-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
             {t("more.syncAppearance")}
           </h2>
-          <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+          <div className="liquid-glass-card overflow-hidden rounded-3xl">
             <button
               type="button"
-              onClick={() => setActiveSection("settings")}
+              onClick={() => openMobileSettings("terminal")}
               className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover"
             >
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
-                <Settings className="h-[18px] w-[18px]" />
+                <TerminalSquare className="h-[18px] w-[18px]" />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-[15px] font-semibold text-ink">
-                  {t("more.appearanceSync")}
+                  {t("more.terminalAppearance")}
                 </span>
                 <span className="block text-xs text-ink-muted">
-                  {t("more.appearanceSyncDesc")}
+                  {t("more.terminalAppearanceDesc")}
                 </span>
               </span>
               <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted" />
@@ -184,7 +190,7 @@ export const MobileMoreView: React.FC = () => {
                       onClick={() => void setUiTheme(opt.id)}
                       className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                         active
-                          ? "bg-surface text-brand-text shadow-sm"
+                          ? "bg-surface-solid text-brand-text shadow-sm"
                           : "text-ink-muted hover:text-ink"
                       }`}
                     >
@@ -214,7 +220,7 @@ export const MobileMoreView: React.FC = () => {
                       onClick={() => void setLanguage(code)}
                       className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
                         active
-                          ? "bg-surface text-brand-text shadow-sm"
+                          ? "bg-surface-solid text-brand-text shadow-sm"
                           : "text-ink-muted hover:text-ink"
                       }`}
                     >
@@ -232,45 +238,104 @@ export const MobileMoreView: React.FC = () => {
           <h2 className="mb-2 px-2 text-xs font-semibold uppercase tracking-wider text-ink-muted">
             {t("more.sessionAbout")}
           </h2>
-          <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+          <div className="liquid-glass-card overflow-hidden rounded-3xl">
             <button
               type="button"
-              onClick={() => {
-                if (syncStatus.loggedIn) {
-                  void triggerSyncNow();
-                } else {
-                  setActiveSection("settings");
-                }
-              }}
-              disabled={syncStatus.syncing}
-              className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover disabled:opacity-60"
+              onClick={() => openMobileSettings("session")}
+              className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover"
             >
-              <span
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                  syncStatus.loggedIn
-                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                    : "bg-surface-muted text-ink-muted"
-                }`}
-              >
-                {syncStatus.syncing ? (
-                  <RefreshCw className="h-[18px] w-[18px] animate-spin" />
-                ) : syncStatus.loggedIn ? (
-                  <Cloud className="h-[18px] w-[18px]" />
-                ) : (
-                  <CloudOff className="h-[18px] w-[18px]" />
-                )}
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400">
+                <ShieldCheck className="h-[18px] w-[18px]" />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block text-[15px] font-semibold text-ink">
-                  {syncStatus.loggedIn ? t("more.syncNow") : t("nav.localOnly")}
+                  {t("settings.sessionTitle")}
                 </span>
                 <span className="block text-xs text-ink-muted">
-                  {syncStatus.syncing
-                    ? t("nav.syncing")
-                    : syncStatus.loggedIn
-                      ? syncStatus.email || t("nav.e2eeSynced")
-                      : t("nav.configureSyncTooltip")}
+                  {t("more.sessionAutoLockDesc")}
                 </span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted" />
+            </button>
+
+            <div className="mx-4 border-t border-line" />
+
+            <div className="flex w-full items-center gap-3 px-4 py-3.5">
+              <button
+                type="button"
+                onClick={() => openMobileSettings("sync")}
+                className="flex min-w-0 flex-1 items-center gap-3 text-left transition hover:opacity-85"
+              >
+                <span
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                    syncStatus.loggedIn
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                      : "bg-surface-muted text-ink-muted"
+                  }`}
+                >
+                  {syncStatus.loggedIn ? (
+                    <Cloud className="h-[18px] w-[18px]" />
+                  ) : (
+                    <CloudOff className="h-[18px] w-[18px]" />
+                  )}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-semibold text-ink">
+                    {t("more.e2eeSync")}
+                  </span>
+                  <span className="block truncate text-xs text-ink-muted">
+                    {syncStatus.syncing
+                      ? t("nav.syncing")
+                      : syncStatus.loggedIn
+                        ? syncStatus.email || t("nav.e2eeSynced")
+                        : t("more.e2eeSyncDesc")}
+                  </span>
+                </span>
+              </button>
+              {syncStatus.loggedIn && (
+                <button
+                  type="button"
+                  disabled={syncStatus.syncing}
+                  onClick={() => void triggerSyncNow()}
+                  title={t("more.syncNow")}
+                  aria-label={t("more.syncNow")}
+                  className="shrink-0 rounded-full border border-line bg-surface-muted p-2 text-ink-secondary transition hover:bg-surface-hover hover:text-ink disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${
+                      syncStatus.syncing ? "animate-spin text-brand" : ""
+                    }`}
+                  />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openMobileSettings("sync")}
+                aria-label={t("more.e2eeSync")}
+                className="shrink-0 p-1 text-ink-muted hover:text-ink"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mx-4 border-t border-line" />
+
+            <button
+              type="button"
+              onClick={() => openMobileSettings("about")}
+              className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover"
+            >
+              <PortusLogo className="h-9 w-9 shrink-0" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-semibold text-ink">
+                  {t("more.updatesAbout")}
+                </span>
+                <span className="block font-mono text-xs text-ink-muted">
+                  Portus v{platform?.appVersion ?? "0.3.0"}
+                </span>
+              </span>
+              <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-semibold text-ink-secondary">
+                {syncStatus.loggedIn ? t("nav.e2eeSynced") : t("nav.localOnly")}
               </span>
               <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted" />
             </button>
@@ -291,21 +356,6 @@ export const MobileMoreView: React.FC = () => {
                 </span>
               </span>
             </button>
-
-            <div className="mx-4 border-t border-line" />
-
-            <div className="flex items-center gap-3 px-4 py-3.5">
-              <PortusLogo className="h-9 w-9 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <div className="text-[15px] font-bold text-ink">Portus</div>
-                <div className="font-mono text-xs text-ink-muted">
-                  v{platform?.appVersion ?? "0.2.7"}
-                </div>
-              </div>
-              <span className="rounded-full bg-surface-muted px-2.5 py-1 text-[11px] font-semibold text-ink-secondary">
-                {syncStatus.loggedIn ? t("nav.e2eeSynced") : t("nav.localOnly")}
-              </span>
-            </div>
           </div>
         </section>
       </div>

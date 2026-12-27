@@ -358,7 +358,7 @@ func TestSyncPushPullLWWAndPaginationAndWebSocket(t *testing.T) {
 	t2 := t1.Add(10 * time.Second)
 	t3 := t2.Add(10 * time.Second)
 
-	// 1. Push 5 items across all allowed item types from Device 1
+	// 1. Push 8 items across all allowed item types (including history) from Device 1
 	pushItems := []models.SyncPushItem{
 		{ID: "item-1", ItemType: models.ItemTypeHost, Ciphertext: "enc-host-v1", Nonce: "n1", Version: 2, Deleted: false, UpdatedAt: t2},
 		{ID: "item-2", ItemType: models.ItemTypeGroup, Ciphertext: "enc-group-v1", Nonce: "n2", Version: 1, Deleted: false, UpdatedAt: t1},
@@ -366,6 +366,8 @@ func TestSyncPushPullLWWAndPaginationAndWebSocket(t *testing.T) {
 		{ID: "item-4", ItemType: models.ItemTypeSnippet, Ciphertext: "enc-snip-v1", Nonce: "n4", Version: 1, Deleted: false, UpdatedAt: t1},
 		{ID: "item-5", ItemType: models.ItemTypePortForward, Ciphertext: "enc-pf-v1", Nonce: "n5", Version: 1, Deleted: false, UpdatedAt: t1},
 		{ID: "item-6", ItemType: models.ItemTypeSetting, Ciphertext: "enc-set-v1", Nonce: "n6", Version: 1, Deleted: false, UpdatedAt: t1},
+		{ID: "item-7", ItemType: models.ItemTypeHistory, Ciphertext: "enc-hist-v1", Nonce: "n7", Version: 1, Deleted: false, UpdatedAt: t1},
+		{ID: "item-8", ItemType: models.ItemTypeHistory, Ciphertext: "", Nonce: "", Version: 2, Deleted: true, UpdatedAt: t2},
 	}
 
 	resp, raw = doJSON(t, srv, http.MethodPost, "/api/v1/sync/push", models.SyncPushRequest{Items: pushItems}, dev1.AccessToken)
@@ -376,7 +378,7 @@ func TestSyncPushPullLWWAndPaginationAndWebSocket(t *testing.T) {
 	if err := json.Unmarshal(raw, &pushResp); err != nil {
 		t.Fatalf("unmarshal push: %v", err)
 	}
-	if len(pushResp.Accepted) != 6 || len(pushResp.Conflicts) != 0 || pushResp.ServerCursor != 6 {
+	if len(pushResp.Accepted) != 8 || len(pushResp.Conflicts) != 0 || pushResp.ServerCursor != 8 {
 		t.Fatalf("unexpected push response: %+v", pushResp)
 	}
 
@@ -391,7 +393,7 @@ func TestSyncPushPullLWWAndPaginationAndWebSocket(t *testing.T) {
 	if err := ws2.ReadJSON(&wsMsg); err != nil {
 		t.Fatalf("ws2 ReadJSON: %v", err)
 	}
-	if wsMsg.Type != "sync_available" || wsMsg.ServerCursor != 6 || wsMsg.FromDeviceID != dev1.DeviceID {
+	if wsMsg.Type != "sync_available" || wsMsg.ServerCursor != 8 || wsMsg.FromDeviceID != dev1.DeviceID {
 		t.Fatalf("unexpected WS notification: %+v", wsMsg)
 	}
 
@@ -425,8 +427,8 @@ func TestSyncPushPullLWWAndPaginationAndWebSocket(t *testing.T) {
 	if len(lwwResp.Conflicts) != 1 || lwwResp.Conflicts[0].ID != "item-1" || lwwResp.Conflicts[0].Ciphertext != "enc-host-v1" {
 		t.Fatalf("unexpected LWW conflicts: %+v", lwwResp.Conflicts)
 	}
-	if lwwResp.ServerCursor != 8 {
-		t.Fatalf("expected server_cursor=8, got %d", lwwResp.ServerCursor)
+	if lwwResp.ServerCursor != 10 {
+		t.Fatalf("expected server_cursor=10, got %d", lwwResp.ServerCursor)
 	}
 
 	// 3. Same version=2, older timestamp t1 on item-1 -> MUST conflict; same version=2, newer t3 -> MUST win
@@ -438,7 +440,7 @@ func TestSyncPushPullLWWAndPaginationAndWebSocket(t *testing.T) {
 	resp, raw = doJSON(t, srv, http.MethodPost, "/api/v1/sync/push", tieBreakReq, dev2.AccessToken)
 	var tieResp models.SyncPushResponse
 	_ = json.Unmarshal(raw, &tieResp)
-	if len(tieResp.Accepted) != 0 || len(tieResp.Conflicts) != 1 || tieResp.ServerCursor != 8 {
+	if len(tieResp.Accepted) != 0 || len(tieResp.Conflicts) != 1 || tieResp.ServerCursor != 10 {
 		t.Fatalf("expected conflict on older timestamp at same version, got %+v", tieResp)
 	}
 
@@ -453,11 +455,11 @@ func TestSyncPushPullLWWAndPaginationAndWebSocket(t *testing.T) {
 	}
 	var winTieResp models.SyncPushResponse
 	_ = json.Unmarshal(raw, &winTieResp)
-	if len(winTieResp.Accepted) != 1 || winTieResp.ServerCursor != 9 {
+	if len(winTieResp.Accepted) != 1 || winTieResp.ServerCursor != 11 {
 		t.Fatalf("expected newer timestamp at same version to win, got %+v", winTieResp)
 	}
 
-	// 4. Paginated Pull (6 distinct items in DB, ordered by server_cursor)
+	// 4. Paginated Pull (8 distinct items in DB, ordered by server_cursor)
 	var allPulled []models.SyncItemWithCursor
 	var since int64
 	pages := 0
@@ -480,15 +482,15 @@ func TestSyncPushPullLWWAndPaginationAndWebSocket(t *testing.T) {
 			t.Fatalf("pagination did not terminate")
 		}
 	}
-	if pages != 3 || len(allPulled) != 6 || since != 9 {
-		t.Fatalf("expected 3 pages, 6 items, final cursor 9; got pages=%d items=%d since=%d", pages, len(allPulled), since)
+	if pages != 4 || len(allPulled) != 8 || since != 11 {
+		t.Fatalf("expected 4 pages, 8 items, final cursor 11; got pages=%d items=%d since=%d", pages, len(allPulled), since)
 	}
 
 	// Pulling from latest cursor returns empty slice and has_more=false
 	resp, raw = doJSON(t, srv, http.MethodGet, fmt.Sprintf("/api/v1/sync/pull?since=%d&limit=50", since), nil, dev1.AccessToken)
 	var emptyPull models.SyncPullResponse
 	_ = json.Unmarshal(raw, &emptyPull)
-	if len(emptyPull.Items) != 0 || emptyPull.HasMore || emptyPull.ServerCursor != 9 {
+	if len(emptyPull.Items) != 0 || emptyPull.HasMore || emptyPull.ServerCursor != 11 {
 		t.Fatalf("expected empty pull at head, got %+v", emptyPull)
 	}
 }

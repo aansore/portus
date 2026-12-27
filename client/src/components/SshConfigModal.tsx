@@ -1,6 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Check, Copy, Download, FileCode, Upload, X } from "lucide-react";
 import { useI18n } from "../i18n";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { sshConfigExport, sshConfigImport } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 
@@ -23,6 +24,12 @@ export const SshConfigModal: React.FC<SshConfigModalProps> = ({
   const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const id = pushBackOverlay(onClose);
+    return () => popBackOverlay(id);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -100,8 +107,8 @@ export const SshConfigModal: React.FC<SshConfigModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
-      <div className="w-full max-w-2xl overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
+      <div className="liquid-glass-modal w-full max-w-2xl overflow-hidden rounded-3xl">
         <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
           <div className="flex items-center gap-2">
             <FileCode className="h-4 w-4 text-brand-text" />

@@ -98,6 +98,7 @@ export interface ConnectionHistory {
   connectedAt: string;
   durationSecs?: number | null;
   status: string;
+  updatedAt?: string;
 }
 
 export interface SftpEntry {
@@ -336,6 +337,8 @@ export type ActiveSection =
   | "admin"
   | "settings"
   | "more";
+
+export type MobileSettingsFocus = "all" | "terminal" | "session" | "sync" | "about";
 
 export interface TerminalSessionMeta {
   sessionId: string;

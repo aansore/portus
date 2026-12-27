@@ -39,6 +39,7 @@ export const VaultGate: React.FC = () => {
   const unlockVault = usePortusStore((s) => s.unlockVault);
   const refreshVaultStatus = usePortusStore((s) => s.refreshVaultStatus);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
+  const openMobileSettings = usePortusStore((s) => s.openMobileSettings);
   const pushToast = usePortusStore((s) => s.pushToast);
 
   const isTauri = isTauriRuntime();
@@ -211,7 +212,15 @@ export const VaultGate: React.FC = () => {
       await refreshVaultStatus();
       const latestSync = usePortusStore.getState().syncStatus;
       if (latestSync.mustChangePassword) {
-        setActiveSection("settings");
+        const isMobile =
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(max-width: 767px)").matches;
+        if (isMobile) {
+          openMobileSettings("sync");
+        } else {
+          setActiveSection("settings");
+        }
         pushToast({
           kind: "warning",
           title: t("auth.pwChangeRecommended"),
@@ -241,10 +250,10 @@ export const VaultGate: React.FC = () => {
   ];
 
   return (
-    <div className="relative flex min-h-screen w-full items-center justify-center overflow-y-auto bg-canvas px-4 py-12">
+    <div className="portus-canvas relative flex min-h-screen w-full items-center justify-center overflow-y-auto px-4 py-16">
       {/* Compact Theme & Language Switchers */}
-      <div className="pt-safe absolute right-4 top-4 flex items-center gap-2">
-        <div className="flex items-center gap-0.5 rounded-full border border-line bg-surface p-0.5 shadow-sm">
+      <div className="absolute right-4 top-[max(1.75rem,calc(env(safe-area-inset-top,0px)+1rem))] flex items-center gap-2 md:top-4">
+        <div className="liquid-glass-pill flex items-center gap-0.5 rounded-full p-0.5">
           {themeOptions.map((opt) => {
             const Icon = opt.icon;
             const active = uiThemeMode === opt.id;
@@ -257,7 +266,7 @@ export const VaultGate: React.FC = () => {
                 onClick={() => void setUiTheme(opt.id)}
                 className={`rounded-full p-1.5 transition ${
                   active
-                    ? "bg-brand text-white"
+                    ? "bg-brand text-white shadow-sm"
                     : "text-ink-muted hover:text-ink"
                 }`}
               >
@@ -267,14 +276,14 @@ export const VaultGate: React.FC = () => {
           })}
         </div>
 
-        <div className="flex items-center gap-0.5 rounded-full border border-line bg-surface p-0.5 text-[11px] shadow-sm">
+        <div className="liquid-glass-pill flex items-center gap-0.5 rounded-full p-0.5 text-[11px]">
           <Globe className="ml-1.5 mr-0.5 h-3.5 w-3.5 text-ink-muted" />
           <button
             type="button"
             onClick={() => void setLanguage("en")}
             className={`rounded-full px-2.5 py-1 font-semibold transition ${
               lang === "en"
-                ? "bg-brand text-white"
+                ? "bg-brand text-white shadow-sm"
                 : "text-ink-muted hover:text-ink"
             }`}
           >
@@ -285,7 +294,7 @@ export const VaultGate: React.FC = () => {
             onClick={() => void setLanguage("zh")}
             className={`rounded-full px-2.5 py-1 font-semibold transition ${
               lang === "zh"
-                ? "bg-brand text-white"
+                ? "bg-brand text-white shadow-sm"
                 : "text-ink-muted hover:text-ink"
             }`}
           >
@@ -294,7 +303,7 @@ export const VaultGate: React.FC = () => {
         </div>
       </div>
 
-      <div className="w-full max-w-md rounded-3xl border border-line bg-surface p-6 shadow-card sm:p-8">
+      <div className="liquid-glass-modal w-full max-w-md rounded-3xl p-6 sm:p-8">
         {/* Header */}
         <div className="flex flex-col items-center text-center">
           <PortusLogo className="h-14 w-14 shadow-md" />

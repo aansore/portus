@@ -136,6 +136,8 @@ const patchedKotlin = `${pkgLine}
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -145,9 +147,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlin.math.max
 
@@ -155,14 +159,42 @@ class MainActivity : TauriActivity() {
   private var lastImeVisible: Boolean? = null
   private var lastImeHeightPx: Int = -1
   private var attachedWebView: WebView? = null
+  private var lastIsDark: Boolean = false
+  private var lastBgHex: String? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
 
+    val nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    lastIsDark = nightMode == Configuration.UI_MODE_NIGHT_YES
+    lastBgHex = if (lastIsDark) "#090b10" else "#f2f4f8"
+    applySystemBars(lastIsDark, lastBgHex)
+
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        val contentView = findViewById<View>(android.R.id.content)
+        val wv = attachedWebView ?: contentView?.let { findWebView(it) }
+        if (wv == null) {
+          finish()
+          return
+        }
+        wv.evaluateJavascript(
+          "(function(){ return window.__PORTUS_HANDLE_BACK__ ? window.__PORTUS_HANDLE_BACK__() : 'exit'; })()"
+        ) { result ->
+          val cleaned = result?.trim()?.trim('"') ?: "exit"
+          if (cleaned == "exit") {
+            runOnUiThread { finish() }
+          }
+        }
+      }
+    })
+
     val contentView = findViewById<View>(android.R.id.content) ?: return
     ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, windowInsets ->
-      val sysBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+      val sysBars = windowInsets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+      )
       val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
       val imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime()) && ime.bottom > 0
       val bottomInset = max(sysBars.bottom, ime.bottom)
@@ -186,12 +218,49 @@ class MainActivity : TauriActivity() {
     super.onWebViewCreate(webView)
     attachedWebView = webView
     webView.addJavascriptInterface(AndroidStorageBridge(), "PortusAndroidStorage")
+    webView.addJavascriptInterface(AndroidSystemBridge(), "PortusAndroidSystem")
     dispatchStoragePermission(webView)
   }
 
   override fun onResume() {
     super.onResume()
+    applySystemBars(lastIsDark, lastBgHex)
     attachedWebView?.let { dispatchStoragePermission(it) }
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) {
+      applySystemBars(lastIsDark, lastBgHex)
+    }
+  }
+
+  private fun applySystemBars(isDark: Boolean, bgHex: String?) {
+    lastIsDark = isDark
+    if (!bgHex.isNullOrBlank()) {
+      lastBgHex = bgHex
+    }
+    val resolvedHex = lastBgHex ?: if (isDark) "#090b10" else "#f2f4f8"
+    val parsedColor = try {
+      Color.parseColor(resolvedHex)
+    } catch (_: IllegalArgumentException) {
+      if (isDark) Color.parseColor("#090b10") else Color.parseColor("#f2f4f8")
+    }
+    val decorView = window.decorView
+    decorView.setBackgroundColor(parsedColor)
+    findViewById<View>(android.R.id.content)?.setBackgroundColor(parsedColor)
+    val controller = WindowCompat.getInsetsController(window, decorView)
+    controller.isAppearanceLightStatusBars = !isDark
+    controller.isAppearanceLightNavigationBars = !isDark
+    @Suppress("DEPRECATION")
+    run {
+      window.statusBarColor = Color.TRANSPARENT
+      window.navigationBarColor = Color.TRANSPARENT
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      window.isStatusBarContrastEnforced = false
+      window.isNavigationBarContrastEnforced = false
+    }
   }
 
   private fun checkStorageGranted(): Boolean {
@@ -219,6 +288,22 @@ class MainActivity : TauriActivity() {
       "window.dispatchEvent(new CustomEvent('portus:storage-permission', { detail: { granted: $granted, path: '$escapedPath' } }));"
     webView.post {
       webView.evaluateJavascript(js, null)
+    }
+  }
+
+  private inner class AndroidSystemBridge {
+    @JavascriptInterface
+    fun setSystemBars(isDark: Boolean, bgHex: String?) {
+      runOnUiThread {
+        applySystemBars(isDark, bgHex)
+      }
+    }
+
+    @JavascriptInterface
+    fun exitApp() {
+      runOnUiThread {
+        finish()
+      }
     }
   }
 
@@ -282,21 +367,21 @@ class MainActivity : TauriActivity() {
 
 fs.writeFileSync(mainActivityPath, patchedKotlin, "utf8");
 console.log(
-  `Patched ${mainActivityPath} (${pkgLine}) with WindowInsets IME listener and AndroidStorageBridge`
+  `Patched ${mainActivityPath} (${pkgLine}) with WindowInsets IME/cutout listener, AndroidSystemBridge, back handler, and AndroidStorageBridge`
 );
 
-// 3. Patch Android adaptive icon background color idempotently to match unified Portus brand icon
+// 3. Patch Android adaptive icon background color idempotently to match unified light Portus brand icon
 const icBgPath = path.join(androidMainDir, "res", "values", "ic_launcher_background.xml");
 if (fs.existsSync(icBgPath)) {
   const originalBg = fs.readFileSync(icBgPath, "utf8");
   const patchedBg = originalBg.replace(
     /<color\s+name="ic_launcher_background">[^<]*<\/color>/,
-    '<color name="ic_launcher_background">#0E1628</color>'
+    '<color name="ic_launcher_background">#F0F5FC</color>'
   );
   if (patchedBg !== originalBg) {
     fs.writeFileSync(icBgPath, patchedBg, "utf8");
-    console.log(`Patched ${icBgPath} ic_launcher_background -> #0E1628`);
+    console.log(`Patched ${icBgPath} ic_launcher_background -> #F0F5FC`);
   } else {
-    console.log(`Verified ${icBgPath} ic_launcher_background already #0E1628 (or unchanged)`);
+    console.log(`Verified ${icBgPath} ic_launcher_background already #F0F5FC (or unchanged)`);
   }
 }

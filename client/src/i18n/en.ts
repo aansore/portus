@@ -469,7 +469,7 @@ export const en = {
 
   // Snippets
   "snippets.title": "Snippets",
-  "snippets.pageTitle": "Command Snippets & Batch Runner",
+  "snippets.pageTitle": "Snippets",
   "snippets.pageSubtitle": "Parameterized templates using {{variable}} placeholders. Send to active terminal or run across multiple hosts via SSH exec.",
   "snippets.newSnippet": "New Snippet",
   "snippets.editSnippet": "Edit Snippet",
@@ -597,10 +597,10 @@ export const en = {
 
   // Settings
   "settings.title": "Settings",
-  "settings.subtitleNative": "Language, terminal appearance, session auto-lock, E2EE self-hosted sync, authorized devices, and self-hosted updater.",
-  "settings.subtitleWeb": "Language, terminal appearance, session lock timeout, E2EE vault security, and authorized device management.",
+  "settings.subtitleNative": "Personalization (theme, language, terminal appearance, session auto-lock) is saved locally on this device. E2EE sync, devices, and updates apply to your account.",
+  "settings.subtitleWeb": "Personalization (theme, language, terminal appearance, session timeout) is saved locally on this device. Vault data and history sync securely via E2EE.",
   "settings.languageTitle": "Language",
-  "settings.languageDesc": "Switch the interface language immediately. Preference is saved locally and synced with your vault.",
+  "settings.languageDesc": "Switch the interface language immediately. Preference is stored locally on this device and is not synced across devices.",
   "settings.languageUpdated": "Language updated",
   "settings.langEn": "English",
   "settings.langZh": "简体中文",
@@ -778,6 +778,40 @@ export const en = {
   "settings.cursorBlock": "Block",
   "settings.cursorUnderline": "Underline",
   "settings.cursorBar": "Bar",
+
+  // v0.3.0 Liquid Glass, Mobile Navigation, Confirm Dialogs & SFTP Polish
+  "nav.pressBackAgainToExit": "Press back again to exit",
+  "more.terminalAppearance": "Terminal Appearance",
+  "more.terminalAppearanceDesc": "Terminal themes, cursor style, fonts & scrollback (device-local)",
+  "more.sessionAutoLockDesc": "Auto-lock timeout, session security & password",
+  "more.e2eeSync": "E2EE Sync",
+  "more.e2eeSyncDesc": "Configure self-hosted sync server & devices",
+  "more.updatesAbout": "Updates & About",
+  "confirm.deleteHostTitle": "Delete Host",
+  "confirm.deleteHostMessage": "Delete host \"{name}\"? This action syncs across your devices and cannot be undone.",
+  "confirm.deleteGroupTitle": "Delete Group",
+  "confirm.deleteGroupMessage": "Delete group \"{name}\"? Hosts inside this group will become ungrouped.",
+  "confirm.deleteHistoryTitle": "Delete History Entry",
+  "confirm.deleteHistoryMessage": "Remove the connection history entry for \"{name}\"? This deletion syncs across devices.",
+  "confirm.clearHistoryTitle": "Clear Connection History",
+  "confirm.clearHistoryMessage": "Clear all recent connection history entries across all synced devices?",
+  "confirm.deleteSnippetTitle": "Delete Snippet",
+  "confirm.deleteSnippetMessage": "Delete snippet \"{name}\"? This action cannot be undone.",
+  "confirm.deleteKeyTitle": "Delete SSH Key",
+  "confirm.deleteKeyMessage": "Delete SSH key \"{name}\" from your keychain?",
+  "confirm.deleteTunnelTitle": "Delete Tunnel Rule",
+  "confirm.deleteTunnelMessage": "Delete port forwarding rule \"{name}\"?",
+  "confirm.deleteRemoteFileTitle": "Delete Remote Item",
+  "confirm.deleteRemoteFileMessage": "Permanently delete remote file \"{name}\"?",
+  "confirm.deleteRemoteFolderMessage": "Permanently delete remote folder \"{name}\" and its contents?",
+  "confirm.revokeDeviceTitle": "Revoke Device",
+  "confirm.revokeDeviceMessage": "Revoke access for \"{name}\"? That device will need to sign in again.",
+  "confirm.deleteDeviceTitle": "Delete Revoked Device",
+  "confirm.deleteDeviceMessage": "Remove revoked device \"{name}\" from the authorized devices list?",
+  "sftp.itemsCount": "{count} items",
+  "sftp.selectedCount": "{count} selected",
+  "sftp.clearSelection": "Clear",
+  "sftp.dragDropCapabilityHint": "Drag & drop files or folders supported",
 } as const;
 
 export type TranslationKey = keyof typeof en;

@@ -1,10 +1,27 @@
+import { useEffect, useState } from "react";
 import type { TerminalCursorStyle, UiThemeMode } from "../types";
 
 export const UI_THEME_STORAGE_KEY = "portus_ui_theme_mode";
+export const LIGHT_CANVAS_HEX = "#f2f4f8";
+export const DARK_CANVAS_HEX = "#090b10";
 
 export interface ThemeStorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+}
+
+interface PortusAndroidSystemBridge {
+  setSystemBars?: (isDark: boolean, bgHex: string) => void;
+  exitApp?: () => void;
+}
+
+export function getPortusAndroidSystem(): PortusAndroidSystemBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (
+    window as unknown as {
+      PortusAndroidSystem?: PortusAndroidSystemBridge;
+    }
+  ).PortusAndroidSystem;
 }
 
 export function normalizeUiThemeMode(raw: unknown): UiThemeMode {
@@ -63,14 +80,68 @@ export function getSystemPrefersDark(): boolean {
 
 export function applyUiThemeToDocument(resolved: "light" | "dark"): void {
   if (typeof document === "undefined") return;
+  const isDark = resolved === "dark";
+  const bgHex = isDark ? DARK_CANVAS_HEX : LIGHT_CANVAS_HEX;
   const root = document.documentElement;
-  root.classList.toggle("dark", resolved === "dark");
+  root.classList.toggle("dark", isDark);
   root.setAttribute("data-theme", resolved);
+  root.style.backgroundColor = bgHex;
+  if (document.body) {
+    document.body.style.backgroundColor = bgHex;
+  }
+
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute(
-      "content",
-      resolved === "dark" ? "#0e131d" : "#f3f5f9"
+    meta.setAttribute("content", bgHex);
+  }
+
+  const appleMeta = document.querySelector(
+    'meta[name="apple-mobile-web-app-status-bar-style"]'
+  );
+  if (appleMeta) {
+    appleMeta.setAttribute("content", isDark ? "black-translucent" : "default");
+  }
+
+  const svgIcon = document.querySelector('link[rel="icon"][type="image/svg+xml"]');
+  if (svgIcon) {
+    svgIcon.setAttribute(
+      "href",
+      isDark ? "/favicon-dark.svg" : "/favicon-light.svg"
     );
   }
+
+  try {
+    getPortusAndroidSystem()?.setSystemBars?.(isDark, bgHex);
+  } catch {
+    // Ignore bridge unavailability
+  }
+}
+
+export function useResolvedUiTheme(): "light" | "dark" {
+  const readCurrent = (): "light" | "dark" => {
+    if (typeof document === "undefined") return "light";
+    return document.documentElement.classList.contains("dark") ||
+      document.documentElement.getAttribute("data-theme") === "dark"
+      ? "dark"
+      : "light";
+  };
+
+  const [resolved, setResolved] = useState<"light" | "dark">(readCurrent);
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
+      return;
+    }
+    setResolved(readCurrent());
+    const observer = new MutationObserver(() => {
+      setResolved(readCurrent());
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  return resolved;
 }

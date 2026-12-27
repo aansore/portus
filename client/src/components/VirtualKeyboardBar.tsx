@@ -425,7 +425,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   return (
     <>
       <div
-        className={`flex shrink-0 items-center gap-1.5 border-t border-line bg-surface/95 px-2.5 py-2 backdrop-blur-md ${
+        className={`liquid-glass flex shrink-0 items-center gap-1.5 rounded-none border-x-0 border-b-0 px-2.5 py-2 shadow-none ${
           keyboardOpen
             ? "shadow-[0_-6px_20px_rgba(15,23,42,0.16)] dark:shadow-[0_-6px_20px_rgba(0,0,0,0.5)]"
             : "pb-[max(0.5rem,env(safe-area-inset-bottom))]"
@@ -505,8 +505,8 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       </div>
 
       {editorOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
-          <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-card">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
+          <div className="liquid-glass-modal w-full max-w-md rounded-3xl p-5">
             <div className="flex items-center justify-between border-b border-line pb-3">
               <h3 className="text-sm font-semibold text-ink">
                 {t("vkb.customize")}

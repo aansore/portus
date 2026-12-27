@@ -25,8 +25,10 @@ import {
   readHostGroupsCollapsed,
   writeHostGroupsCollapsed,
 } from "../lib/hostGroupsUi";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ConnectionHistory, Host, HostGroup } from "../types";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { HostModal } from "./HostModal";
 import { PortusLogo } from "./PortusLogo";
 import { SshConfigModal } from "./SshConfigModal";
@@ -76,7 +78,7 @@ export const HostsView: React.FC = () => {
   const openHostInSftp = usePortusStore((s) => s.openHostInSftp);
   const setCommandPaletteOpen = usePortusStore((s) => s.setCommandPaletteOpen);
   const triggerSyncNow = usePortusStore((s) => s.triggerSyncNow);
-  const setActiveSection = usePortusStore((s) => s.setActiveSection);
+  const openMobileSettings = usePortusStore((s) => s.openMobileSettings);
   const pushToast = usePortusStore((s) => s.pushToast);
 
   const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>("ALL");
@@ -84,7 +86,14 @@ export const HostsView: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [sortMode, setSortMode] = useState<HostSortMode>("pinned");
   const [showAllHistoryMobile, setShowAllHistoryMobile] = useState(false);
-  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<
+    | { kind: "host"; host: Host }
+    | { kind: "group"; group: HostGroup }
+    | { kind: "historyEntry"; entry: ConnectionHistory }
+    | { kind: "clearHistory" }
+    | null
+  >(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [manageGroupsOpen, setManageGroupsOpen] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
     {}
@@ -144,6 +153,20 @@ export const HostsView: React.FC = () => {
     name: "",
     color: "#2563eb",
   });
+
+  useEffect(() => {
+    if (!manageGroupsOpen) return;
+    const id = pushBackOverlay(() => setManageGroupsOpen(false));
+    return () => popBackOverlay(id);
+  }, [manageGroupsOpen]);
+
+  useEffect(() => {
+    if (!groupPrompt.open) return;
+    const id = pushBackOverlay(() =>
+      setGroupPrompt((p) => ({ ...p, open: false }))
+    );
+    return () => popBackOverlay(id);
+  }, [groupPrompt.open]);
 
   const allTags = useMemo(() => {
     const tagSet = new Set<string>();
@@ -290,10 +313,31 @@ export const HostsView: React.FC = () => {
     }
   };
 
+  const handleConfirmDialogAction = async () => {
+    if (!pendingConfirm) return;
+    setConfirmBusy(true);
+    try {
+      if (pendingConfirm.kind === "host") {
+        await handleDeleteHost(pendingConfirm.host);
+      } else if (pendingConfirm.kind === "group") {
+        if (selectedGroupFilter === pendingConfirm.group.id) {
+          setSelectedGroupFilter("ALL");
+        }
+        await deleteGroup(pendingConfirm.group.id);
+      } else if (pendingConfirm.kind === "historyEntry") {
+        await handleDeleteHistory(pendingConfirm.entry.id);
+      } else {
+        await handleClearAllHistory();
+      }
+      setPendingConfirm(null);
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
   const handleClearAllHistory = async () => {
     try {
       await clearHistory();
-      setConfirmClearHistory(false);
       pushToast({
         kind: "info",
         title: t("hosts.historyClearedToast"),
@@ -434,12 +478,7 @@ export const HostsView: React.FC = () => {
               <button
                 type="button"
                 title={t("hosts.deleteGroup")}
-                onClick={() => {
-                  if (selectedGroupFilter === group.id) {
-                    setSelectedGroupFilter("ALL");
-                  }
-                  void deleteGroup(group.id);
-                }}
+                onClick={() => setPendingConfirm({ kind: "group", group })}
                 className="rounded-lg p-1.5 text-ink-muted hover:bg-rose-500/15 hover:text-rose-500"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -482,7 +521,7 @@ export const HostsView: React.FC = () => {
     return (
       <div
         key={host.id}
-        className="group flex flex-col justify-between rounded-2xl border border-line bg-surface p-4 shadow-card transition hover:border-line-strong"
+        className="liquid-glass-card group flex flex-col justify-between rounded-3xl p-4 transition hover:border-line-strong"
       >
         <div>
           <div className="flex items-start gap-3">
@@ -540,7 +579,7 @@ export const HostsView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleDeleteHost(host)}
+                    onClick={() => setPendingConfirm({ kind: "host", host })}
                     title={t("hosts.deleteHost")}
                     className="rounded-lg p-1.5 text-ink-muted transition hover:bg-rose-500/12 hover:text-rose-500"
                   >
@@ -630,7 +669,7 @@ export const HostsView: React.FC = () => {
     return (
       <div
         key={host.id}
-        className="rounded-2xl border border-line bg-surface p-3.5 shadow-card"
+        className="liquid-glass-card rounded-3xl p-3.5"
       >
         <div className="flex items-center gap-3">
           <div
@@ -731,7 +770,7 @@ export const HostsView: React.FC = () => {
     : history.slice(0, 5);
 
   const filterCard = (
-    <div className="rounded-2xl border border-line bg-surface p-3.5 shadow-card">
+    <div className="liquid-glass-card rounded-3xl p-3.5">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
@@ -866,41 +905,22 @@ export const HostsView: React.FC = () => {
 
   const clearHistoryControl =
     history.length > 0 ? (
-      confirmClearHistory ? (
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void handleClearAllHistory()}
-            className="rounded-full bg-rose-500 px-3 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-600"
-          >
-            {t("common.confirm")}
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirmClearHistory(false)}
-            className="rounded-full border border-line bg-surface-muted px-2.5 py-1 text-[11px] font-semibold text-ink-secondary transition hover:bg-surface-hover"
-          >
-            {t("common.cancel")}
-          </button>
-        </div>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setConfirmClearHistory(true)}
-          className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-muted px-2.5 py-1 text-[11px] font-semibold text-ink-secondary transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-500"
-        >
-          <Trash2 className="h-3 w-3" />
-          <span>{t("hosts.clearHistory")}</span>
-        </button>
-      )
+      <button
+        type="button"
+        onClick={() => setPendingConfirm({ kind: "clearHistory" })}
+        className="inline-flex items-center gap-1 rounded-full border border-line bg-surface-muted px-2.5 py-1 text-[11px] font-semibold text-ink-secondary transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-500"
+      >
+        <Trash2 className="h-3 w-3" />
+        <span>{t("hosts.clearHistory")}</span>
+      </button>
     ) : null;
 
   return (
-    <div className="flex h-full w-full flex-col overflow-y-auto bg-canvas">
-      {/* ================= DESKTOP / WEB LAYOUT (Image 1) ================= */}
+    <div className="flex h-full w-full flex-col overflow-y-auto">
+      {/* ================= DESKTOP / WEB LAYOUT ================= */}
       <div className="hidden min-h-full flex-col md:flex">
         {/* Header Bar */}
-        <header className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-line bg-canvas/90 px-6 py-4 backdrop-blur-md">
+        <header className="liquid-glass sticky top-0 z-10 flex items-center justify-between gap-4 rounded-none border-x-0 border-t-0 px-6 py-4 shadow-none">
           <h1 className="shrink-0 text-xl font-bold tracking-tight text-ink">
             {t("hosts.pageTitle")}
           </h1>
@@ -920,7 +940,7 @@ export const HostsView: React.FC = () => {
             <button
               type="button"
               onClick={() => setSshConfigOpen(true)}
-              className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3.5 py-2 text-xs font-semibold text-ink shadow-sm transition hover:bg-surface-hover"
+              className="liquid-glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold text-ink transition hover:opacity-90"
             >
               <FileCode className="h-3.5 w-3.5 text-ink-secondary" />
               <span>{t("hosts.sshConfig")}</span>
@@ -946,7 +966,7 @@ export const HostsView: React.FC = () => {
               <h2 className="text-sm font-bold text-ink">
                 {t("hosts.hostsCountHeading", { count: filteredHosts.length })}
               </h2>
-              <div className="flex items-center rounded-full border border-line bg-surface p-0.5 shadow-sm">
+              <div className="liquid-glass-pill flex items-center rounded-full p-0.5">
                 {(
                   [
                     { id: "pinned", label: t("hosts.sortPinned") },
@@ -971,7 +991,7 @@ export const HostsView: React.FC = () => {
             </div>
 
             {filteredHosts.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-line-strong bg-surface/60 py-14 text-center">
+              <div className="liquid-glass-card rounded-3xl border-dashed py-14 text-center">
                 <Server className="mx-auto h-9 w-9 text-ink-muted" />
                 <p className="mt-3 text-sm font-semibold text-ink">
                   {t("hosts.noMatch")}
@@ -1001,11 +1021,11 @@ export const HostsView: React.FC = () => {
             </div>
 
             {history.length === 0 ? (
-              <div className="rounded-2xl border border-line bg-surface px-4 py-8 text-center text-xs text-ink-muted shadow-card">
+              <div className="liquid-glass-card rounded-3xl px-4 py-8 text-center text-xs text-ink-muted">
                 {t("hosts.noSessionsRecorded")}
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-2xl border border-line bg-surface shadow-card">
+              <div className="liquid-glass-card overflow-x-auto rounded-3xl">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-line bg-surface-muted/50 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                     <tr>
@@ -1055,7 +1075,12 @@ export const HostsView: React.FC = () => {
                             </button>
                             <button
                               type="button"
-                              onClick={() => void handleDeleteHistory(entry.id)}
+                              onClick={() =>
+                                setPendingConfirm({
+                                  kind: "historyEntry",
+                                  entry,
+                                })
+                              }
                               title={t("hosts.deleteHistoryEntry")}
                               aria-label={t("hosts.deleteHistoryEntry")}
                               className="rounded-full p-1.5 text-ink-muted transition hover:bg-rose-500/12 hover:text-rose-500"
@@ -1074,8 +1099,8 @@ export const HostsView: React.FC = () => {
         </div>
       </div>
 
-      {/* ================= MOBILE LAYOUT (Image 2) ================= */}
-      <div className="pt-safe flex min-h-full flex-col space-y-4 px-4 pb-28 pt-3 md:hidden">
+      {/* ================= MOBILE LAYOUT ================= */}
+      <div className="mobile-top-safe flex min-h-full flex-col space-y-4 px-4 pb-28 md:hidden">
         {/* Top Brand + Circular Action Cluster */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -1086,7 +1111,7 @@ export const HostsView: React.FC = () => {
               </div>
               <div className="truncate text-[11px] text-ink-muted">
                 {syncStatus.loggedIn ? t("nav.e2eeSynced") : t("nav.localOnly")}{" "}
-                · v{platform?.appVersion ?? "0.2.7"}
+                · v{platform?.appVersion ?? "0.3.0"}
               </div>
             </div>
           </div>
@@ -1096,7 +1121,7 @@ export const HostsView: React.FC = () => {
               type="button"
               onClick={() => setCommandPaletteOpen(true)}
               aria-label={t("common.search")}
-              className="flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-ink-secondary shadow-card transition active:scale-95"
+              className="liquid-glass-pill flex h-9 w-9 items-center justify-center rounded-full text-ink-secondary transition active:scale-95"
             >
               <Search className="h-4 w-4" />
             </button>
@@ -1106,11 +1131,11 @@ export const HostsView: React.FC = () => {
                 if (syncStatus.loggedIn) {
                   void triggerSyncNow();
                 } else {
-                  setActiveSection("settings");
+                  openMobileSettings("sync");
                 }
               }}
               aria-label={t("nav.syncTooltip")}
-              className="flex h-9 w-9 items-center justify-center rounded-full border border-line bg-surface text-ink-secondary shadow-card transition active:scale-95"
+              className="liquid-glass-pill flex h-9 w-9 items-center justify-center rounded-full text-ink-secondary transition active:scale-95"
             >
               <RefreshCw
                 className={`h-4 w-4 ${
@@ -1138,7 +1163,7 @@ export const HostsView: React.FC = () => {
             <button
               type="button"
               onClick={() => setSshConfigOpen(true)}
-              className="flex items-center gap-1 rounded-full border border-line bg-surface px-2.5 py-1 text-[11px] font-semibold text-ink-secondary shadow-sm"
+              className="liquid-glass-pill flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold text-ink-secondary"
             >
               <FileCode className="h-3 w-3" />
               <span>SSH</span>
@@ -1152,7 +1177,7 @@ export const HostsView: React.FC = () => {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("hosts.filterPlaceholder")}
-              className="w-full rounded-xl border border-line bg-surface py-2.5 pl-10 pr-4 text-sm text-ink placeholder-ink-muted shadow-card outline-none focus:border-brand"
+              className="liquid-glass-card w-full rounded-full py-2.5 pl-10 pr-4 text-sm text-ink placeholder-ink-muted outline-none focus:border-brand"
             />
           </div>
         </div>
@@ -1169,7 +1194,7 @@ export const HostsView: React.FC = () => {
           </div>
 
           {filteredHosts.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-line-strong bg-surface/60 py-10 text-center">
+            <div className="liquid-glass-card rounded-3xl border-dashed py-10 text-center">
               <Server className="mx-auto h-8 w-8 text-ink-muted" />
               <p className="mt-2 text-sm font-semibold text-ink">
                 {t("hosts.noMatch")}
@@ -1208,7 +1233,7 @@ export const HostsView: React.FC = () => {
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+          <div className="liquid-glass-card overflow-hidden rounded-3xl">
             {history.length === 0 ? (
               <div className="px-4 py-6 text-center text-xs text-ink-muted">
                 {t("hosts.noSessionsRecorded")}
@@ -1239,7 +1264,9 @@ export const HostsView: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleDeleteHistory(entry.id)}
+                      onClick={() =>
+                        setPendingConfirm({ kind: "historyEntry", entry })
+                      }
                       aria-label={t("hosts.deleteHistoryEntry")}
                       className="rounded-full p-1.5 text-ink-muted hover:bg-rose-500/12 hover:text-rose-500"
                     >
@@ -1256,11 +1283,11 @@ export const HostsView: React.FC = () => {
       {/* Manage Host Groups Modal */}
       {manageGroupsOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65"
           onClick={() => setManageGroupsOpen(false)}
         >
           <div
-            className="w-full max-w-md overflow-hidden rounded-2xl border border-line bg-surface shadow-card"
+            className="liquid-glass-modal w-full max-w-md overflow-hidden rounded-3xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-line px-4 py-3.5">
@@ -1300,10 +1327,10 @@ export const HostsView: React.FC = () => {
 
       {/* Group Create/Edit Modal */}
       {groupPrompt.open && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
           <form
             onSubmit={handleSaveGroupSubmit}
-            className="w-full max-w-sm rounded-2xl border border-line bg-surface p-5 shadow-card"
+            className="liquid-glass-modal w-full max-w-sm rounded-3xl p-5"
           >
             <h3 className="text-sm font-bold text-ink">
               {groupPrompt.editing
@@ -1397,6 +1424,44 @@ export const HostsView: React.FC = () => {
           onClose={() => setSshConfigOpen(false)}
         />
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingConfirm)}
+        title={
+          pendingConfirm?.kind === "host"
+            ? t("confirm.deleteHostTitle")
+            : pendingConfirm?.kind === "group"
+              ? t("confirm.deleteGroupTitle")
+              : pendingConfirm?.kind === "historyEntry"
+                ? t("confirm.deleteHistoryTitle")
+                : t("confirm.clearHistoryTitle")
+        }
+        message={
+          pendingConfirm?.kind === "host"
+            ? t("confirm.deleteHostMessage", { name: pendingConfirm.host.name })
+            : pendingConfirm?.kind === "group"
+              ? t("confirm.deleteGroupMessage", {
+                  name: pendingConfirm.group.name,
+                })
+              : pendingConfirm?.kind === "historyEntry"
+                ? t("confirm.deleteHistoryMessage", {
+                    name: pendingConfirm.entry.hostName,
+                  })
+                : t("confirm.clearHistoryMessage")
+        }
+        confirmLabel={
+          pendingConfirm?.kind === "clearHistory"
+            ? t("hosts.clearHistory")
+            : t("common.delete")
+        }
+        cancelLabel={t("common.cancel")}
+        tone="danger"
+        loading={confirmBusy}
+        onConfirm={handleConfirmDialogAction}
+        onCancel={() => {
+          if (!confirmBusy) setPendingConfirm(null);
+        }}
+      />
     </div>
   );
 };

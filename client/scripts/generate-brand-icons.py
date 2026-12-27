@@ -127,36 +127,58 @@ def build_anchor_mask() -> Image.Image:
     return mask
 
 
-def render_master(rounded: bool) -> Image.Image:
-    # Background gradient: #14223d -> #0b1220
-    bg_rgb = make_vertical_gradient(
-        SIZE,
-        SIZE,
-        [(0.0, (0x14, 0x22, 0x3D)), (1.0, (0x0B, 0x12, 0x20))],
-    )
+def render_master(rounded: bool, variant: str = "light") -> Image.Image:
+    if variant == "dark":
+        # Dark background gradient: #14223d -> #0b1220
+        bg_rgb = make_vertical_gradient(
+            SIZE,
+            SIZE,
+            [(0.0, (0x14, 0x22, 0x3D)), (1.0, (0x0B, 0x12, 0x20))],
+        )
+        fg_stops = [
+            (118.0 / BASE, (0x7D, 0xD3, 0xFC)),
+            (252.0 / BASE, (0x38, 0xBD, 0xF8)),
+            (386.0 / BASE, (0x0E, 0xA5, 0xE9)),
+        ]
+        rim_color = None
+    else:
+        # Light background gradient: #ffffff -> #eaf1fb with subtle #d5e2f5 rim
+        bg_rgb = make_vertical_gradient(
+            SIZE,
+            SIZE,
+            [(0.0, (0xFF, 0xFF, 0xFF)), (1.0, (0xEA, 0xF1, 0xFB))],
+        )
+        fg_stops = [
+            (118.0 / BASE, (0x02, 0x84, 0xC7)),
+            (252.0 / BASE, (0x00, 0x7A, 0xFF)),
+            (386.0 / BASE, (0x1D, 0x4E, 0xD8)),
+        ]
+        rim_color = (0xD5, 0xE2, 0xF5, 0xFF)
 
     if rounded:
         bg_alpha = Image.new("L", (SIZE, SIZE), 0)
+        pad = int(round(s(6))) if rim_color else 0
+        radius = int(round(s(108 if rim_color else 112)))
         ImageDraw.Draw(bg_alpha).rounded_rectangle(
-            [0, 0, SIZE - 1, SIZE - 1],
-            radius=int(round(s(112))),
+            [pad, pad, SIZE - 1 - pad, SIZE - 1 - pad],
+            radius=radius,
             fill=255,
         )
         canvas = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
         canvas.paste(bg_rgb, (0, 0), bg_alpha)
+        if rim_color:
+            rim_layer = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+            ImageDraw.Draw(rim_layer).rounded_rectangle(
+                [pad, pad, SIZE - 1 - pad, SIZE - 1 - pad],
+                radius=radius,
+                outline=rim_color,
+                width=int(round(s(12))),
+            )
+            canvas = Image.alpha_composite(canvas, rim_layer)
     else:
         canvas = bg_rgb.convert("RGBA")
 
-    # Foreground anchor gradient: y=118 (#7dd3fc) -> y=252 (#38bdf8) -> y=386 (#0ea5e9)
-    fg_rgb = make_vertical_gradient(
-        SIZE,
-        SIZE,
-        [
-            (118.0 / BASE, (0x7D, 0xD3, 0xFC)),
-            (252.0 / BASE, (0x38, 0xBD, 0xF8)),
-            (386.0 / BASE, (0x0E, 0xA5, 0xE9)),
-        ],
-    )
+    fg_rgb = make_vertical_gradient(SIZE, SIZE, fg_stops)
     anchor_mask = build_anchor_mask()
     fg_rgba = fg_rgb.convert("RGBA")
     fg_rgba.putalpha(anchor_mask)
@@ -210,10 +232,11 @@ def main() -> None:
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
     TAURI_ICONS_DIR.mkdir(parents=True, exist_ok=True)
 
-    rounded_master = render_master(rounded=True)
-    opaque_master = render_master(rounded=False)
+    rounded_light = render_master(rounded=True, variant="light")
+    opaque_light = render_master(rounded=False, variant="light")
+    rounded_dark = render_master(rounded=True, variant="dark")
 
-    # Tauri desktop & mobile source icons
+    # Tauri desktop & mobile source icons (light default per v0.3.0)
     for filename, sz in [
         ("app-icon.png", 1024),
         ("icon.png", 512),
@@ -222,21 +245,26 @@ def main() -> None:
         ("32x32.png", 32),
     ]:
         out = TAURI_ICONS_DIR / filename
-        rounded_master.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
-        print(f"Wrote {out} ({sz}x{sz} RGBA)")
+        rounded_light.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
+        print(f"Wrote {out} ({sz}x{sz} RGBA light)")
+
+    # Keep dark master icon for adaptive themes
+    dark_app_out = TAURI_ICONS_DIR / "app-icon-dark.png"
+    rounded_dark.resize((1024, 1024), Image.Resampling.LANCZOS).save(dark_app_out, format="PNG", optimize=True)
+    print(f"Wrote {dark_app_out} (1024x1024 RGBA dark)")
 
     # 32px layer first per Tauri v2 docs
     ico_sizes = [32, 16, 24, 48, 64, 256]
     tauri_ico = TAURI_ICONS_DIR / "icon.ico"
-    write_ico(rounded_master, tauri_ico, ico_sizes)
+    write_ico(rounded_light, tauri_ico, ico_sizes)
     print(f"Wrote {tauri_ico} (frames: {ico_sizes})")
 
     tauri_icns = TAURI_ICONS_DIR / "icon.icns"
-    write_icns(rounded_master, tauri_icns)
-    print(f"Wrote {tauri_icns} (16..1024 ICNS)")
+    write_icns(rounded_light, tauri_icns)
+    print(f"Wrote {tauri_icns} (16..1024 ICNS light)")
 
-    # Web / PWA icons
-    write_ico(rounded_master, PUBLIC_DIR / "favicon.ico", ico_sizes)
+    # Web / PWA icons (light default + dark variants)
+    write_ico(rounded_light, PUBLIC_DIR / "favicon.ico", ico_sizes)
     print(f"Wrote {PUBLIC_DIR / 'favicon.ico'}")
 
     for filename, sz in [
@@ -245,13 +273,21 @@ def main() -> None:
         ("icon-512.png", 512),
     ]:
         out = PUBLIC_DIR / filename
-        rounded_master.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
-        print(f"Wrote {out} ({sz}x{sz} RGBA)")
+        rounded_light.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
+        print(f"Wrote {out} ({sz}x{sz} RGBA light)")
+
+    for filename, sz in [
+        ("icon-192-dark.png", 192),
+        ("icon-512-dark.png", 512),
+    ]:
+        out = PUBLIC_DIR / filename
+        rounded_dark.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
+        print(f"Wrote {out} ({sz}x{sz} RGBA dark)")
 
     # iOS Safari Add-to-Home-Screen icon MUST be opaque RGB square
     apple_out = PUBLIC_DIR / "apple-touch-icon.png"
-    opaque_master.resize((180, 180), Image.Resampling.LANCZOS).save(apple_out, format="PNG", optimize=True)
-    print(f"Wrote {apple_out} (180x180 opaque RGB)")
+    opaque_light.resize((180, 180), Image.Resampling.LANCZOS).save(apple_out, format="PNG", optimize=True)
+    print(f"Wrote {apple_out} (180x180 opaque RGB light)")
 
 
 if __name__ == "__main__":

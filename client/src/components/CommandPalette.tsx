@@ -12,6 +12,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 
@@ -82,12 +83,13 @@ export const CommandPalette: React.FC = () => {
   }, [open, setOpen]);
 
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setSelectedIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 10);
-    }
-  }, [open]);
+    if (!open) return;
+    setQuery("");
+    setSelectedIndex(0);
+    setTimeout(() => inputRef.current?.focus(), 10);
+    const id = pushBackOverlay(() => setOpen(false));
+    return () => popBackOverlay(id);
+  }, [open, setOpen]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const groupMap = new Map(groups.map((g) => [g.id, g.name]));
@@ -299,11 +301,11 @@ export const CommandPalette: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-4 pt-16 backdrop-blur-sm dark:bg-black/70 sm:pt-24"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-[max(4.5rem,calc(env(safe-area-inset-top,0px)+2rem))] backdrop-blur-md dark:bg-black/65 sm:pt-24"
       onClick={() => setOpen(false)}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-line bg-surface shadow-card"
+        className="liquid-glass-modal w-full max-w-xl overflow-hidden rounded-3xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 border-b border-line px-4 py-3.5">

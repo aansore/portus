@@ -234,17 +234,17 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
 
   return (
     <div
-      className={`flex h-full flex-col overflow-hidden bg-canvas ${
+      className={`flex h-full flex-col overflow-hidden ${
         !keyboardOpen ? "pb-[72px] md:pb-0" : ""
       }`}
     >
-      {/* Mobile Header (Image 3, hidden when soft keyboard is open) */}
+      {/* Mobile Header (hidden when soft keyboard is open) */}
       {!keyboardOpen && (
-        <div className="pt-safe flex shrink-0 items-center justify-between gap-2 px-3 pb-2 pt-2 md:hidden">
+        <div className="mobile-header-safe flex shrink-0 items-center justify-between gap-2 px-3 pb-2 md:hidden">
           <button
             type="button"
             onClick={() => setActiveSection("hosts")}
-            className="flex shrink-0 items-center gap-1 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink shadow-card transition active:scale-95"
+            className="liquid-glass-pill flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold text-ink transition active:scale-95"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
             <span>{t("nav.hosts")}</span>
@@ -256,7 +256,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1 rounded-full border border-line bg-surface p-1 shadow-card">
+          <div className="liquid-glass-pill flex shrink-0 items-center gap-1 rounded-full p-1">
             <button
               type="button"
               onClick={handleQuickSftp}
@@ -293,7 +293,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
       )}
 
       {/* Pill Tab Bar & Controls */}
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-line bg-sidebar px-2.5">
+      <div className="liquid-glass flex h-11 shrink-0 items-center justify-between rounded-none border-x-0 border-t-0 px-2.5 shadow-none">
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-2">
           {tabs.map((tab) => {
             const active = tab.id === activeTab?.id;

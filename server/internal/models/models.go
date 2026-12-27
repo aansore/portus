@@ -192,12 +192,13 @@ const (
 	ItemTypeSnippet     SyncItemType = "snippet"
 	ItemTypePortForward SyncItemType = "port_forward"
 	ItemTypeSetting     SyncItemType = "setting"
+	ItemTypeHistory     SyncItemType = "history"
 )
 
 // Valid reports whether t is a supported sync item type.
 func (t SyncItemType) Valid() bool {
 	switch t {
-	case ItemTypeHost, ItemTypeGroup, ItemTypeKey, ItemTypeSnippet, ItemTypePortForward, ItemTypeSetting:
+	case ItemTypeHost, ItemTypeGroup, ItemTypeKey, ItemTypeSnippet, ItemTypePortForward, ItemTypeSetting, ItemTypeHistory:
 		return true
 	default:
 		return false

@@ -84,11 +84,11 @@ flowchart TB
 | **端口转发** | 本地（`-L`）、远程（`-R`）、动态 SOCKS5（`-D`），含实时收发流量统计 | 付费版 |
 | **代码片段与批量执行** | 支持 `{{var}}` 占位符变量与多主机并发批量执行抽屉 | 付费版 |
 | **SSH Config 兼容** | 导入与导出标准 `~/.ssh/config` | 支持 |
-| **多语言支持 (i18n)** | 内置英文（`en`）与简体中文（`zh`），可在设置页及保险库解锁页实时切换（随 E2EE 保险库同步） | 部分支持 |
+| **多语言支持 (i18n)** | 内置英文（`en`）与简体中文（`zh`），可在设置页及保险库解锁页实时切换（仅当前设备本地保存） | 部分支持 |
 | **支持平台** | 浏览器网页版、Linux、Windows、macOS（Apple Silicon 与 Intel）、Android（按架构拆分瘦身 APK + 通用 AAB）、iOS | 桌面端、移动端与网页版 |
 | **自动更新** | 自托管 GitHub Releases 代理（可选 `UPDATER_PROXY_DOWNLOAD`） | 厂商托管 |
-| **移动端体验** | 悬浮磨砂胶囊底部导航栏、内嵌分组 **更多 (More)** 中心、紧凑可收起主机分组栏、可删除/清空最近连接历史、触控滚动缓冲、双指捏合缩放字号、贴合软键盘顶部的 `Esc`/`Tab`/`Ctrl`/`Alt` 与箭头图标虚拟按键（长按连发不收起键盘） | 支持 |
-| **品牌标识与布局** | Web、桌面端、Android、iOS 与应用内界面统一 Portus 锚点 LOGO；参照全新设计重构桌面端/网页端/移动端界面布局，支持浅色（Light）、深色（Dark）与跟随系统主题（首帧零闪烁预注入）；桌面端侧边导航栏与横向主机分组筛选卡片（含管理弹窗）均支持收起/展开并持久化状态 | 支持 |
+| **移动端体验** | 自适应状态栏与刘海屏安全边距、返回键保护（更多子页面返回「更多」，其他页面返回「主机」，双击退出）、悬浮液态玻璃胶囊底部导航栏、内嵌分组 **更多 (More)** 中心（终端外观设置、会话与自动锁定、E2EE 同步、更新与关于）、紧凑可收起主机分组栏、跨设备同步且可删除/清空的最近连接历史、触控滚动缓冲、双指捏合缩放字号、贴合软键盘顶部的 `Esc`/`Tab`/`Ctrl`/`Alt` 与箭头图标虚拟按键（长按连发不收起键盘） | 支持 |
+| **品牌标识与布局** | Web、桌面端、Android、iOS 与应用内界面统一浅色默认 Portus 锚点 LOGO（同时保留深色变体自适应切换）；参照 macOS 27 与 iOS 27 风格的液态玻璃视觉重构，支持浅色（Light）、深色（Dark）与跟随系统主题（首帧零闪烁预注入、个性化设置按设备保存）；桌面端侧边导航栏可收起（移除左下角主题按钮）；所有删除操作统一弹出 `ConfirmDialog` 确认框；代码片段列表仅显示名称、点击直接编辑 | 支持 |
 
 ---
 
@@ -116,16 +116,17 @@ portus/
 │   ├── tsconfig.json
 │   ├── tsconfig.node.json
 │   ├── vite.config.ts
-│   ├── public/                          # 统一网页版 Favicon、Apple Touch 图标、PWA 图标与 manifest.webmanifest
+│   ├── public/                          # 统一浅色/深色网页版 Favicon、Apple Touch 图标、PWA 图标与 manifest.webmanifest
 │   ├── scripts/
-│   │   ├── generate-brand-icons.py      # 4 倍超采样统一品牌图标生成脚本（Web、桌面端与移动端）
-│   │   ├── patch-android-ime.mjs        # Android 全面屏 IME WindowInsets 高度调整、存储桥接与自适应图标背景色补丁
-│   │   ├── test-android-patch.mjs       # Android 补丁脚本幂等性、XML 合法性、自适应图标与存储桥接单元测试
+│   │   ├── generate-brand-icons.py      # 4 倍超采样浅色 + 深色统一品牌图标生成脚本（Web、桌面端与移动端）
+│   │   ├── patch-android-ime.mjs        # Android 全面屏 IME/刘海边距、自适应系统栏、返回键拦截、存储桥接与浅色自适应图标补丁
+│   │   ├── test-android-patch.mjs       # Android 补丁脚本幂等性、XML 合法性、浅色图标、系统栏、返回键与存储桥接测试
 │   │   ├── test-i18n.mjs                # 中英文翻译键一致性与占位符插值单元测试
 │   │   ├── test-key-repeat.mjs          # TerminalKeyRepeatController 单元测试
 │   │   ├── test-terminal-ux.mjs         # 移动端虚拟按键长按连发与终端标签/分屏自动关闭单元测试
-│   │   ├── test-ui-layout.mjs           # hostGroupsUi 辅助函数与统一品牌图标/清单/Dockerfile 校验测试
-│   │   └── test-v027-features.mjs       # 主题/光标辅助函数、SFTP 拖拽工具、CSS 变量与侧边栏校验测试
+│   │   ├── test-ui-layout.mjs           # hostGroupsUi 辅助函数与浅色/深色统一品牌图标/清单/Dockerfile 校验测试
+│   │   ├── test-v027-features.mjs       # 主题/光标辅助函数、SFTP 拖拽工具、CSS 变量与侧边栏校验测试
+│   │   └── test-v030-features.mjs       # mobileBackNav、deviceSettings、液态玻璃 Token、代码片段与 ConfirmDialog 覆盖测试
 │   ├── src/
 │   │   ├── App.tsx
 │   │   ├── index.css
@@ -136,21 +137,22 @@ portus/
 │   │   │   ├── zh.ts                    # 简体中文界面词典
 │   │   │   └── index.ts                 # React useI18n() Hook 与导出
 │   │   ├── components/
-│   │   │   ├── AdminUsersView.tsx       # 管理员用户 CRUD、角色切换、密码重置与设备吊销
+│   │   │   ├── AdminUsersView.tsx       # 管理员用户 CRUD、角色切换、密码重置与带确认框的设备吊销/删除
 │   │   │   ├── BroadcastBar.tsx         # 多会话终端同步广播输入栏
 │   │   │   ├── CommandPalette.tsx       # Cmd/Ctrl+K 全局搜索（主机、分组、代码片段、隧道）
-│   │   │   ├── HostModal.tsx            # 主机、ProxyJump、HTTP/SOCKS5、认证与协议编辑弹窗
-│   │   │   ├── HostsView.tsx            # 可收起横向分组与标签筛选卡片、主机卡片与可删除/清空连接历史
+│   │   │   ├── ConfirmDialog.tsx        # 统一液态玻璃风格危险操作二次确认弹窗
+│   │   │   ├── HostModal.tsx            # 主机、ProxyJump、HTTP/SOCKS5、认证、协议编辑与带确认删除按钮
+│   │   │   ├── HostsView.tsx            # 可收起横向分组与标签筛选卡片、主机卡片与跨设备同步可删除/清空连接历史
 │   │   │   ├── KeychainView.tsx         # SSH 密钥库、Ed25519 生成器与 ssh-copy-id 部署
-│   │   │   ├── MobileMoreView.tsx       # 移动端内嵌分组「更多」中心（密钥、同步、主题/语言、会话、关于）
-│   │   │   ├── MobileNav.tsx            # 悬浮磨砂胶囊风格移动端底部导航栏
+│   │   │   ├── MobileMoreView.tsx       # 移动端内嵌分组「更多」中心（终端外观设置、主题/语言、会话与自动锁定、E2EE 同步、更新与关于）
+│   │   │   ├── MobileNav.tsx            # 悬浮液态玻璃胶囊风格移动端底部导航栏
 │   │   │   ├── PortForwardView.tsx      # -L / -R / -D 隧道管理与实时 TX/RX 字节统计
-│   │   │   ├── PortusLogo.tsx           # 统一内联 SVG Portus 品牌 LOGO 组件
+│   │   │   ├── PortusLogo.tsx           # 自适应浅色/深色内联 SVG Portus 品牌 LOGO 组件
 │   │   │   ├── RemoteEditorModal.tsx    # 内置 SFTP 远程文本编辑器
-│   │   │   ├── SettingsView.tsx         # 语言、浅色/深色/跟随系统主题、光标样式与预览、字体、自动锁定、E2EE 同步、设备与更新设置
-│   │   │   ├── SftpView.tsx             # 原生端双栏 / 网页端 SFTP 浏览，支持递归文件/文件夹拖拽、ZIP 下载与悬浮下载坞
-│   │   │   ├── Sidebar.tsx              # 可收起桌面端侧边导航栏（含主题切换按钮与状态持久化）
-│   │   │   ├── SnippetsView.tsx         # 分组代码片段、{{var}} 参数提示与多主机执行
+│   │   │   ├── SettingsView.tsx         # 按设备本地保存的个性化设置（移动端支持按焦点分区显示）、自动锁定、E2EE 同步、设备与更新
+│   │   │   ├── SftpView.tsx             # 原生端双栏 / 网页端 SFTP 浏览，含连接状态点、拖拽、ZIP 下载与删除确认
+│   │   │   ├── Sidebar.tsx              # 可收起液态玻璃桌面端侧边导航栏
+│   │   │   ├── SnippetsView.tsx         # 仅显示名称的可点击代码片段列表（含编辑器删除按钮与批量执行）
 │   │   │   ├── SplitPaneTree.tsx        # 递归水平/垂直分屏布局树
 │   │   │   ├── SshConfigModal.tsx       # ~/.ssh/config 导入/导出弹窗
 │   │   │   ├── TerminalWorkspace.tsx    # 多标签终端工作区管理器（含光标样式快捷切换按钮）
@@ -163,8 +165,10 @@ portus/
 │   │   │   ├── useMobileKeyboard.ts     # 移动端 IME 与 visualViewport 监听
 │   │   │   └── useUpdater.ts
 │   │   ├── lib/
+│   │   │   ├── deviceSettings.ts        # 按设备本地保存的个性化设置归一化与持久化工具
 │   │   │   ├── hostGroupsUi.ts          # 主机分组收起状态持久化与当前筛选摘要纯函数工具
 │   │   │   ├── keyRepeat.ts             # 跨平台终端长按连发回退控制器
+│   │   │   ├── mobileBackNav.ts         # LIFO 弹窗返回栈与移动端双击返回退出状态机
 │   │   │   ├── sftpDragDrop.ts          # SFTP 文件/文件夹拖拽载荷、路径清洗、网页端递归遍历与面板命中检测
 │   │   │   ├── tauri.ts                 # 双运行时（Tauri IPC + 浏览器）强类型客户端 API
 │   │   │   ├── terminalStreamHub.ts     # Base64 终端数据流分发中心
@@ -252,7 +256,7 @@ cp .env.example .env
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.2.7`） |
+| `PORTUS_VERSION` | `latest` | 镜像版本标签（建议使用 `latest` 或固定为 `0.3.0`） |
 | `PORTUS_ENV` | `production` | 运行环境；`production` 下强制校验 `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | 宿主机监听地址；**直接 IP/局域网访问填 `0.0.0.0`**，本机前置 Caddy/Nginx 反代建议填 `127.0.0.1` |
 | `PORT` | `8080` | **宿主机对外映射端口**（默认 `8080`，可按需修改如 `18080`；容器内始终监听 `8080` 并兼听 `$PORT`） |
@@ -447,7 +451,7 @@ JWT_SECRET=$(openssl rand -hex 32) \
    - 若服务端 `ALLOW_PUBLIC_REGISTRATION=false`，公开注册将返回 `403 public registration is disabled by server administrator` 提示，请使用管理员创建的账号通过 **Sign In & Pull** 登录。
 
 4. **Docker 运行报 `sqlite: unable to open database file: out of memory (14)`**
-   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.2.7` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
+   - 宿主机挂载 `/data` 权限非 `10001:10001` 导致无法创建 SQLite WAL 文件；请升级至 `0.3.0` / `latest` 镜像（自带 `docker-entrypoint.sh` 自动修正目录权限）。
 
 ---
 

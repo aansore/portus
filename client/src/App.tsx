@@ -25,6 +25,12 @@ import { useMobileKeyboard } from "./hooks/useMobileKeyboard";
 import { useUpdater } from "./hooks/useUpdater";
 import { useI18n } from "./i18n";
 import {
+  decideMobileBackAction,
+  dismissTopBackOverlay,
+  hasBackOverlays,
+} from "./lib/mobileBackNav";
+import {
+  isTauriRuntime,
   onAuthRevoked,
   vaultTouchActivity,
   vaultTryAutoUnlock,
@@ -50,6 +56,7 @@ export const App: React.FC = () => {
   const dismissToast = usePortusStore((s) => s.dismissToast);
   const lastActivityRef = useRef<number>(Date.now());
   const lastPersistedActivityRef = useRef<number>(0);
+  const lastHostsBackAtRef = useRef<number>(0);
 
   const updater = useUpdater();
   const {
@@ -58,6 +65,74 @@ export const App: React.FC = () => {
     viewportOffsetTop,
     nativeImeManaged,
   } = useMobileKeyboard();
+
+  useEffect(() => {
+    const handleBack = (): "handled" | "exit" => {
+      const state = usePortusStore.getState();
+      const outcome = decideMobileBackAction({
+        hasOverlay: hasBackOverlays(),
+        unlocked: state.vaultStatus.unlocked,
+        activeSection: state.activeSection,
+        lastHostsBackAt: lastHostsBackAtRef.current,
+        nowMs: Date.now(),
+      });
+      if (outcome.action === "dismiss_overlay") {
+        dismissTopBackOverlay();
+        return "handled";
+      }
+      if (outcome.action === "navigate") {
+        lastHostsBackAtRef.current = 0;
+        state.setActiveSection(outcome.section);
+        return "handled";
+      }
+      if (outcome.action === "warn_exit") {
+        lastHostsBackAtRef.current = outcome.lastBackAt;
+        state.pushToast({
+          kind: "info",
+          title: t("nav.pressBackAgainToExit"),
+        });
+        return "handled";
+      }
+      return "exit";
+    };
+
+    const win = window as unknown as {
+      __PORTUS_HANDLE_BACK__?: () => "handled" | "exit";
+    };
+    win.__PORTUS_HANDLE_BACK__ = handleBack;
+
+    // For mobile Web / PWA browsers where native OnBackPressedCallback is absent.
+    const isMobileWeb =
+      !isTauriRuntime() &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 767px)").matches;
+    if (isMobileWeb && !window.history.state?.portusGuard) {
+      try {
+        window.history.pushState({ portusGuard: true }, "");
+      } catch {
+        // Ignore restricted history APIs
+      }
+    }
+    const onPopState = () => {
+      if (!isMobileWeb) return;
+      const result = handleBack();
+      if (result === "handled") {
+        try {
+          window.history.pushState({ portusGuard: true }, "");
+        } catch {
+          // Ignore
+        }
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      if (win.__PORTUS_HANDLE_BACK__ === handleBack) {
+        delete win.__PORTUS_HANDLE_BACK__;
+      }
+    };
+  }, [t]);
 
   useEffect(() => {
     void bootstrap();
@@ -228,10 +303,10 @@ export const App: React.FC = () => {
   return (
     <div
       style={rootViewportStyle}
-      className="relative h-[100dvh] w-screen overflow-hidden bg-canvas text-ink transition-colors duration-150"
+      className="portus-canvas relative h-[100dvh] w-screen overflow-hidden text-ink transition-colors duration-150"
     >
       {!bootstrapped ? (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-canvas">
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3">
           <PortusLogo className="h-12 w-12 animate-pulse" />
           <span className="text-xs font-medium tracking-wide text-ink-muted">
             {t("common.initializing")}
@@ -243,7 +318,7 @@ export const App: React.FC = () => {
         <div className="flex h-full w-full flex-col md:flex-row">
           <Sidebar />
 
-          <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-canvas">
+          <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
             {activeSection === "hosts" && <HostsView />}
             <div
               className={`h-full w-full ${
@@ -291,17 +366,17 @@ export const App: React.FC = () => {
                     : Info;
             const tone =
               toast.kind === "success"
-                ? "border-emerald-500/40 text-emerald-600 dark:text-emerald-300"
+                ? "border-emerald-500/35 text-emerald-600 dark:text-emerald-300"
                 : toast.kind === "error"
-                  ? "border-rose-500/40 text-rose-600 dark:text-rose-300"
+                  ? "border-rose-500/35 text-rose-600 dark:text-rose-300"
                   : toast.kind === "warning"
-                    ? "border-amber-500/40 text-amber-600 dark:text-amber-300"
-                    : "border-sky-500/40 text-sky-600 dark:text-sky-300";
+                    ? "border-amber-500/35 text-amber-600 dark:text-amber-300"
+                    : "border-sky-500/35 text-sky-600 dark:text-sky-300";
 
             return (
               <div
                 key={toast.id}
-                className={`pointer-events-auto flex items-start gap-2.5 rounded-2xl border bg-surface/95 p-3 shadow-card backdrop-blur-md ${tone}`}
+                className={`liquid-glass-pill pointer-events-auto flex items-start gap-2.5 rounded-2xl p-3 ${tone}`}
               >
                 <Icon className="mt-0.5 h-4 w-4 shrink-0" />
                 <div className="min-w-0 flex-1">

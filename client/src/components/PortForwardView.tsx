@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Activity,
   ChevronLeft,
@@ -12,9 +12,11 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { isTauriRuntime } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ForwardType, PortForwardRule } from "../types";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "0 B";
@@ -53,6 +55,32 @@ export const PortForwardView: React.FC = () => {
   const [targetPort, setTargetPort] = useState("5432");
   const [autoStart, setAutoStart] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [pendingDeleteTunnel, setPendingDeleteTunnel] =
+    useState<PortForwardRule | null>(null);
+  const [deletingTunnel, setDeletingTunnel] = useState(false);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    const id = pushBackOverlay(() => setModalOpen(false));
+    return () => popBackOverlay(id);
+  }, [modalOpen]);
+
+  const handleConfirmDeleteTunnel = async () => {
+    if (!pendingDeleteTunnel) return;
+    setDeletingTunnel(true);
+    try {
+      await deleteTunnel(pendingDeleteTunnel.id);
+      setPendingDeleteTunnel(null);
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: t("common.delete"),
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeletingTunnel(false);
+    }
+  };
 
   const openEditor = (rule: PortForwardRule | null) => {
     setEditing(rule);
@@ -125,14 +153,14 @@ export const PortForwardView: React.FC = () => {
   const hostMap = new Map(hosts.map((h) => [h.id, h]));
 
   return (
-    <div className="pt-safe h-full overflow-y-auto bg-canvas px-4 pb-28 pt-3 sm:p-6">
+    <div className="mobile-top-safe h-full overflow-y-auto px-4 pb-28 sm:p-6">
       <div className="mx-auto max-w-5xl space-y-5">
         {/* Mobile Back Pill */}
         <div className="flex items-center md:hidden">
           <button
             type="button"
             onClick={() => setActiveSection("more")}
-            className="flex h-9 items-center gap-1 rounded-full border border-line bg-surface px-3 text-xs font-semibold text-ink shadow-card"
+            className="liquid-glass-pill flex h-9 items-center gap-1 rounded-full px-3 text-xs font-semibold text-ink"
           >
             <ChevronLeft className="h-4 w-4" />
             <span>{t("nav.more")}</span>
@@ -171,7 +199,7 @@ export const PortForwardView: React.FC = () => {
 
         <div className="space-y-3">
           {tunnels.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-line-strong bg-surface/60 py-14 text-center">
+            <div className="liquid-glass-card rounded-3xl border-dashed py-14 text-center">
               <Network className="mx-auto h-9 w-9 text-ink-muted" />
               <p className="mt-3 text-sm font-semibold text-ink">
                 {t("tunnels.emptyTitle")}
@@ -192,7 +220,7 @@ export const PortForwardView: React.FC = () => {
               return (
                 <div
                   key={rule.id}
-                  className="flex flex-col justify-between gap-4 rounded-2xl border border-line bg-surface p-4 shadow-card sm:flex-row sm:items-center"
+                  className="liquid-glass-card flex flex-col justify-between gap-4 rounded-3xl p-4 sm:flex-row sm:items-center"
                 >
                   <div className="min-w-0 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -275,7 +303,7 @@ export const PortForwardView: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => void deleteTunnel(rule.id)}
+                      onClick={() => setPendingDeleteTunnel(rule)}
                       className="rounded-full border border-line bg-surface-muted p-2 text-ink-secondary hover:bg-rose-500/12 hover:text-rose-500"
                       title={t("tunnels.deleteRuleTitle")}
                     >
@@ -290,10 +318,10 @@ export const PortForwardView: React.FC = () => {
       </div>
 
       {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
           <form
             onSubmit={handleSave}
-            className="w-full max-w-lg rounded-2xl border border-line bg-surface p-5 shadow-card"
+            className="liquid-glass-modal w-full max-w-lg rounded-3xl p-5"
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
               <h2 className="text-sm font-bold text-ink">
@@ -453,6 +481,21 @@ export const PortForwardView: React.FC = () => {
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(pendingDeleteTunnel)}
+        title={t("confirm.deleteTunnelTitle")}
+        message={t("confirm.deleteTunnelMessage", {
+          name: pendingDeleteTunnel?.name ?? "",
+        })}
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        tone="danger"
+        loading={deletingTunnel}
+        onConfirm={handleConfirmDeleteTunnel}
+        onCancel={() => {
+          if (!deletingTunnel) setPendingDeleteTunnel(null);
+        }}
+      />
     </div>
   );
 };

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle,
   Check,
   ChevronLeft,
   Copy,
@@ -22,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import {
   adminCreateUser,
   adminDeleteUser,
@@ -35,6 +35,7 @@ import {
 import { randomBytes } from "../lib/webCrypto";
 import { usePortusStore } from "../store/usePortusStore";
 import type { AdminUserSummary, SyncDevice } from "../types";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 const PASSWORD_ALPHABET =
   "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*-_";
@@ -119,6 +120,31 @@ export const AdminUsersView: React.FC = () => {
   // Delete Confirmation Modal
   const [deleteTarget, setDeleteTarget] = useState<AdminUserSummary | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+
+  // Device Revoke/Delete Confirmation Modal
+  const [pendingDeviceAction, setPendingDeviceAction] = useState<{
+    action: "revoke" | "delete";
+    device: SyncDevice;
+  } | null>(null);
+  const [deviceActionBusy, setDeviceActionBusy] = useState(false);
+
+  useEffect(() => {
+    if (!addOpen) return;
+    const id = pushBackOverlay(() => setAddOpen(false));
+    return () => popBackOverlay(id);
+  }, [addOpen]);
+
+  useEffect(() => {
+    if (!resetTarget) return;
+    const id = pushBackOverlay(() => setResetTarget(null));
+    return () => popBackOverlay(id);
+  }, [resetTarget]);
+
+  useEffect(() => {
+    if (!devicesUser) return;
+    const id = pushBackOverlay(() => setDevicesUser(null));
+    return () => popBackOverlay(id);
+  }, [devicesUser]);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -384,15 +410,30 @@ export const AdminUsersView: React.FC = () => {
     }
   };
 
+  const handleConfirmDeviceAction = async () => {
+    if (!pendingDeviceAction) return;
+    setDeviceActionBusy(true);
+    try {
+      if (pendingDeviceAction.action === "revoke") {
+        await handleRevokeUserDevice(pendingDeviceAction.device.id);
+      } else {
+        await handleDeleteUserDevice(pendingDeviceAction.device.id);
+      }
+      setPendingDeviceAction(null);
+    } finally {
+      setDeviceActionBusy(false);
+    }
+  };
+
   return (
-    <div className="pt-safe h-full overflow-y-auto bg-canvas px-4 pb-28 pt-3 sm:p-6">
+    <div className="mobile-top-safe h-full overflow-y-auto px-4 pb-28 sm:p-6">
       <div className="mx-auto max-w-6xl space-y-5">
         {/* Mobile Back Pill */}
         <div className="flex items-center md:hidden">
           <button
             type="button"
             onClick={() => setActiveSection("more")}
-            className="flex h-9 items-center gap-1 rounded-full border border-line bg-surface px-3 text-xs font-semibold text-ink shadow-card"
+            className="liquid-glass-pill flex h-9 items-center gap-1 rounded-full px-3 text-xs font-semibold text-ink"
           >
             <ChevronLeft className="h-4 w-4" />
             <span>{t("nav.more")}</span>
@@ -420,7 +461,7 @@ export const AdminUsersView: React.FC = () => {
               type="button"
               disabled={loading}
               onClick={() => void loadUsers()}
-              className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3.5 py-2 text-xs font-semibold text-ink shadow-sm transition hover:bg-surface-hover disabled:opacity-50"
+              className="liquid-glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold text-ink transition hover:opacity-90 disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
@@ -430,7 +471,7 @@ export const AdminUsersView: React.FC = () => {
             <button
               type="button"
               onClick={openAddModal}
-              className="flex items-center gap-1.5 rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-brand-hover"
+              className="flex items-center gap-1.5 rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white shadow-card transition hover:bg-brand-hover"
             >
               <UserPlus className="h-3.5 w-3.5" />
               <span>{t("admin.addUser")}</span>
@@ -440,7 +481,7 @@ export const AdminUsersView: React.FC = () => {
 
         {/* Stats Cards */}
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
+          <div className="liquid-glass-card rounded-3xl p-4">
             <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
               <span>{t("admin.statTotal")}</span>
               <Users className="h-4 w-4 text-brand-text" />
@@ -450,7 +491,7 @@ export const AdminUsersView: React.FC = () => {
             </div>
           </div>
 
-          <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
+          <div className="liquid-glass-card rounded-3xl p-4">
             <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
               <span>{t("admin.statActive")}</span>
               <UserCheck className="h-4 w-4 text-emerald-500" />
@@ -460,7 +501,7 @@ export const AdminUsersView: React.FC = () => {
             </div>
           </div>
 
-          <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
+          <div className="liquid-glass-card rounded-3xl p-4">
             <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
               <span>{t("admin.statAdmins")}</span>
               <ShieldCheck className="h-4 w-4 text-amber-500" />
@@ -470,7 +511,7 @@ export const AdminUsersView: React.FC = () => {
             </div>
           </div>
 
-          <div className="rounded-2xl border border-line bg-surface p-4 shadow-card">
+          <div className="liquid-glass-card rounded-3xl p-4">
             <div className="flex items-center justify-between text-xs font-medium text-ink-secondary">
               <span>{t("admin.statDevices")}</span>
               <Laptop className="h-4 w-4 text-indigo-500" />
@@ -489,12 +530,12 @@ export const AdminUsersView: React.FC = () => {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t("admin.searchPlaceholder")}
-            className="w-full rounded-full border border-line bg-surface py-2 pl-10 pr-4 text-xs text-ink placeholder-ink-muted shadow-card outline-none focus:border-brand"
+            className="liquid-glass-card w-full rounded-full py-2 pl-10 pr-4 text-xs text-ink placeholder-ink-muted outline-none focus:border-brand"
           />
         </div>
 
         {/* Users Table */}
-        <div className="overflow-x-auto rounded-2xl border border-line bg-surface shadow-card">
+        <div className="liquid-glass-card overflow-x-auto rounded-3xl">
           {loading && users.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-12 text-xs text-ink-secondary">
               <RefreshCw className="h-4 w-4 animate-spin text-brand-text" />
@@ -654,10 +695,10 @@ export const AdminUsersView: React.FC = () => {
 
       {/* Add User Modal */}
       {addOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
           <form
             onSubmit={handleAddSubmit}
-            className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-card"
+            className="liquid-glass-modal w-full max-w-md rounded-3xl p-5"
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
               <div className="flex items-center gap-2">
@@ -828,10 +869,10 @@ export const AdminUsersView: React.FC = () => {
 
       {/* Reset Password Modal */}
       {resetTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
           <form
             onSubmit={handleResetSubmit}
-            className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-card"
+            className="liquid-glass-modal w-full max-w-md rounded-3xl p-5"
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
               <h2 className="text-sm font-bold text-ink">
@@ -972,8 +1013,8 @@ export const AdminUsersView: React.FC = () => {
 
       {/* User Devices Modal */}
       {devicesUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
-          <div className="w-full max-w-lg rounded-2xl border border-line bg-surface p-5 shadow-card">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
+          <div className="liquid-glass-modal w-full max-w-lg rounded-3xl p-5">
             <div className="flex items-center justify-between border-b border-line pb-3">
               <div>
                 <h2 className="text-sm font-bold text-ink">
@@ -1040,7 +1081,12 @@ export const AdminUsersView: React.FC = () => {
                     {!dev.revoked ? (
                       <button
                         type="button"
-                        onClick={() => void handleRevokeUserDevice(dev.id)}
+                        onClick={() =>
+                          setPendingDeviceAction({
+                            action: "revoke",
+                            device: dev,
+                          })
+                        }
                         className="flex shrink-0 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-3 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
                       >
                         <Trash2 className="h-3 w-3" />
@@ -1049,7 +1095,12 @@ export const AdminUsersView: React.FC = () => {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => void handleDeleteUserDevice(dev.id)}
+                        onClick={() =>
+                          setPendingDeviceAction({
+                            action: "delete",
+                            device: dev,
+                          })
+                        }
                         className="flex shrink-0 items-center gap-1 rounded-full border border-line-strong bg-surface px-3 py-1 text-[11px] font-semibold text-ink-secondary hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-500"
                       >
                         <Trash2 className="h-3 w-3" />
@@ -1074,48 +1125,53 @@ export const AdminUsersView: React.FC = () => {
         </div>
       )}
 
-      {/* Delete User Confirmation Modal */}
-      {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
-          <div className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-card">
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-500">
-                <AlertTriangle className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-sm font-bold text-ink">
-                  {t("admin.deleteModalTitle")}
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-ink-secondary">
-                  {t("admin.deleteModalDesc", { email: deleteTarget.email })}
-                </p>
-              </div>
-            </div>
+      {/* Delete User Confirmation Dialog */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={t("admin.deleteModalTitle")}
+        message={t("admin.deleteModalDesc", {
+          email: deleteTarget?.email ?? "",
+        })}
+        confirmLabel={t("admin.deleteUserBtn")}
+        cancelLabel={t("common.cancel")}
+        tone="danger"
+        loading={deleteBusy}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!deleteBusy) setDeleteTarget(null);
+        }}
+      />
 
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={deleteBusy}
-                onClick={() => setDeleteTarget(null)}
-                className="rounded-full border border-line bg-surface-muted px-4 py-1.5 text-xs font-semibold text-ink-secondary"
-              >
-                {t("common.cancel")}
-              </button>
-              <button
-                type="button"
-                disabled={deleteBusy}
-                onClick={() => void handleConfirmDelete()}
-                className="flex items-center gap-1.5 rounded-full bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
-              >
-                {deleteBusy && (
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                )}
-                <span>{t("admin.deleteUserBtn")}</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Revoke / Delete User Device Confirmation Dialog */}
+      <ConfirmDialog
+        open={Boolean(pendingDeviceAction)}
+        title={
+          pendingDeviceAction?.action === "revoke"
+            ? t("confirm.revokeDeviceTitle")
+            : t("confirm.deleteDeviceTitle")
+        }
+        message={
+          pendingDeviceAction?.action === "revoke"
+            ? t("confirm.revokeDeviceMessage", {
+                name: pendingDeviceAction.device.name,
+              })
+            : t("confirm.deleteDeviceMessage", {
+                name: pendingDeviceAction?.device.name ?? "",
+              })
+        }
+        confirmLabel={
+          pendingDeviceAction?.action === "revoke"
+            ? t("settings.revoke")
+            : t("common.delete")
+        }
+        cancelLabel={t("common.cancel")}
+        tone={pendingDeviceAction?.action === "revoke" ? "warning" : "danger"}
+        loading={deviceActionBusy}
+        onConfirm={handleConfirmDeviceAction}
+        onCancel={() => {
+          if (!deviceActionBusy) setPendingDeviceAction(null);
+        }}
+      />
     </div>
   );
 };

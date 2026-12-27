@@ -66,7 +66,7 @@ export const MobileNav: React.FC = () => {
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:hidden">
       <nav
         aria-label={t("nav.workspaceTools")}
-        className="pointer-events-auto flex w-full max-w-md items-center justify-around rounded-full border border-[var(--glass-border)] bg-[var(--glass-bg)] px-2 py-1.5 shadow-[var(--shadow-floating)] backdrop-blur-xl"
+        className="liquid-glass-pill pointer-events-auto flex w-full max-w-md items-center justify-around rounded-full px-2 py-1.5"
       >
         {items.map((item) => {
           const Icon = item.icon;
@@ -77,7 +77,7 @@ export const MobileNav: React.FC = () => {
               onClick={() => setActiveSection(item.id)}
               className={`relative flex flex-1 flex-col items-center justify-center gap-0.5 rounded-full py-1.5 text-[10px] font-semibold transition ${
                 item.isActive
-                  ? "bg-brand-soft text-brand-text"
+                  ? "bg-brand-soft text-brand-text ring-1 ring-inset ring-brand/20"
                   : "text-ink-muted hover:text-ink"
               }`}
             >

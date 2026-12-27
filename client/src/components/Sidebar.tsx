@@ -8,20 +8,17 @@ import {
   FolderSync,
   KeyRound,
   Lock,
-  Monitor,
-  Moon,
   Network,
   RefreshCw,
   Search,
   Server,
   Settings,
-  Sun,
   TerminalSquare,
   Users,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { usePortusStore } from "../store/usePortusStore";
-import type { ActiveSection, UiThemeMode } from "../types";
+import type { ActiveSection } from "../types";
 import { PortusLogo } from "./PortusLogo";
 
 const SIDEBAR_COLLAPSED_KEY = "portus_sidebar_collapsed";
@@ -39,8 +36,6 @@ interface NavItem {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }
-
-const THEME_CYCLE: UiThemeMode[] = ["system", "light", "dark"];
 
 export const Sidebar: React.FC = () => {
   const { t } = useI18n();
@@ -63,8 +58,6 @@ export const Sidebar: React.FC = () => {
   const setCommandPaletteOpen = usePortusStore((s) => s.setCommandPaletteOpen);
   const lockVault = usePortusStore((s) => s.lockVault);
   const triggerSyncNow = usePortusStore((s) => s.triggerSyncNow);
-  const uiTheme = usePortusStore((s) => s.settings.uiTheme);
-  const setUiTheme = usePortusStore((s) => s.setUiTheme);
   const tabs = usePortusStore((s) => s.tabs);
   const tunnels = usePortusStore((s) => s.tunnels);
   const tunnelStats = usePortusStore((s) => s.tunnelStats);
@@ -91,24 +84,9 @@ export const Sidebar: React.FC = () => {
     (tun) => tunnelStats[tun.id]?.active
   ).length;
 
-  const cycleTheme = () => {
-    const idx = THEME_CYCLE.indexOf(uiTheme ?? "system");
-    const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
-    void setUiTheme(next);
-  };
-
-  const ThemeIcon =
-    uiTheme === "light" ? Sun : uiTheme === "dark" ? Moon : Monitor;
-  const themeLabel =
-    uiTheme === "light"
-      ? t("theme.light")
-      : uiTheme === "dark"
-        ? t("theme.dark")
-        : t("theme.system");
-
   return (
     <aside
-      className={`hidden md:flex h-full shrink-0 flex-col border-r border-line bg-sidebar transition-all duration-200 ${
+      className={`liquid-glass-sidebar hidden md:flex h-full shrink-0 flex-col transition-all duration-200 ${
         collapsed ? "w-16" : "w-60"
       }`}
     >
@@ -143,7 +121,7 @@ export const Sidebar: React.FC = () => {
                 Portus
               </div>
               <div className="truncate font-mono text-[10px] font-medium text-ink-muted">
-                v{platform?.appVersion ?? "0.2.7"}
+                v{platform?.appVersion ?? "0.3.0"}
               </div>
             </div>
           </div>
@@ -201,7 +179,7 @@ export const Sidebar: React.FC = () => {
               title={item.label}
               className={`group flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13px] font-medium transition ${
                 active
-                  ? "bg-brand-soft text-brand-text shadow-sm"
+                  ? "bg-brand-soft text-brand-text shadow-sm ring-1 ring-inset ring-brand/20"
                   : "text-ink-secondary hover:bg-surface-hover hover:text-ink"
               } ${collapsed ? "justify-center px-0" : "justify-between"}`}
             >
@@ -231,27 +209,8 @@ export const Sidebar: React.FC = () => {
         })}
       </nav>
 
-      {/* Footer Theme, Sync & Lock */}
+      {/* Footer Sync & Lock */}
       <div className="space-y-1 border-t border-line p-3">
-        <button
-          type="button"
-          onClick={cycleTheme}
-          title={`${t("theme.label")}: ${themeLabel}`}
-          className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink ${
-            collapsed ? "justify-center px-0" : "justify-between"
-          }`}
-        >
-          <span className="flex items-center gap-2.5">
-            <ThemeIcon className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-            {!collapsed && <span className="truncate">{t("theme.label")}</span>}
-          </span>
-          {!collapsed && (
-            <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-ink-muted">
-              {themeLabel}
-            </span>
-          )}
-        </button>
-
         <button
           type="button"
           onClick={() => {

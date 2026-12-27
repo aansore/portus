@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import {
   buildPortusDragPayload,
   extractDroppedWebItems,
@@ -48,6 +49,7 @@ import {
 } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { SftpEntry } from "../types";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { RemoteEditorModal } from "./RemoteEditorModal";
 import { TransferQueue } from "./TransferQueue";
 
@@ -152,6 +154,28 @@ export const SftpView: React.FC = () => {
     entry: SftpEntry;
     newName: string;
   } | null>(null);
+  const [pendingDeleteEntry, setPendingDeleteEntry] = useState<SftpEntry | null>(
+    null
+  );
+  const [deletingEntry, setDeletingEntry] = useState(false);
+
+  useEffect(() => {
+    if (!mkdirModalOpen) return;
+    const id = pushBackOverlay(() => setMkdirModalOpen(false));
+    return () => popBackOverlay(id);
+  }, [mkdirModalOpen]);
+
+  useEffect(() => {
+    if (!renameTarget) return;
+    const id = pushBackOverlay(() => setRenameTarget(null));
+    return () => popBackOverlay(id);
+  }, [renameTarget]);
+
+  useEffect(() => {
+    if (!chmodTarget) return;
+    const id = pushBackOverlay(() => setChmodTarget(null));
+    return () => popBackOverlay(id);
+  }, [chmodTarget]);
 
   useEffect(() => {
     sftpIdRef.current = sftpId;
@@ -605,6 +629,17 @@ export const SftpView: React.FC = () => {
     }
   };
 
+  const handleConfirmDeleteEntry = async () => {
+    if (!pendingDeleteEntry) return;
+    setDeletingEntry(true);
+    try {
+      await handleDeleteRemoteEntry(pendingDeleteEntry);
+      setPendingDeleteEntry(null);
+    } finally {
+      setDeletingEntry(false);
+    }
+  };
+
   const handleSaveChmod = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sftpId || !chmodTarget) return;
@@ -645,7 +680,7 @@ export const SftpView: React.FC = () => {
   );
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden bg-canvas pb-[72px] md:pb-0">
+    <div className="relative flex h-full flex-col overflow-hidden pb-[72px] md:pb-0">
       <input
         ref={filePickerRef}
         type="file"
@@ -674,13 +709,23 @@ export const SftpView: React.FC = () => {
       />
 
       {/* Connection Header */}
-      <div className="pt-safe flex flex-wrap items-center justify-between gap-2.5 border-b border-line bg-sidebar px-4 py-3">
+      <div className="mobile-header-safe liquid-glass flex flex-wrap items-center justify-between gap-2.5 rounded-none border-x-0 border-t-0 px-4 pb-3 shadow-none">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-2 text-sm font-bold text-ink">
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
               <FolderSync className="h-4 w-4" />
             </span>
             <span>{t("sftp.title")}</span>
+            <span
+              className={`h-2 w-2 rounded-full transition-colors ${
+                connecting
+                  ? "animate-pulse bg-amber-400"
+                  : sftpId
+                    ? "bg-emerald-500"
+                    : "bg-ink-muted/40"
+              }`}
+              aria-hidden="true"
+            />
           </div>
 
           <select
@@ -692,7 +737,7 @@ export const SftpView: React.FC = () => {
                 openHostInSftp(id);
               }
             }}
-            className="rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink shadow-sm outline-none focus:border-brand"
+            className="rounded-full border border-line bg-surface-solid px-3 py-1.5 text-xs font-medium text-ink shadow-sm outline-none focus:border-brand"
           >
             <option value="">{t("sftp.selectHost")}</option>
             {hosts.map((h) => (
@@ -743,7 +788,7 @@ export const SftpView: React.FC = () => {
                 type="button"
                 disabled={!sftpId}
                 onClick={() => filePickerRef.current?.click()}
-                className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink shadow-sm transition hover:bg-surface-hover disabled:opacity-40"
+                className="liquid-glass-pill flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink transition hover:opacity-90 disabled:opacity-40"
               >
                 <Upload className="h-3.5 w-3.5 text-brand-text" />
                 <span>{t("sftp.uploadFiles")}</span>
@@ -798,31 +843,33 @@ export const SftpView: React.FC = () => {
 
       {/* Mobile Tab Switcher (Desktop/Mobile Native dual-pane only) */}
       {!isWeb && (
-        <div className="grid grid-cols-2 gap-1.5 border-b border-line bg-surface p-2 md:hidden">
-          <button
-            type="button"
-            onClick={() => setMobileTab("local")}
-            className={`rounded-full py-1.5 text-xs font-semibold transition ${
-              mobileTab === "local"
-                ? "bg-brand-soft text-brand-text"
-                : "text-ink-muted"
-            }`}
-          >
-            {t("sftp.localFiles")}
-          </button>
-          <button
-            type="button"
-            onClick={() => setMobileTab("remote")}
-            className={`rounded-full py-1.5 text-xs font-semibold transition ${
-              mobileTab === "remote"
-                ? "bg-brand-soft text-brand-text"
-                : "text-ink-muted"
-            }`}
-          >
-            {t("sftp.remoteTab", {
-              name: selectedHost?.name ?? t("sftp.disconnectedLabel"),
-            })}
-          </button>
+        <div className="px-3 pt-2.5 md:hidden">
+          <div className="liquid-glass-pill grid grid-cols-2 gap-1 rounded-full p-1">
+            <button
+              type="button"
+              onClick={() => setMobileTab("local")}
+              className={`rounded-full py-1.5 text-xs font-semibold transition ${
+                mobileTab === "local"
+                  ? "bg-brand text-white shadow-sm"
+                  : "text-ink-muted hover:text-ink"
+              }`}
+            >
+              {t("sftp.localFiles")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileTab("remote")}
+              className={`truncate rounded-full px-2 py-1.5 text-xs font-semibold transition ${
+                mobileTab === "remote"
+                  ? "bg-brand text-white shadow-sm"
+                  : "text-ink-muted hover:text-ink"
+              }`}
+            >
+              {t("sftp.remoteTab", {
+                name: selectedHost?.name ?? t("sftp.disconnectedLabel"),
+              })}
+            </button>
+          </div>
         </div>
       )}
 
@@ -843,15 +890,15 @@ export const SftpView: React.FC = () => {
             }}
             onDragLeave={() => setDragOverPane(null)}
             onDrop={(e) => void handleDropOnLocal(e)}
-            className={`flex min-h-0 flex-col overflow-hidden rounded-2xl border bg-surface shadow-card transition ${
+            className={`liquid-glass-card flex min-h-0 flex-col overflow-hidden rounded-3xl transition ${
               mobileTab === "local" ? "flex" : "hidden md:flex"
             } ${
               dragOverPane === "local"
                 ? "border-emerald-500 ring-2 ring-emerald-500/30"
-                : "border-line"
+                : ""
             }`}
           >
-            <div className="flex items-center gap-2 border-b border-line bg-surface-muted/60 px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface-muted/40 px-3 py-2.5">
               <span className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-bold uppercase text-ink-secondary shadow-sm">
                 {t("sftp.localBadge")}
               </span>
@@ -1049,6 +1096,23 @@ export const SftpView: React.FC = () => {
                 );
               })}
             </div>
+            {localEntries.length > 0 && (
+              <div className="flex items-center justify-between border-t border-line bg-surface-muted/30 px-3 py-1.5 text-[11px] text-ink-muted">
+                <span className="tabular-nums">
+                  {t("sftp.itemsCount", { count: localEntries.length })}
+                </span>
+                {localSelected.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setLocalSelected(new Set())}
+                    className="rounded-full bg-brand-soft px-2.5 py-0.5 font-semibold text-brand-text hover:opacity-85"
+                  >
+                    {t("sftp.selectedCount", { count: localSelected.size })} ·{" "}
+                    {t("sftp.clearSelection")}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -1067,15 +1131,15 @@ export const SftpView: React.FC = () => {
           }}
           onDragLeave={() => setDragOverPane(null)}
           onDrop={(e) => void handleDropOnRemote(e)}
-          className={`flex min-h-0 flex-col overflow-hidden rounded-2xl border bg-surface shadow-card transition ${
+          className={`liquid-glass-card flex min-h-0 flex-col overflow-hidden rounded-3xl transition ${
             !isWeb && mobileTab !== "remote" ? "hidden md:flex" : "flex"
           } ${
             dragOverPane === "remote"
               ? "border-brand ring-2 ring-brand/30"
-              : "border-line"
+              : ""
           }`}
         >
-          <div className="flex items-center gap-2 border-b border-line bg-surface-muted/60 px-3 py-2.5">
+          <div className="flex items-center gap-2 border-b border-line bg-surface-muted/40 px-3 py-2.5">
             <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10px] font-bold uppercase text-brand-text">
               {t("sftp.remoteBadge")}
             </span>
@@ -1127,21 +1191,40 @@ export const SftpView: React.FC = () => {
 
           {!sftpId ? (
             <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft text-brand-text">
-                <Server className="h-6 w-6" />
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-soft text-brand-text shadow-sm">
+                <Server className="h-7 w-7" />
               </div>
-              <p className="mt-3 text-sm font-semibold text-ink">
+              <p className="mt-4 text-sm font-bold text-ink">
                 {selectedHost
                   ? t("sftp.readyToConnect", { name: selectedHost.name })
                   : t("sftp.selectAndConnect")}
               </p>
-              <p className="mt-1 max-w-md text-xs text-ink-secondary">
+              <p className="mt-1.5 max-w-md text-xs leading-relaxed text-ink-secondary">
                 {isWeb
                   ? t("sftp.hintWeb")
                   : isMobileNative
                     ? t("sftp.hintMobile")
                     : t("sftp.hintDesktop")}
               </p>
+              {selectedHost && (
+                <button
+                  type="button"
+                  disabled={connecting}
+                  onClick={() => void connectSftpHost(selectedHost.id)}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-brand px-5 py-2 text-xs font-semibold text-white shadow-card transition hover:bg-brand-hover disabled:opacity-50"
+                >
+                  {connecting ? (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FolderSync className="h-3.5 w-3.5" />
+                  )}
+                  <span>{t("sftp.connect")}</span>
+                </button>
+              )}
+              <div className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-muted/60 px-3 py-1 text-[11px] font-medium text-ink-muted">
+                <FolderUp className="h-3 w-3 text-brand-text" />
+                <span>{t("sftp.dragDropCapabilityHint")}</span>
+              </div>
             </div>
           ) : (
             <div className="relative flex-1 divide-y divide-line overflow-y-auto">
@@ -1356,7 +1439,7 @@ export const SftpView: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleDeleteRemoteEntry(entry)}
+                        onClick={() => setPendingDeleteEntry(entry)}
                         title={t("common.delete")}
                         className="rounded-md p-1 text-ink-muted hover:bg-rose-500/12 hover:text-rose-500"
                       >
@@ -1366,6 +1449,23 @@ export const SftpView: React.FC = () => {
                   </div>
                 );
               })}
+            </div>
+          )}
+          {sftpId && remoteEntries.length > 0 && (
+            <div className="flex items-center justify-between border-t border-line bg-surface-muted/30 px-3 py-1.5 text-[11px] text-ink-muted">
+              <span className="tabular-nums">
+                {t("sftp.itemsCount", { count: remoteEntries.length })}
+              </span>
+              {!isWeb && remoteSelected.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setRemoteSelected(new Set())}
+                  className="rounded-full bg-brand-soft px-2.5 py-0.5 font-semibold text-brand-text hover:opacity-85"
+                >
+                  {t("sftp.selectedCount", { count: remoteSelected.size })} ·{" "}
+                  {t("sftp.clearSelection")}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1421,10 +1521,10 @@ export const SftpView: React.FC = () => {
 
       {/* New Folder Modal */}
       {mkdirModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
           <form
             onSubmit={handleCreateMkdir}
-            className="w-full max-w-sm rounded-2xl border border-line bg-surface p-5 shadow-card"
+            className="liquid-glass-modal w-full max-w-sm rounded-3xl p-5"
           >
             <h3 className="text-sm font-bold text-ink">
               {t("sftp.createDirTitle")}
@@ -1458,10 +1558,10 @@ export const SftpView: React.FC = () => {
 
       {/* Rename Modal */}
       {renameTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
           <form
             onSubmit={handleConfirmRename}
-            className="w-full max-w-sm rounded-2xl border border-line bg-surface p-5 shadow-card"
+            className="liquid-glass-modal w-full max-w-sm rounded-3xl p-5"
           >
             <h3 className="text-sm font-bold text-ink">
               {t("sftp.renameTitle", { name: renameTarget.entry.name })}
@@ -1514,10 +1614,10 @@ export const SftpView: React.FC = () => {
             { label: t("sftp.others"), shift: 0 },
           ];
           return (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
               <form
                 onSubmit={handleSaveChmod}
-                className="w-full max-w-sm rounded-2xl border border-line bg-surface p-5 shadow-card"
+                className="liquid-glass-modal w-full max-w-sm rounded-3xl p-5"
               >
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold text-ink">
@@ -1617,6 +1717,28 @@ export const SftpView: React.FC = () => {
             </div>
           );
         })()}
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteEntry)}
+        title={t("confirm.deleteRemoteFileTitle")}
+        message={
+          pendingDeleteEntry?.isDir
+            ? t("confirm.deleteRemoteFolderMessage", {
+                name: pendingDeleteEntry.name,
+              })
+            : t("confirm.deleteRemoteFileMessage", {
+                name: pendingDeleteEntry?.name ?? "",
+              })
+        }
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        tone="danger"
+        loading={deletingEntry}
+        onConfirm={handleConfirmDeleteEntry}
+        onCancel={() => {
+          if (!deletingEntry) setPendingDeleteEntry(null);
+        }}
+      />
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Check,
   ChevronLeft,
@@ -14,9 +14,11 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { keyDeployPublicKey, keyGenerateEd25519 } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type { SshKey, SshKeyType } from "../types";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 export const KeychainView: React.FC = () => {
   const { t } = useI18n();
@@ -49,6 +51,47 @@ export const KeychainView: React.FC = () => {
   const [deployKey, setDeployKey] = useState<SshKey | null>(null);
   const [deployHostId, setDeployHostId] = useState("");
   const [deployBusy, setDeployBusy] = useState(false);
+
+  const [pendingDeleteKey, setPendingDeleteKey] = useState<SshKey | null>(null);
+  const [deletingKey, setDeletingKey] = useState(false);
+
+  useEffect(() => {
+    if (!genOpen) return;
+    const id = pushBackOverlay(() => setGenOpen(false));
+    return () => popBackOverlay(id);
+  }, [genOpen]);
+
+  useEffect(() => {
+    if (!importOpen) return;
+    const id = pushBackOverlay(() => {
+      setImportOpen(false);
+      setEditingKey(null);
+    });
+    return () => popBackOverlay(id);
+  }, [importOpen]);
+
+  useEffect(() => {
+    if (!deployKey) return;
+    const id = pushBackOverlay(() => setDeployKey(null));
+    return () => popBackOverlay(id);
+  }, [deployKey]);
+
+  const handleConfirmDeleteKey = async () => {
+    if (!pendingDeleteKey) return;
+    setDeletingKey(true);
+    try {
+      await deleteKey(pendingDeleteKey.id);
+      setPendingDeleteKey(null);
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: t("common.delete"),
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeletingKey(false);
+    }
+  };
 
   const filteredKeys = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -169,20 +212,20 @@ export const KeychainView: React.FC = () => {
   };
 
   return (
-    <div className="pt-safe h-full overflow-y-auto bg-canvas px-4 pb-28 pt-3 sm:p-6">
+    <div className="mobile-top-safe h-full overflow-y-auto px-4 pb-28 sm:p-6">
       <div className="mx-auto w-full max-w-5xl space-y-5">
-        {/* Mobile Back Pill + Action Pill Cluster (Image 5) */}
+        {/* Mobile Back Pill + Action Pill Cluster */}
         <div className="flex items-center justify-between gap-2 md:hidden">
           <button
             type="button"
             onClick={() => setActiveSection("more")}
-            className="flex h-9 items-center gap-1 rounded-full border border-line bg-surface px-3 text-xs font-semibold text-ink shadow-card"
+            className="liquid-glass-pill flex h-9 items-center gap-1 rounded-full px-3 text-xs font-semibold text-ink"
           >
             <ChevronLeft className="h-4 w-4" />
             <span>{t("nav.more")}</span>
           </button>
 
-          <div className="flex items-center gap-1.5 rounded-full border border-line bg-surface p-1 shadow-card">
+          <div className="liquid-glass-pill flex items-center gap-1.5 rounded-full p-1">
             <button
               type="button"
               onClick={() => setGenOpen(true)}
@@ -217,7 +260,7 @@ export const KeychainView: React.FC = () => {
             <button
               type="button"
               onClick={() => openKeyModal(null)}
-              className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3.5 py-2 text-xs font-semibold text-ink shadow-sm transition hover:bg-surface-hover"
+              className="liquid-glass-pill flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold text-ink transition hover:opacity-90"
             >
               <Upload className="h-3.5 w-3.5 text-ink-secondary" />
               <span>{t("keychain.import")}</span>
@@ -241,14 +284,14 @@ export const KeychainView: React.FC = () => {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t("keychain.searchPlaceholder")}
-            className="w-full rounded-xl border border-line bg-surface py-2.5 pl-10 pr-4 text-sm text-ink placeholder-ink-muted shadow-card outline-none focus:border-brand md:rounded-full md:text-xs"
+            className="liquid-glass-card w-full rounded-full py-2.5 pl-10 pr-4 text-sm text-ink placeholder-ink-muted outline-none focus:border-brand md:text-xs"
           />
         </div>
 
         {/* Keys Grid */}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {filteredKeys.length === 0 ? (
-            <div className="col-span-full rounded-2xl border border-dashed border-line-strong bg-surface/60 py-14 text-center">
+            <div className="liquid-glass-card col-span-full rounded-3xl border-dashed py-14 text-center">
               <KeyRound className="mx-auto h-9 w-9 text-ink-muted" />
               <p className="mt-3 text-sm font-semibold text-ink">
                 {t("keychain.emptyTitle")}
@@ -261,7 +304,7 @@ export const KeychainView: React.FC = () => {
             filteredKeys.map((key) => (
               <div
                 key={key.id}
-                className="flex flex-col justify-between rounded-2xl border border-line bg-surface p-4 shadow-card"
+                className="liquid-glass-card flex flex-col justify-between rounded-3xl p-4"
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
@@ -295,7 +338,7 @@ export const KeychainView: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => void deleteKey(key.id)}
+                        onClick={() => setPendingDeleteKey(key)}
                         title={t("keychain.deleteTitle")}
                         className="rounded-full p-1.5 text-ink-muted hover:bg-rose-500/12 hover:text-rose-500"
                       >
@@ -354,10 +397,10 @@ export const KeychainView: React.FC = () => {
 
       {/* Ed25519 Generator Modal */}
       {genOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
           <form
             onSubmit={handleGenerate}
-            className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-card"
+            className="liquid-glass-modal w-full max-w-md rounded-3xl p-5"
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
               <h2 className="text-sm font-bold text-ink">
@@ -432,10 +475,10 @@ export const KeychainView: React.FC = () => {
 
       {/* Import Key Modal */}
       {importOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
           <form
             onSubmit={handleImportSubmit}
-            className="w-full max-w-lg rounded-2xl border border-line bg-surface p-5 shadow-card"
+            className="liquid-glass-modal w-full max-w-lg rounded-3xl p-5"
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
               <h2 className="text-sm font-bold text-ink">
@@ -557,10 +600,10 @@ export const KeychainView: React.FC = () => {
 
       {/* Deploy Public Key (ssh-copy-id) Modal */}
       {deployKey && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
           <form
             onSubmit={handleDeploySubmit}
-            className="w-full max-w-md rounded-2xl border border-line bg-surface p-5 shadow-card"
+            className="liquid-glass-modal w-full max-w-md rounded-3xl p-5"
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
               <h2 className="text-sm font-bold text-ink">
@@ -613,6 +656,21 @@ export const KeychainView: React.FC = () => {
           </form>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(pendingDeleteKey)}
+        title={t("confirm.deleteKeyTitle")}
+        message={t("confirm.deleteKeyMessage", {
+          name: pendingDeleteKey?.name ?? "",
+        })}
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        tone="danger"
+        loading={deletingKey}
+        onConfirm={handleConfirmDeleteKey}
+        onCancel={() => {
+          if (!deletingKey) setPendingDeleteKey(null);
+        }}
+      />
     </div>
   );
 };

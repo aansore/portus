@@ -48,9 +48,17 @@ import {
   TERMINAL_THEME_LIST,
 } from "../themes/terminalThemes";
 import type { TerminalCursorStyle, UiThemeMode } from "../types";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 interface SettingsViewProps {
   updater: UpdaterController;
+}
+
+function readIsMobileViewport(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(max-width: 767px)").matches;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
@@ -62,6 +70,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const setCursorStyle = usePortusStore((s) => s.setCursorStyle);
   const setFontSize = usePortusStore((s) => s.setFontSize);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
+  const mobileSettingsFocus = usePortusStore((s) => s.mobileSettingsFocus);
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
   const lockVault = usePortusStore((s) => s.lockVault);
   const setLockTimeout = usePortusStore((s) => s.setLockTimeout);
@@ -73,6 +82,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const pushToast = usePortusStore((s) => s.pushToast);
 
   const isTauri = isTauriRuntime();
+  const [isMobile, setIsMobile] = useState<boolean>(readIsMobileViewport);
   const uiThemeMode = normalizeUiThemeMode(settings.uiTheme);
   const cursorStyle = normalizeCursorStyle(settings.cursorStyle);
   const activeTerminalTheme = getTerminalTheme(settings.theme);
@@ -102,6 +112,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
   const [showPwFields, setShowPwFields] = useState(false);
   const [changingPw, setChangingPw] = useState(false);
   const [pwError, setPwError] = useState<string | null>(null);
+
+  // Device Revoke/Delete confirmation state
+  const [pendingDeviceAction, setPendingDeviceAction] = useState<{
+    action: "revoke" | "delete";
+    id: string;
+    name: string;
+  } | null>(null);
+  const [deviceActionBusy, setDeviceActionBusy] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mq.matches);
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    mq.addListener?.(onChange);
+    return () => mq.removeListener?.(onChange);
+  }, []);
 
   useEffect(() => {
     void refreshSyncState();
@@ -348,15 +381,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     { id: "bar", label: t("settings.cursorBar"), glyph: "│" },
   ];
 
+  const handleConfirmDeviceAction = async () => {
+    if (!pendingDeviceAction) return;
+    setDeviceActionBusy(true);
+    try {
+      if (pendingDeviceAction.action === "revoke") {
+        await handleRevokeDevice(pendingDeviceAction.id);
+      } else {
+        await handleDeleteDevice(pendingDeviceAction.id);
+      }
+      setPendingDeviceAction(null);
+    } finally {
+      setDeviceActionBusy(false);
+    }
+  };
+
+  const showInterfacePersonalization = !isMobile;
+  const showTerminalAppearance =
+    !isMobile ||
+    mobileSettingsFocus === "terminal" ||
+    mobileSettingsFocus === "all";
+  const showSessionAutoLock = !isMobile || mobileSettingsFocus === "session";
+  const showSyncSection = !isMobile || mobileSettingsFocus === "sync";
+  const showChangePassword =
+    syncStatus.loggedIn &&
+    (!isMobile ||
+      mobileSettingsFocus === "session" ||
+      mobileSettingsFocus === "sync");
+  const showAboutSection = isMobile
+    ? mobileSettingsFocus === "about"
+    : isTauri;
+
+  const pageTitle = isMobile
+    ? mobileSettingsFocus === "session"
+      ? t("settings.sessionTitle")
+      : mobileSettingsFocus === "sync"
+        ? t("more.e2eeSync")
+        : mobileSettingsFocus === "about"
+          ? t("more.updatesAbout")
+          : t("more.terminalAppearance")
+    : t("settings.title");
+
   return (
-    <div className="pt-safe h-full overflow-y-auto bg-canvas px-4 pb-28 pt-3 sm:p-6">
+    <div className="mobile-top-safe h-full overflow-y-auto px-4 pb-28 sm:p-6">
       <div className="mx-auto max-w-4xl space-y-5">
         {/* Mobile Back Pill */}
         <div className="flex items-center md:hidden">
           <button
             type="button"
             onClick={() => setActiveSection("more")}
-            className="flex h-9 items-center gap-1 rounded-full border border-line bg-surface px-3 text-xs font-semibold text-ink shadow-card"
+            className="liquid-glass-pill flex h-9 items-center gap-1 rounded-full px-3 text-xs font-semibold text-ink"
           >
             <ChevronLeft className="h-4 w-4" />
             <span>{t("nav.more")}</span>
@@ -365,7 +439,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
 
         <div>
           <h1 className="text-[28px] font-bold leading-tight tracking-tight text-ink md:text-xl">
-            {t("settings.title")}
+            {pageTitle}
           </h1>
           <p className="mt-0.5 text-xs text-ink-secondary">
             {isTauri
@@ -374,93 +448,98 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
           </p>
         </div>
 
-        {/* Interface Theme Section */}
-        <section className="rounded-2xl border border-line bg-surface p-5 shadow-card">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
-                <Palette className="h-[18px] w-[18px]" />
-              </span>
-              <div>
-                <div className="text-sm font-bold text-ink">
-                  {t("theme.label")}
+        {/* Interface Theme Section (Desktop & Web only; mobile uses inline More switch) */}
+        {showInterfacePersonalization && (
+          <section className="liquid-glass-card rounded-3xl p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
+                  <Palette className="h-[18px] w-[18px]" />
+                </span>
+                <div>
+                  <div className="text-sm font-bold text-ink">
+                    {t("theme.label")}
+                  </div>
+                  <p className="mt-0.5 text-xs text-ink-secondary">
+                    {t("theme.description")}
+                  </p>
                 </div>
-                <p className="mt-0.5 text-xs text-ink-secondary">
-                  {t("theme.description")}
-                </p>
+              </div>
+
+              <div className="flex items-center gap-1 rounded-full border border-line bg-surface-muted p-1">
+                {themeChoices.map((choice) => {
+                  const Icon = choice.icon;
+                  const active = uiThemeMode === choice.id;
+                  return (
+                    <button
+                      key={choice.id}
+                      type="button"
+                      onClick={() => void setUiTheme(choice.id)}
+                      className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                        active
+                          ? "bg-brand text-white shadow-sm"
+                          : "text-ink-secondary hover:text-ink"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{choice.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
+          </section>
+        )}
 
-            <div className="flex items-center gap-1 rounded-full border border-line bg-surface-muted p-1">
-              {themeChoices.map((choice) => {
-                const Icon = choice.icon;
-                const active = uiThemeMode === choice.id;
-                return (
-                  <button
-                    key={choice.id}
-                    type="button"
-                    onClick={() => void setUiTheme(choice.id)}
-                    className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                      active
-                        ? "bg-brand text-white shadow-sm"
-                        : "text-ink-secondary hover:text-ink"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    <span>{choice.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* Language Section */}
-        <section className="rounded-2xl border border-line bg-surface p-5 shadow-card">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-300">
-                <Globe className="h-[18px] w-[18px]" />
-              </span>
-              <div>
-                <div className="text-sm font-bold text-ink">
-                  {t("settings.languageTitle")}
+        {/* Language Section (Desktop & Web only; mobile uses inline More switch) */}
+        {showInterfacePersonalization && (
+          <section className="liquid-glass-card rounded-3xl p-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-300">
+                  <Globe className="h-[18px] w-[18px]" />
+                </span>
+                <div>
+                  <div className="text-sm font-bold text-ink">
+                    {t("settings.languageTitle")}
+                  </div>
+                  <p className="mt-0.5 text-xs text-ink-secondary">
+                    {t("settings.languageDesc")}
+                  </p>
                 </div>
-                <p className="mt-0.5 text-xs text-ink-secondary">
-                  {t("settings.languageDesc")}
-                </p>
+              </div>
+
+              <div className="flex items-center gap-1 rounded-full border border-line bg-surface-muted p-1">
+                <button
+                  type="button"
+                  onClick={() => void handleSelectLanguage("en")}
+                  className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                    lang === "en"
+                      ? "bg-brand text-white shadow-sm"
+                      : "text-ink-secondary hover:text-ink"
+                  }`}
+                >
+                  {t("settings.langEn")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSelectLanguage("zh")}
+                  className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                    lang === "zh"
+                      ? "bg-brand text-white shadow-sm"
+                      : "text-ink-secondary hover:text-ink"
+                  }`}
+                >
+                  {t("settings.langZh")}
+                </button>
               </div>
             </div>
-
-            <div className="flex items-center gap-1 rounded-full border border-line bg-surface-muted p-1">
-              <button
-                type="button"
-                onClick={() => void handleSelectLanguage("en")}
-                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
-                  lang === "en"
-                    ? "bg-brand text-white shadow-sm"
-                    : "text-ink-secondary hover:text-ink"
-                }`}
-              >
-                {t("settings.langEn")}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSelectLanguage("zh")}
-                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
-                  lang === "zh"
-                    ? "bg-brand text-white shadow-sm"
-                    : "text-ink-secondary hover:text-ink"
-                }`}
-              >
-                {t("settings.langZh")}
-              </button>
-            </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         {/* Terminal Appearance & Cursor Section */}
-        <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-card">
+        {showTerminalAppearance && (
+        <section className="liquid-glass-card space-y-4 rounded-3xl p-5">
           <div className="flex items-center gap-2 text-sm font-bold text-ink">
             <Palette className="h-4 w-4 text-brand-text" />
             <span>{t("settings.appearanceTitle")}</span>
@@ -675,9 +754,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             <span>{t("settings.copyOnSelect")}</span>
           </label>
         </section>
+        )}
 
         {/* Session & Auto-Lock */}
-        <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-card">
+        {showSessionAutoLock && (
+        <section className="liquid-glass-card space-y-4 rounded-3xl p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex items-start gap-3">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
@@ -744,10 +825,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             </div>
           </div>
         </section>
+        )}
 
         {/* Change Master Password (Sync Account) */}
-        {syncStatus.loggedIn && (
-          <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-card">
+        {showChangePassword && (
+          <section className="liquid-glass-card space-y-4 rounded-3xl p-5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-bold text-ink">
                 <KeyRound className="h-4 w-4 text-brand-text" />
@@ -868,7 +950,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
         )}
 
         {/* E2EE Self-Hosted Sync Server */}
-        <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-card">
+        {showSyncSection && (
+        <section className="liquid-glass-card space-y-4 rounded-3xl p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold text-ink">
               <Cloud className="h-4 w-4 text-emerald-500" />
@@ -990,7 +1073,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                       {!dev.revoked && !dev.isCurrent && (
                         <button
                           type="button"
-                          onClick={() => void handleRevokeDevice(dev.id)}
+                          onClick={() =>
+                            setPendingDeviceAction({
+                              action: "revoke",
+                              id: dev.id,
+                              name: dev.name,
+                            })
+                          }
                           className="flex shrink-0 items-center gap-1 rounded-full border border-rose-500/30 bg-rose-500/10 px-3 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-500/20 dark:text-rose-300"
                         >
                           <Trash2 className="h-3 w-3" />
@@ -1000,7 +1089,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                       {dev.revoked && (
                         <button
                           type="button"
-                          onClick={() => void handleDeleteDevice(dev.id)}
+                          onClick={() =>
+                            setPendingDeviceAction({
+                              action: "delete",
+                              id: dev.id,
+                              name: dev.name,
+                            })
+                          }
                           className="flex shrink-0 items-center gap-1 rounded-full border border-line-strong bg-surface px-3 py-1 text-[11px] font-semibold text-ink-secondary hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-500"
                         >
                           <Trash2 className="h-3 w-3" />
@@ -1091,81 +1186,125 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             </form>
           )}
         </section>
+        )}
 
-        {/* Custom Updater & About (Native Tauri only) */}
-        {isTauri && (
-          <section className="space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-card">
+        {/* Custom Updater & About */}
+        {showAboutSection && (
+          <section className="liquid-glass-card space-y-4 rounded-3xl p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 text-sm font-bold text-ink">
-                <PortusLogo className="h-6 w-6 shrink-0" />
-                <span>{t("settings.updaterTitle")}</span>
+                <PortusLogo className="h-7 w-7 shrink-0" />
+                <span>
+                  {isTauri ? t("settings.updaterTitle") : t("more.updatesAbout")}
+                </span>
               </div>
               <div className="rounded-full border border-line bg-surface-muted px-3 py-1 font-mono text-[11px] font-medium text-ink-secondary">
-                v{platform?.appVersion ?? "0.2.7"} • {platform?.os ?? "desktop"}{" "}
-                ({platform?.arch ?? "x86_64"})
+                v{platform?.appVersion ?? "0.3.0"} •{" "}
+                {platform?.os ?? (isTauri ? "desktop" : "web")} (
+                {platform?.arch ?? (isTauri ? "x86_64" : "browser")})
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-ink-secondary">
-                  {t("settings.customUpdaterLabel")}
-                </label>
-                <input
-                  type="url"
-                  value={settings.customUpdaterUrl}
-                  onChange={(e) =>
-                    void handleAppearanceSave({
-                      customUpdaterUrl: e.target.value,
-                    })
-                  }
-                  placeholder="https://updates.example.com"
-                  className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 font-mono text-xs text-ink outline-none focus:border-brand"
-                />
-              </div>
+            {isTauri ? (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-ink-secondary">
+                      {t("settings.customUpdaterLabel")}
+                    </label>
+                    <input
+                      type="url"
+                      value={settings.customUpdaterUrl}
+                      onChange={(e) =>
+                        void handleAppearanceSave({
+                          customUpdaterUrl: e.target.value,
+                        })
+                      }
+                      placeholder="https://updates.example.com"
+                      className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 font-mono text-xs text-ink outline-none focus:border-brand"
+                    />
+                  </div>
 
-              <div className="flex items-end justify-between gap-3">
-                <label className="flex items-center gap-2 pb-2 text-xs font-medium text-ink-secondary">
-                  <input
-                    type="checkbox"
-                    checked={settings.autoCheckUpdates}
-                    onChange={(e) =>
-                      void handleAppearanceSave({
-                        autoCheckUpdates: e.target.checked,
-                      })
+                  <div className="flex items-end justify-between gap-3">
+                    <label className="flex items-center gap-2 pb-2 text-xs font-medium text-ink-secondary">
+                      <input
+                        type="checkbox"
+                        checked={settings.autoCheckUpdates}
+                        onChange={(e) =>
+                          void handleAppearanceSave({
+                            autoCheckUpdates: e.target.checked,
+                          })
+                        }
+                        className="accent-blue-600"
+                      />
+                      <span>{t("settings.autoCheckUpdates")}</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+                  <span className="text-xs text-ink-secondary">
+                    {updater.statusMessage || t("settings.updaterVerifyNote")}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={updater.checking}
+                    onClick={() =>
+                      void updater.checkForUpdates({ silent: false })
                     }
-                    className="accent-blue-600"
-                  />
-                  <span>{t("settings.autoCheckUpdates")}</span>
-                </label>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
-              <span className="text-xs text-ink-secondary">
-                {updater.statusMessage || t("settings.updaterVerifyNote")}
-              </span>
-              <button
-                type="button"
-                disabled={updater.checking}
-                onClick={() => void updater.checkForUpdates({ silent: false })}
-                className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-4 py-2 text-xs font-semibold text-ink shadow-sm hover:bg-surface-hover disabled:opacity-50"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${
-                    updater.checking ? "animate-spin" : ""
-                  }`}
-                />
-                <span>
-                  {updater.checking
-                    ? t("settings.checkingUpdates")
-                    : t("settings.checkUpdates")}
-                </span>
-              </button>
-            </div>
+                    className="flex items-center gap-1.5 rounded-full border border-line-strong bg-surface px-4 py-2 text-xs font-semibold text-ink shadow-sm hover:bg-surface-hover disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        updater.checking ? "animate-spin" : ""
+                      }`}
+                    />
+                    <span>
+                      {updater.checking
+                        ? t("settings.checkingUpdates")
+                        : t("settings.checkUpdates")}
+                    </span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-ink-secondary">
+                {t("settings.subtitleWeb")}
+              </p>
+            )}
           </section>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeviceAction)}
+        title={
+          pendingDeviceAction?.action === "revoke"
+            ? t("confirm.revokeDeviceTitle")
+            : t("confirm.deleteDeviceTitle")
+        }
+        message={
+          pendingDeviceAction?.action === "revoke"
+            ? t("confirm.revokeDeviceMessage", {
+                name: pendingDeviceAction?.name ?? "",
+              })
+            : t("confirm.deleteDeviceMessage", {
+                name: pendingDeviceAction?.name ?? "",
+              })
+        }
+        confirmLabel={
+          pendingDeviceAction?.action === "revoke"
+            ? t("settings.revoke")
+            : t("common.delete")
+        }
+        cancelLabel={t("common.cancel")}
+        tone={pendingDeviceAction?.action === "revoke" ? "warning" : "danger"}
+        loading={deviceActionBusy}
+        onConfirm={handleConfirmDeviceAction}
+        onCancel={() => {
+          if (!deviceActionBusy) setPendingDeviceAction(null);
+        }}
+      />
     </div>
   );
 };

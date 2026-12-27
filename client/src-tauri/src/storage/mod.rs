@@ -985,7 +985,7 @@ impl VaultStorage {
         let now = Utc::now().to_rfc3339();
         let json = serde_json::to_string(&settings)?;
         self.with_conn(|conn| {
-            upsert_settings_row(conn, &json, None, &now, true)?;
+            upsert_settings_row(conn, &json, None, &now, false)?;
             Ok(settings)
         })
     }
@@ -999,8 +999,8 @@ impl VaultStorage {
         let now = Utc::now().to_rfc3339();
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO connection_history (id, host_id, host_name, hostname, port, username, protocol, connected_at, duration_secs, status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 'connecting')",
+                "INSERT INTO connection_history (id, host_id, host_name, hostname, port, username, protocol, connected_at, duration_secs, status, updated_at, version, deleted, dirty)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, 'connecting', ?8, 1, 0, 1)",
                 params![
                     id,
                     host.id,
@@ -1017,10 +1017,13 @@ impl VaultStorage {
     }
 
     pub fn history_update(&self, id: &str, status: &str, duration_secs: Option<i64>) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
         self.with_conn(|conn| {
             conn.execute(
-                "UPDATE connection_history SET status = ?2, duration_secs = COALESCE(?3, duration_secs) WHERE id = ?1",
-                params![id, status, duration_secs],
+                "UPDATE connection_history
+                 SET status = ?2, duration_secs = COALESCE(?3, duration_secs), updated_at = ?4, version = version + 1, dirty = 1
+                 WHERE id = ?1 AND deleted = 0",
+                params![id, status, duration_secs, now],
             )?;
             Ok(())
         })
@@ -1029,23 +1032,10 @@ impl VaultStorage {
     pub fn history_list(&self, limit: usize) -> Result<Vec<ConnectionHistory>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, host_id, host_name, hostname, port, username, protocol, connected_at, duration_secs, status
-                 FROM connection_history ORDER BY connected_at DESC LIMIT ?1",
+                "SELECT id, host_id, host_name, hostname, port, username, protocol, connected_at, duration_secs, status, updated_at
+                 FROM connection_history WHERE deleted = 0 ORDER BY connected_at DESC LIMIT ?1",
             )?;
-            let rows = stmt.query_map(params![limit.max(1) as i64], |r| {
-                Ok(ConnectionHistory {
-                    id: r.get(0)?,
-                    host_id: r.get(1)?,
-                    host_name: r.get(2)?,
-                    hostname: r.get(3)?,
-                    port: r.get::<_, i64>(4)? as u16,
-                    username: r.get(5)?,
-                    protocol: r.get(6)?,
-                    connected_at: r.get(7)?,
-                    duration_secs: r.get(8)?,
-                    status: r.get(9)?,
-                })
-            })?;
+            let rows = stmt.query_map(params![limit.max(1) as i64], row_to_history)?;
             let mut out = Vec::new();
             for row in rows {
                 out.push(row?);
@@ -1055,15 +1045,23 @@ impl VaultStorage {
     }
 
     pub fn history_delete(&self, id: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
         self.with_conn(|conn| {
-            conn.execute("DELETE FROM connection_history WHERE id = ?1", params![id])?;
+            conn.execute(
+                "UPDATE connection_history SET deleted = 1, dirty = 1, version = version + 1, updated_at = ?2 WHERE id = ?1",
+                params![id, now],
+            )?;
             Ok(())
         })
     }
 
     pub fn history_clear(&self) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
         self.with_conn(|conn| {
-            conn.execute("DELETE FROM connection_history", [])?;
+            conn.execute(
+                "UPDATE connection_history SET deleted = 1, dirty = 1, version = version + 1, updated_at = ?1 WHERE deleted = 0",
+                params![now],
+            )?;
             Ok(())
         })
     }
@@ -1205,7 +1203,7 @@ impl VaultStorage {
                     "key" => "ssh_keys",
                     "snippet" => "snippets",
                     "port_forward" => "port_forward_rules",
-                    "setting" => "app_settings",
+                    "history" => "connection_history",
                     _ => continue,
                 };
                 let sql = format!("UPDATE {table} SET dirty = 0 WHERE id = ?1 AND version = ?2");
@@ -1224,6 +1222,10 @@ impl VaultStorage {
         deleted: bool,
         remote_updated_at: &str,
     ) -> Result<bool> {
+        // Per-device settings are strictly local and never overwritten by sync.
+        if item_type == "setting" {
+            return Ok(false);
+        }
         self.with_conn(|conn| {
             let table = match item_type {
                 "host" => "hosts",
@@ -1231,11 +1233,10 @@ impl VaultStorage {
                 "key" => "ssh_keys",
                 "snippet" => "snippets",
                 "port_forward" => "port_forward_rules",
-                "setting" => "app_settings",
-                other => {
-                    return Err(PortusError::Sync(format!(
-                        "Unknown sync item_type '{other}'"
-                    )));
+                "history" => "connection_history",
+                _ => {
+                    // Forward-compatibility: skip unknown future item types without failing sync.
+                    return Ok(false);
                 }
             };
 
@@ -1272,7 +1273,7 @@ impl VaultStorage {
                     "UPDATE {table} SET deleted = 1, dirty = 0, version = ?2, updated_at = ?3 WHERE id = ?1"
                 );
                 let updated = conn.execute(&sql, params![id, remote_version, remote_updated_at])?;
-                if updated == 0 && item_type != "setting" {
+                if updated == 0 {
                     // Insert tombstone if item never existed locally so LWW stays monotonic.
                     if let Some(json) = plaintext_json {
                         apply_entity_upsert(
@@ -1442,24 +1443,31 @@ fn collect_sync_records(conn: &Connection, only_dirty: bool) -> Result<Vec<Local
         }
     }
 
-    // Settings
+    // Connection history
     {
-        let settings_sql = if only_dirty {
-            "SELECT payload_json, updated_at, version FROM app_settings WHERE id = 'default' AND dirty = 1"
-        } else {
-            "SELECT payload_json, updated_at, version FROM app_settings WHERE id = 'default'"
-        };
-        let row: Option<(String, String, i64)> = conn
-            .query_row(settings_sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .optional()?;
-        if let Some((payload_json, updated_at, version)) = row {
+        let sql = format!(
+            "SELECT id, host_id, host_name, hostname, port, username, protocol, connected_at, duration_secs, status, updated_at, version, deleted
+             FROM connection_history{dirty_clause}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            let entry = row_to_history(r)?;
+            let version: i64 = r.get(11)?;
+            let deleted: bool = r.get::<_, i64>(12)? != 0;
+            Ok((entry, version, deleted))
+        })?;
+        for row in rows {
+            let (mut entry, version, deleted) = row?;
+            if entry.updated_at.trim().is_empty() {
+                entry.updated_at = entry.connected_at.clone();
+            }
             records.push(LocalSyncRecord {
-                id: "default".to_string(),
-                item_type: "setting".to_string(),
-                plaintext_json: payload_json,
+                id: entry.id.clone(),
+                item_type: "history".to_string(),
+                plaintext_json: serde_json::to_string(&entry)?,
                 version,
-                deleted: false,
-                updated_at,
+                deleted,
+                updated_at: entry.updated_at,
             });
         }
     }
@@ -1528,10 +1536,16 @@ fn apply_entity_upsert(
             rule.updated_at = updated_at.to_string();
             upsert_tunnel_row(conn, &rule, Some(version), deleted, false)?;
         }
-        "setting" => {
-            // Validate JSON parses as AppSettings
-            let _: AppSettings = serde_json::from_str(json)?;
-            upsert_settings_row(conn, json, Some(version), updated_at, false)?;
+        "history" => {
+            let mut entry: ConnectionHistory = serde_json::from_str(json)?;
+            entry.updated_at = if !updated_at.trim().is_empty() {
+                updated_at.to_string()
+            } else if !entry.updated_at.trim().is_empty() {
+                entry.updated_at.clone()
+            } else {
+                entry.connected_at.clone()
+            };
+            upsert_history_row(conn, &entry, Some(version), deleted, false)?;
         }
         _ => {}
     }
@@ -1665,7 +1679,11 @@ fn open_sqlcipher_db(db_path: &Path, keys: &DerivedVaultKeys) -> Result<Connecti
             protocol TEXT NOT NULL,
             connected_at TEXT NOT NULL,
             duration_secs INTEGER,
-            status TEXT NOT NULL
+            status TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT '',
+            version INTEGER NOT NULL DEFAULT 1,
+            deleted INTEGER NOT NULL DEFAULT 0,
+            dirty INTEGER NOT NULL DEFAULT 1
         );
 
         CREATE TABLE IF NOT EXISTS known_hosts (
@@ -1681,7 +1699,61 @@ fn open_sqlcipher_db(db_path: &Path, keys: &DerivedVaultKeys) -> Result<Connecti
         ",
     )?;
 
+    // Idempotent upgrade for legacy vaults whose connection_history lacked sync metadata columns.
+    {
+        let mut cols = std::collections::HashSet::new();
+        let mut stmt = conn.prepare("PRAGMA table_info(connection_history)")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        for col in rows {
+            cols.insert(col?);
+        }
+        if !cols.contains("updated_at") {
+            conn.execute(
+                "ALTER TABLE connection_history ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !cols.contains("version") {
+            conn.execute(
+                "ALTER TABLE connection_history ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
+        if !cols.contains("deleted") {
+            conn.execute(
+                "ALTER TABLE connection_history ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !cols.contains("dirty") {
+            conn.execute(
+                "ALTER TABLE connection_history ADD COLUMN dirty INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
+        conn.execute(
+            "UPDATE connection_history SET updated_at = connected_at WHERE updated_at = ''",
+            [],
+        )?;
+    }
+
     Ok(conn)
+}
+
+fn row_to_history(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectionHistory> {
+    Ok(ConnectionHistory {
+        id: r.get(0)?,
+        host_id: r.get(1)?,
+        host_name: r.get(2)?,
+        hostname: r.get(3)?,
+        port: r.get::<_, i64>(4)? as u16,
+        username: r.get(5)?,
+        protocol: r.get(6)?,
+        connected_at: r.get(7)?,
+        duration_secs: r.get(8)?,
+        status: r.get(9)?,
+        updated_at: r.get(10)?,
+    })
 }
 
 fn row_to_host(r: &rusqlite::Row<'_>) -> rusqlite::Result<Host> {
@@ -2082,6 +2154,66 @@ fn upsert_settings_row(
     Ok(())
 }
 
+fn upsert_history_row(
+    conn: &Connection,
+    entry: &ConnectionHistory,
+    explicit_version: Option<i64>,
+    deleted: bool,
+    dirty: bool,
+) -> Result<()> {
+    let existing_ver: Option<i64> = conn
+        .query_row(
+            "SELECT version FROM connection_history WHERE id = ?1",
+            params![entry.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let version = explicit_version.unwrap_or_else(|| existing_ver.map(|v| v + 1).unwrap_or(1));
+    let updated_at = if entry.updated_at.trim().is_empty() {
+        entry.connected_at.as_str()
+    } else {
+        entry.updated_at.as_str()
+    };
+
+    conn.execute(
+        "INSERT INTO connection_history (
+            id, host_id, host_name, hostname, port, username, protocol,
+            connected_at, duration_secs, status, updated_at, version, deleted, dirty
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT(id) DO UPDATE SET
+            host_id = excluded.host_id,
+            host_name = excluded.host_name,
+            hostname = excluded.hostname,
+            port = excluded.port,
+            username = excluded.username,
+            protocol = excluded.protocol,
+            connected_at = excluded.connected_at,
+            duration_secs = excluded.duration_secs,
+            status = excluded.status,
+            updated_at = excluded.updated_at,
+            version = excluded.version,
+            deleted = excluded.deleted,
+            dirty = excluded.dirty",
+        params![
+            entry.id,
+            entry.host_id,
+            entry.host_name,
+            entry.hostname,
+            entry.port as i64,
+            entry.username,
+            entry.protocol,
+            entry.connected_at,
+            entry.duration_secs,
+            entry.status,
+            updated_at,
+            version,
+            i64::from(deleted),
+            i64::from(dirty)
+        ],
+    )?;
+    Ok(())
+}
+
 fn set_restrictive_permissions(path: &Path) {
     #[cfg(unix)]
     {
@@ -2209,7 +2341,7 @@ mod tests {
         assert_eq!(storage.host_get(&newer.id).unwrap().hostname, "10.0.0.99");
         assert!(storage.get_dirty_items().unwrap().is_empty());
 
-        // Connection history
+        // Connection history (synced with tombstones)
         let hid = storage.history_record_start(&newer, "ssh").unwrap();
         let hid2 = storage.history_record_start(&newer, "mosh").unwrap();
         storage
@@ -2219,15 +2351,183 @@ mod tests {
         assert_eq!(hist.len(), 2);
         assert!(hist
             .iter()
-            .any(|h| h.id == hid && h.duration_secs == Some(12)));
+            .any(|h| h.id == hid && h.duration_secs == Some(12) && !h.updated_at.is_empty()));
+
+        let dirty_hist = storage.get_dirty_items().unwrap();
+        assert_eq!(dirty_hist.len(), 2);
+        assert!(dirty_hist.iter().all(|r| r.item_type == "history"));
+
+        storage
+            .mark_synced(
+                &dirty_hist
+                    .iter()
+                    .map(|r| (r.id.clone(), r.item_type.clone(), r.version))
+                    .collect::<Vec<_>>(),
+                &dirty_hist.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+            )
+            .unwrap();
+        assert!(storage.get_dirty_items().unwrap().is_empty());
 
         storage.history_delete(&hid).unwrap();
         let after_del = storage.history_list(10).unwrap();
         assert_eq!(after_del.len(), 1);
         assert_eq!(after_del[0].id, hid2);
+        let tombstone_dirty = storage.get_dirty_items().unwrap();
+        assert_eq!(tombstone_dirty.len(), 1);
+        assert!(tombstone_dirty[0].deleted && tombstone_dirty[0].id == hid);
 
         storage.history_clear().unwrap();
         assert!(storage.history_list(10).unwrap().is_empty());
+        let clear_dirty = storage.get_dirty_items().unwrap();
+        assert!(clear_dirty
+            .iter()
+            .any(|r| r.id == hid2 && r.deleted && r.item_type == "history"));
+
+        // Per-device settings never mark dirty and ignore remote setting items
+        let custom_settings = AppSettings {
+            ui_theme: "light".to_string(),
+            language: "zh".to_string(),
+            ..AppSettings::default()
+        };
+        storage.settings_save(custom_settings.clone()).unwrap();
+        assert!(!storage
+            .get_dirty_items()
+            .unwrap()
+            .iter()
+            .any(|r| r.item_type == "setting"));
+        let remote_settings = AppSettings {
+            ui_theme: "dark".to_string(),
+            ..AppSettings::default()
+        };
+        let remote_applied = storage
+            .apply_remote_item(
+                "setting",
+                "default",
+                Some(&serde_json::to_string(&remote_settings).unwrap()),
+                99,
+                false,
+                &Utc::now().to_rfc3339(),
+            )
+            .unwrap();
+        assert!(!remote_applied);
+        assert_eq!(storage.settings_get().unwrap().ui_theme, "light");
+
+        // Unknown future item_type is skipped safely
+        assert!(!storage
+            .apply_remote_item(
+                "future_type",
+                "x",
+                Some("{}"),
+                1,
+                false,
+                &Utc::now().to_rfc3339()
+            )
+            .unwrap());
+
+        // Remote history entry & tombstone merge
+        let remote_hist = ConnectionHistory {
+            id: "remote-h1".to_string(),
+            host_id: Some(newer.id.clone()),
+            host_name: "remote-box".to_string(),
+            hostname: "10.0.0.88".to_string(),
+            port: 22,
+            username: "ops".to_string(),
+            protocol: "ssh".to_string(),
+            connected_at: Utc::now().to_rfc3339(),
+            duration_secs: Some(45),
+            status: "disconnected".to_string(),
+            updated_at: Utc::now().to_rfc3339(),
+        };
+        let remote_hist_json = serde_json::to_string(&remote_hist).unwrap();
+        assert!(storage
+            .apply_remote_item(
+                "history",
+                &remote_hist.id,
+                Some(&remote_hist_json),
+                1,
+                false,
+                &remote_hist.updated_at,
+            )
+            .unwrap());
+        assert_eq!(storage.history_list(10).unwrap().len(), 1);
+        assert!(storage
+            .apply_remote_item(
+                "history",
+                &remote_hist.id,
+                Some(&remote_hist_json),
+                2,
+                true,
+                &Utc::now().to_rfc3339(),
+            )
+            .unwrap());
+        assert!(storage.history_list(10).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_connection_history_table_migrates_idempotently() {
+        let dir = temp_vault_dir("legacy_hist");
+        let db_path = dir.join(VAULT_DB_FILE);
+        let salt = generate_random_bytes::<16>();
+        let params = KdfParams {
+            memory_kib: 8192,
+            iterations: 1,
+            parallelism: 1,
+        };
+        let keys = derive_vault_keys("migrate-pw", &salt, &params).unwrap();
+        let (canary_ct, canary_nonce) =
+            encrypt_b64(&keys.sync_enc_key, CANARY_PLAINTEXT, CANARY_AAD).unwrap();
+        let meta = VaultMeta {
+            kdf_salt_b64: B64.encode(salt),
+            kdf_params: params,
+            canary_nonce_b64: canary_nonce,
+            canary_ciphertext_b64: canary_ct,
+        };
+        fs::write(
+            dir.join(VAULT_META_FILE),
+            serde_json::to_string(&meta).unwrap(),
+        )
+        .unwrap();
+
+        // Create legacy table without updated_at, version, deleted, dirty
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            let pragma = keys.db_key_sqlcipher_pragma();
+            conn.execute_batch(&format!(
+                "PRAGMA key = \"{}\"; PRAGMA cipher_page_size = 4096;
+                 CREATE TABLE connection_history (
+                    id TEXT PRIMARY KEY,
+                    host_id TEXT,
+                    host_name TEXT NOT NULL,
+                    hostname TEXT NOT NULL,
+                    port INTEGER NOT NULL,
+                    username TEXT NOT NULL,
+                    protocol TEXT NOT NULL,
+                    connected_at TEXT NOT NULL,
+                    duration_secs INTEGER,
+                    status TEXT NOT NULL
+                 );
+                 INSERT INTO connection_history VALUES (
+                    'old-1', 'h1', 'legacy', '10.0.0.1', 22, 'root', 'ssh',
+                    '2026-01-01T00:00:00Z', 10, 'disconnected'
+                 );",
+                *pragma
+            ))
+            .unwrap();
+        }
+
+        let storage = VaultStorage::new(dir.clone()).unwrap();
+        storage.unlock_vault("migrate-pw").unwrap();
+        let list = storage.history_list(10).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "old-1");
+        assert_eq!(list[0].updated_at, "2026-01-01T00:00:00Z");
+
+        // Re-open to verify idempotency
+        storage.lock_vault().unwrap();
+        storage.unlock_vault("migrate-pw").unwrap();
+        assert_eq!(storage.history_list(10).unwrap().len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

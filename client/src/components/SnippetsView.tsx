@@ -1,10 +1,8 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
-  Check,
   CheckSquare,
+  ChevronRight,
   Code2,
-  Copy,
-  Edit3,
   Play,
   Plus,
   RefreshCw,
@@ -16,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { snippetExecOnHosts, terminalWrite } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 import type {
@@ -23,6 +22,7 @@ import type {
   SnippetExecHostResult,
   SplitPaneNode,
 } from "../types";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 function extractVariables(command: string): string[] {
   const matches = command.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g);
@@ -59,7 +59,6 @@ export const SnippetsView: React.FC = () => {
 
   const [selectedGroup, setSelectedGroup] = useState("ALL");
   const [searchQuery, setSearchQuery] = useState("");
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Snippet CRUD modal
   const [editorOpen, setEditorOpen] = useState(false);
@@ -68,6 +67,10 @@ export const SnippetsView: React.FC = () => {
   const [groupName, setGroupName] = useState("General");
   const [command, setCommand] = useState("");
   const [description, setDescription] = useState("");
+
+  // Delete confirmation dialog
+  const [pendingDelete, setPendingDelete] = useState<Snippet | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   // Variable & Run Modal
   const [runTarget, setRunTarget] = useState<{
@@ -82,6 +85,18 @@ export const SnippetsView: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [execResults, setExecResults] = useState<SnippetExecHostResult[]>([]);
   const [drawerTitle, setDrawerTitle] = useState("");
+
+  useEffect(() => {
+    if (!editorOpen) return;
+    const id = pushBackOverlay(() => setEditorOpen(false));
+    return () => popBackOverlay(id);
+  }, [editorOpen]);
+
+  useEffect(() => {
+    if (!runTarget) return;
+    const id = pushBackOverlay(() => setRunTarget(null));
+    return () => popBackOverlay(id);
+  }, [runTarget]);
 
   const groups = useMemo(() => {
     const set = new Set(snippets.map((s) => s.groupName || "General"));
@@ -112,12 +127,6 @@ export const SnippetsView: React.FC = () => {
     if (!tab) return null;
     return findSessionIdForPane(tab.root, tab.focusedPaneId);
   }, [tabs, activeTabId]);
-
-  const handleCopyCommand = async (snip: Snippet) => {
-    await navigator.clipboard.writeText(snip.command);
-    setCopiedId(snip.id);
-    setTimeout(() => setCopiedId(null), 1500);
-  };
 
   const openEditor = (snip: Snippet | null) => {
     setEditing(snip);
@@ -155,6 +164,27 @@ export const SnippetsView: React.FC = () => {
         title: t("snippets.saveFailed"),
         message: err instanceof Error ? err.message : String(err),
       });
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    try {
+      await deleteSnippet(pendingDelete.id);
+      if (editing?.id === pendingDelete.id) {
+        setEditorOpen(false);
+        setEditing(null);
+      }
+      setPendingDelete(null);
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: t("common.delete"),
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -236,19 +266,14 @@ export const SnippetsView: React.FC = () => {
   };
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden bg-canvas">
-      <div className="pt-safe flex-1 overflow-y-auto px-4 pb-28 pt-4 sm:p-6">
+    <div className="relative flex h-full flex-col overflow-hidden">
+      <div className="mobile-top-safe flex-1 overflow-y-auto px-4 pb-28 sm:p-6">
         <div className="mx-auto w-full max-w-5xl space-y-5">
-          {/* Header (Image 4) */}
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h1 className="text-[28px] font-bold leading-tight tracking-tight text-ink md:text-xl">
-                {t("snippets.pageTitle")}
-              </h1>
-              <p className="mt-0.5 text-xs text-ink-secondary">
-                {t("snippets.pageSubtitle")}
-              </p>
-            </div>
+          {/* Header */}
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="text-[28px] font-bold leading-tight tracking-tight text-ink md:text-xl">
+              {t("snippets.pageTitle")}
+            </h1>
             <button
               type="button"
               onClick={() => openEditor(null)}
@@ -267,7 +292,7 @@ export const SnippetsView: React.FC = () => {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("snippets.searchPlaceholder")}
-              className="w-full rounded-xl border border-line bg-surface py-2.5 pl-10 pr-4 text-sm text-ink placeholder-ink-muted shadow-card outline-none focus:border-brand md:rounded-full md:text-xs"
+              className="liquid-glass-card w-full rounded-full py-2.5 pl-10 pr-4 text-sm text-ink placeholder-ink-muted outline-none focus:border-brand md:text-xs"
             />
           </div>
 
@@ -279,7 +304,7 @@ export const SnippetsView: React.FC = () => {
               className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                 selectedGroup === "ALL"
                   ? "bg-brand text-white shadow-sm"
-                  : "border border-line bg-surface text-ink-secondary hover:bg-surface-hover hover:text-ink"
+                  : "liquid-glass-card text-ink-secondary hover:bg-surface-hover hover:text-ink"
               }`}
             >
               {t("snippets.allCount", { count: snippets.length })}
@@ -292,7 +317,7 @@ export const SnippetsView: React.FC = () => {
                 className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                   selectedGroup === grp
                     ? "bg-brand text-white shadow-sm"
-                    : "border border-line bg-surface text-ink-secondary hover:bg-surface-hover hover:text-ink"
+                    : "liquid-glass-card text-ink-secondary hover:bg-surface-hover hover:text-ink"
                 }`}
               >
                 {grp}
@@ -300,106 +325,68 @@ export const SnippetsView: React.FC = () => {
             ))}
           </div>
 
-          {/* Inset Grouped Snippets Card */}
+          {/* Minimal Name-Only Inset Grouped Snippets Card */}
           {visibleSnippets.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-line-strong bg-surface/60 py-14 text-center">
+            <div className="liquid-glass-card rounded-3xl border-dashed py-14 text-center">
               <Code2 className="mx-auto h-9 w-9 text-ink-muted" />
               <p className="mt-3 text-sm font-semibold text-ink">
                 {t("snippets.empty")}
               </p>
             </div>
           ) : (
-            <div className="overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+            <div className="liquid-glass-card overflow-hidden rounded-3xl">
               {visibleSnippets.map((snip, idx) => (
                 <div
                   key={snip.id}
-                  className={`p-4 transition hover:bg-surface-hover/60 ${
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openEditor(snip)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      openEditor(snip);
+                    }
+                  }}
+                  className={`flex cursor-pointer items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-surface-hover/70 active:bg-surface-hover ${
                     idx > 0 ? "border-t border-line" : ""
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[15px] font-bold text-ink">
-                          {snip.name}
-                        </span>
-                        <span className="rounded-full bg-brand-soft px-2.5 py-0.5 text-[10px] font-semibold text-brand-text">
-                          {snip.groupName}
-                        </span>
-                      </div>
-                      {snip.description && (
-                        <p className="mt-1 text-xs text-ink-secondary">
-                          {snip.description}
-                        </p>
-                      )}
-                    </div>
+                  <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-ink">
+                    {snip.name}
+                  </span>
 
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyCommand(snip)}
-                        className="rounded-full p-1.5 text-ink-muted hover:bg-surface-muted hover:text-ink"
-                        title={t("common.copy")}
-                      >
-                        {copiedId === snip.id ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-500" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditor(snip)}
-                        className="rounded-full p-1.5 text-ink-muted hover:bg-surface-muted hover:text-ink"
-                        title={t("snippets.editTitle")}
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void deleteSnippet(snip.id)}
-                        className="rounded-full p-1.5 text-ink-muted hover:bg-rose-500/12 hover:text-rose-500"
-                        title={t("snippets.deleteTitle")}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <pre className="mt-3 overflow-x-auto rounded-xl border border-line bg-surface-muted p-3 font-mono text-[11px] text-ink">
-                    {snip.command}
-                  </pre>
-
-                  {snip.variables.length > 0 && (
-                    <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      {snip.variables.map((v) => (
-                        <span
-                          key={v}
-                          className="rounded-full bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-600 dark:text-amber-300"
-                        >
-                          {`{{${v}}}`}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="mt-3.5 flex items-center gap-2">
+                  <div
+                    className="flex shrink-0 items-center gap-1"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <button
                       type="button"
                       onClick={() => startRunFlow(snip, "terminal")}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 py-2 text-xs font-semibold text-ink transition hover:bg-surface-hover"
+                      className="rounded-full p-2 text-ink-muted transition hover:bg-brand-soft hover:text-brand-text"
+                      title={t("snippets.sendActive")}
+                      aria-label={t("snippets.sendActive")}
                     >
-                      <Terminal className="h-3.5 w-3.5 text-brand-text" />
-                      <span>{t("snippets.sendActive")}</span>
+                      <Terminal className="h-4 w-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => startRunFlow(snip, "batch")}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-full bg-brand px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-brand-hover"
+                      className="rounded-full p-2 text-ink-muted transition hover:bg-brand-soft hover:text-brand-text"
+                      title={t("snippets.batchRun")}
+                      aria-label={t("snippets.batchRun")}
                     >
-                      <Play className="h-3.5 w-3.5" />
-                      <span>{t("snippets.batchRun")}</span>
+                      <Play className="h-4 w-4" />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingDelete(snip)}
+                      className="rounded-full p-2 text-ink-muted transition hover:bg-rose-500/12 hover:text-rose-500"
+                      title={t("snippets.deleteTitle")}
+                      aria-label={t("snippets.deleteTitle")}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                    <ChevronRight className="h-4 w-4 text-ink-muted" />
                   </div>
                 </div>
               ))}
@@ -410,7 +397,7 @@ export const SnippetsView: React.FC = () => {
 
       {/* Output Drawer */}
       {drawerOpen && (
-        <div className="border-t border-line bg-surface shadow-[0_-8px_24px_rgba(15,23,42,0.12)]">
+        <div className="liquid-glass rounded-none border-x-0 border-b-0 shadow-[0_-8px_24px_rgba(15,23,42,0.12)]">
           <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
             <div className="flex items-center gap-2 text-xs font-bold text-ink">
               <Server className="h-4 w-4 text-brand-text" />
@@ -462,10 +449,10 @@ export const SnippetsView: React.FC = () => {
 
       {/* Snippet Editor Modal */}
       {editorOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
           <form
             onSubmit={handleSave}
-            className="w-full max-w-lg rounded-2xl border border-line bg-surface p-5 shadow-card"
+            className="liquid-glass-modal w-full max-w-lg rounded-3xl p-5"
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
               <h2 className="text-sm font-bold text-ink">
@@ -534,21 +521,35 @@ export const SnippetsView: React.FC = () => {
               </div>
             </div>
 
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditorOpen(false)}
-                className="rounded-full border border-line bg-surface-muted px-4 py-1.5 text-xs font-semibold text-ink-secondary"
-              >
-                {t("common.cancel")}
-              </button>
-              <button
-                type="submit"
-                disabled={!name.trim() || !command.trim()}
-                className="rounded-full bg-brand px-4 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
-              >
-                {t("snippets.saveSnippet")}
-              </button>
+            <div className="mt-5 flex items-center justify-between gap-2">
+              <div>
+                {editing && (
+                  <button
+                    type="button"
+                    onClick={() => setPendingDelete(editing)}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/10 px-4 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-500/20 dark:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{t("common.delete")}</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditorOpen(false)}
+                  className="rounded-full border border-line bg-surface-muted px-4 py-1.5 text-xs font-semibold text-ink-secondary"
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  type="submit"
+                  disabled={!name.trim() || !command.trim()}
+                  className="rounded-full bg-brand px-4 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
+                >
+                  {t("snippets.saveSnippet")}
+                </button>
+              </div>
             </div>
           </form>
         </div>
@@ -556,10 +557,10 @@ export const SnippetsView: React.FC = () => {
 
       {/* Variable & Batch Host Prompt Modal */}
       {runTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
           <form
             onSubmit={handleRunConfirm}
-            className="w-full max-w-lg rounded-2xl border border-line bg-surface p-5 shadow-card"
+            className="liquid-glass-modal w-full max-w-lg rounded-3xl p-5"
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
               <h2 className="text-sm font-bold text-ink">
@@ -694,6 +695,22 @@ export const SnippetsView: React.FC = () => {
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title={t("confirm.deleteSnippetTitle")}
+        message={t("confirm.deleteSnippetMessage", {
+          name: pendingDelete?.name ?? "",
+        })}
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        tone="danger"
+        loading={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!deleting) setPendingDelete(null);
+        }}
+      />
     </div>
   );
 };

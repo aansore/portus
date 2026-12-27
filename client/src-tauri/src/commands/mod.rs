@@ -147,13 +147,17 @@ pub async fn history_list(
 }
 
 #[tauri::command]
-pub async fn history_delete(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.storage.history_delete(&id)
+pub async fn history_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<()> {
+    state.storage.history_delete(&id)?;
+    state.sync.schedule_auto_sync(app);
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn history_clear(state: State<'_, AppState>) -> Result<()> {
-    state.storage.history_clear()
+pub async fn history_clear(app: AppHandle, state: State<'_, AppState>) -> Result<()> {
+    state.storage.history_clear()?;
+    state.sync.schedule_auto_sync(app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -286,6 +290,7 @@ pub async fn ssh_connect(
         app,
         state.storage.clone(),
         state.terminals.clone(),
+        state.sync.clone(),
         host,
         cols,
         rows,
@@ -316,6 +321,7 @@ pub async fn mosh_connect(
         app,
         state.storage.clone(),
         state.terminals.clone(),
+        state.sync.clone(),
         &host_id,
         cols,
         rows,
@@ -801,16 +807,13 @@ pub async fn settings_get(state: State<'_, AppState>) -> Result<AppSettings> {
 
 #[tauri::command]
 pub async fn settings_save(
-    app: AppHandle,
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> Result<AppSettings> {
     if !settings.custom_server_url.trim().is_empty() {
         let _ = state.storage.save_server_url(&settings.custom_server_url);
     }
-    let saved = state.storage.settings_save(settings)?;
-    state.sync.schedule_auto_sync(app);
-    Ok(saved)
+    state.storage.settings_save(settings)
 }
 
 #[tauri::command]

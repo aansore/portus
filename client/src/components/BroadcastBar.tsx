@@ -43,7 +43,7 @@ export const BroadcastBar: React.FC = () => {
   };
 
   return (
-    <div className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-2">
+    <div className="border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 backdrop-blur-lg">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300">

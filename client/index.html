@@ -6,7 +6,10 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
     />
-    <meta name="theme-color" content="#f3f5f9" />
+    <meta name="theme-color" content="#f2f4f8" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <script>
       (function () {
         try {
@@ -21,14 +24,38 @@
             mode === "dark" || (mode === "system" && prefersDark)
               ? "dark"
               : "light";
-          document.documentElement.classList.toggle("dark", resolved === "dark");
+          var isDark = resolved === "dark";
+          var bgHex = isDark ? "#090b10" : "#f2f4f8";
+          document.documentElement.classList.toggle("dark", isDark);
           document.documentElement.setAttribute("data-theme", resolved);
+          document.documentElement.style.backgroundColor = bgHex;
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) {
-            meta.setAttribute(
+            meta.setAttribute("content", bgHex);
+          }
+          var appleMeta = document.querySelector(
+            'meta[name="apple-mobile-web-app-status-bar-style"]'
+          );
+          if (appleMeta) {
+            appleMeta.setAttribute(
               "content",
-              resolved === "dark" ? "#0e131d" : "#f3f5f9"
+              isDark ? "black-translucent" : "default"
             );
+          }
+          var svgIcon = document.querySelector(
+            'link[rel="icon"][type="image/svg+xml"]'
+          );
+          if (svgIcon) {
+            svgIcon.setAttribute(
+              "href",
+              isDark ? "/favicon-dark.svg" : "/favicon-light.svg"
+            );
+          }
+          if (
+            window.PortusAndroidSystem &&
+            typeof window.PortusAndroidSystem.setSystemBars === "function"
+          ) {
+            window.PortusAndroidSystem.setSystemBars(isDark, bgHex);
           }
         } catch (e) {}
       })();

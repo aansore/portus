@@ -143,6 +143,7 @@ pub async fn connect_mosh_session(
     app: AppHandle,
     storage: Arc<VaultStorage>,
     registry: Arc<TerminalRegistry>,
+    sync: Arc<crate::sync::SyncManager>,
     host_id: &str,
     cols: u16,
     rows: u16,
@@ -150,6 +151,9 @@ pub async fn connect_mosh_session(
     let host = storage.host_get(host_id)?;
     let session_id = Uuid::new_v4().to_string();
     let history_id = storage.history_record_start(&host, "mosh").ok();
+    if history_id.is_some() {
+        sync.schedule_auto_sync(app.clone());
+    }
 
     emit_terminal_status(
         &app,
@@ -168,6 +172,7 @@ pub async fn connect_mosh_session(
             Err(e) => {
                 if let Some(ref hid) = history_id {
                     let _ = storage.history_update(hid, "error", Some(0));
+                    sync.schedule_auto_sync(app.clone());
                 }
                 emit_terminal_status(&app, &session_id, "error", Some(e.to_string()));
                 return Err(e);
@@ -180,6 +185,7 @@ pub async fn connect_mosh_session(
         Err(e) => {
             if let Some(ref hid) = history_id {
                 let _ = storage.history_update(hid, "error", Some(0));
+                sync.schedule_auto_sync(app.clone());
             }
             let detail = if exit_code != 0 {
                 format!("{e} (exit code {exit_code})")
@@ -206,6 +212,7 @@ pub async fn connect_mosh_session(
 
     if let Some(ref hid) = history_id {
         let _ = storage.history_update(hid, "connected", None);
+        sync.schedule_auto_sync(app.clone());
     }
 
     let banner = format!(
@@ -217,6 +224,7 @@ pub async fn connect_mosh_session(
     let sid_bg = session_id.clone();
     let app_bg = app.clone();
     let reg_bg = registry.clone();
+    let sync_bg = sync.clone();
     let host_addr = host.hostname.clone();
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(60)).await;
@@ -246,6 +254,7 @@ pub async fn connect_mosh_session(
         reg_bg.remove(&sid_bg);
         if let Some(ref hid) = history_id {
             let _ = storage.history_update(hid, "disconnected", None);
+            sync_bg.schedule_auto_sync(app_bg.clone());
         }
         emit_terminal_status(
             &app_bg,

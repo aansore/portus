@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from "react";
-import { X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Trash2, X } from "lucide-react";
 import { useI18n } from "../i18n";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { usePortusStore } from "../store/usePortusStore";
 import type {
   Host,
@@ -9,6 +10,7 @@ import type {
   HostProtocol,
   ProxyType,
 } from "../types";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 interface HostModalProps {
   open: boolean;
@@ -47,6 +49,7 @@ export const HostModal: React.FC<HostModalProps> = ({
   const groups = usePortusStore((s) => s.groups);
   const keys = usePortusStore((s) => s.keys);
   const saveHost = usePortusStore((s) => s.saveHost);
+  const deleteHost = usePortusStore((s) => s.deleteHost);
   const pushToast = usePortusStore((s) => s.pushToast);
 
   const [name, setName] = useState(editingHost?.name ?? "");
@@ -96,6 +99,8 @@ export const HostModal: React.FC<HostModalProps> = ({
   );
   const [notes, setNotes] = useState(editingHost?.notes ?? "");
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const groupOptions = useMemo(() => buildGroupOptions(groups), [groups]);
@@ -104,7 +109,35 @@ export const HostModal: React.FC<HostModalProps> = ({
     [hosts, editingHost?.id]
   );
 
+  useEffect(() => {
+    if (!open) return;
+    const id = pushBackOverlay(onClose);
+    return () => popBackOverlay(id);
+  }, [open, onClose]);
+
   if (!open) return null;
+
+  const handleConfirmDelete = async () => {
+    if (!editingHost) return;
+    setDeleting(true);
+    try {
+      await deleteHost(editingHost.id);
+      setConfirmDeleteOpen(false);
+      pushToast({
+        kind: "info",
+        title: t("hosts.deletedHostToast", { name: editingHost.name }),
+      });
+      onClose();
+    } catch (err) {
+      pushToast({
+        kind: "error",
+        title: t("common.delete"),
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -179,8 +212,8 @@ export const HostModal: React.FC<HostModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-sm dark:bg-black/70 sm:p-5">
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-md dark:bg-black/65 sm:p-5">
+      <div className="liquid-glass-modal flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl">
         <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
           <h2 className="text-sm font-bold text-ink">
             {editingHost
@@ -520,28 +553,59 @@ export const HostModal: React.FC<HostModalProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 border-t border-line pt-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-full border border-line bg-surface-muted px-4 py-2 text-xs font-semibold text-ink-secondary hover:bg-surface-hover"
-            >
-              {t("common.cancel")}
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
-            >
-              {saving
-                ? t("common.saving")
-                : editingHost
-                  ? t("hostModal.saveChanges")
-                  : t("hostModal.saveHost")}
-            </button>
+          <div className="flex items-center justify-between gap-2 border-t border-line pt-3">
+            <div>
+              {editingHost && (
+                <button
+                  type="button"
+                  disabled={saving || deleting}
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/35 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>{t("common.delete")}</span>
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-full border border-line bg-surface-muted px-4 py-2 text-xs font-semibold text-ink-secondary hover:bg-surface-hover"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="submit"
+                disabled={saving || deleting}
+                className="rounded-full bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-60"
+              >
+                {saving
+                  ? t("common.saving")
+                  : editingHost
+                    ? t("hostModal.saveChanges")
+                    : t("hostModal.saveHost")}
+              </button>
+            </div>
           </div>
         </form>
       </div>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen && Boolean(editingHost)}
+        title={t("confirm.deleteHostTitle")}
+        message={t("confirm.deleteHostMessage", {
+          name: editingHost?.name ?? "",
+        })}
+        confirmLabel={t("common.delete")}
+        cancelLabel={t("common.cancel")}
+        tone="danger"
+        loading={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!deleting) setConfirmDeleteOpen(false);
+        }}
+      />
     </div>
   );
 };

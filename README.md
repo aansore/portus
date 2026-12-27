@@ -84,11 +84,11 @@ flowchart TB
 | **Port Forwarding** | Local (`-L`), Remote (`-R`), Dynamic SOCKS5 (`-D`) with live TX/RX stats | Paid plans |
 | **Snippets & Batch Exec** | Parameterized `{{var}}` snippets + parallel multi-host execution drawer | Paid plans |
 | **SSH Config Compatibility** | Import & export standard `~/.ssh/config` | Yes |
-| **Localization (i18n)** | Built-in English (`en`) and Simplified Chinese (`zh`) switchable in Settings & Vault lock screen (synced via E2EE vault) | Partial |
+| **Localization (i18n)** | Built-in English (`en`) and Simplified Chinese (`zh`) switchable in Settings & Vault lock screen (stored per device locally) | Partial |
 | **Platforms** | Web Browser, Linux, Windows, macOS (Apple Silicon & Intel), Android (slim per-ABI APKs + universal AAB), iOS | Desktop, Mobile & Web |
 | **Auto-Updater** | Self-hosted GitHub Releases proxy (`UPDATER_PROXY_DOWNLOAD` optional) | Vendor-managed |
-| **Mobile Ergonomics** | Floating frosted pill bottom nav, inset-grouped **More** hub, compact collapsible Host Groups bar, deletable/clearable connection history, touch scrollback, pinch-to-zoom, IME-docked `Esc`/`Tab`/`Ctrl`/`Alt` and arrow virtual key buttons with IME-stable hold-to-repeat | Yes |
-| **Brand Identity & Layout** | Unified Portus anchor logo across Web, Desktop, Android, iOS & in-app UI; redesigned Desktop/Web/Mobile UI with Light, Dark & Follow-System themes (zero-flash pre-paint); collapsible desktop navigation sidebar and collapsible horizontal Host Groups card with Manage modal and persisted state | Yes |
+| **Mobile Ergonomics** | Adaptive status bar & display cutout clearance, double-back exit guard (More sub-pages return to More; tabs return to Hosts), floating Liquid Glass pill bottom nav, inset-grouped **More** hub (Terminal Appearance, Session & Auto-Lock, E2EE Sync, Updates & About), compact collapsible Host Groups bar, E2EE-synced deletable/clearable connection history, touch scrollback, pinch-to-zoom, IME-docked `Esc`/`Tab`/`Ctrl`/`Alt` and arrow virtual key buttons with IME-stable hold-to-repeat | Yes |
+| **Brand Identity & Layout** | Light-default unified Portus anchor logo with dark-mode variant across Web, Desktop, Android, iOS & in-app UI; macOS 27 & iOS 27 Liquid Glass aesthetic with Light, Dark & Follow-System themes (zero-flash pre-paint, device-local personalization); collapsible desktop navigation sidebar (without theme toggle button); unified `ConfirmDialog` for every destructive action; minimal name-only Snippets list | Yes |
 
 ---
 
@@ -116,16 +116,17 @@ portus/
 │   ├── tsconfig.json
 │   ├── tsconfig.node.json
 │   ├── vite.config.ts
-│   ├── public/                          # Unified web favicons, Apple touch icon, PWA icons & manifest.webmanifest
+│   ├── public/                          # Unified light/dark web favicons, Apple touch icon, PWA icons & manifest.webmanifest
 │   ├── scripts/
-│   │   ├── generate-brand-icons.py      # 4x supersampled unified icon generator for Web, Desktop & Mobile
-│   │   ├── patch-android-ime.mjs        # Android edge-to-edge IME WindowInsets resize, storage JS bridge & adaptive icon bg
-│   │   ├── test-android-patch.mjs       # Idempotency, XML validity, adaptive icon & storage bridge checks for Android patch script
+│   │   ├── generate-brand-icons.py      # 4x supersampled unified light + dark icon generator for Web, Desktop & Mobile
+│   │   ├── patch-android-ime.mjs        # Android edge-to-edge IME/cutout insets, adaptive system bars, back handler, storage bridge & light adaptive icon bg
+│   │   ├── test-android-patch.mjs       # Idempotency, XML validity, light icon, system bars, back handler & storage bridge checks
 │   │   ├── test-i18n.mjs                # Unit tests for en/zh translation key parity & interpolation
 │   │   ├── test-key-repeat.mjs          # Unit tests for TerminalKeyRepeatController
 │   │   ├── test-terminal-ux.mjs         # Unit tests for mobile virtual key touch repeat & terminal tab/pane auto-close
-│   │   ├── test-ui-layout.mjs           # Unit tests for hostGroupsUi helpers & unified brand icon/manifest/Dockerfile checks
-│   │   └── test-v027-features.mjs       # Unit tests for theme/cursor helpers, SFTP drag-drop utils, CSS vars & sidebar checks
+│   │   ├── test-ui-layout.mjs           # Unit tests for hostGroupsUi helpers & unified light/dark brand icon/manifest/Dockerfile checks
+│   │   ├── test-v027-features.mjs       # Unit tests for theme/cursor helpers, SFTP drag-drop utils, CSS vars & sidebar checks
+│   │   └── test-v030-features.mjs       # Unit tests for mobileBackNav, deviceSettings, Liquid Glass tokens, Snippets & ConfirmDialog coverage
 │   ├── src/
 │   │   ├── App.tsx
 │   │   ├── index.css
@@ -136,21 +137,22 @@ portus/
 │   │   │   ├── zh.ts                    # Simplified Chinese UI strings dictionary
 │   │   │   └── index.ts                 # React useI18n() hook and exports
 │   │   ├── components/
-│   │   │   ├── AdminUsersView.tsx       # Admin user CRUD, role toggle, password reset, device revocation
+│   │   │   ├── AdminUsersView.tsx       # Admin user CRUD, role toggle, password reset, device revocation with ConfirmDialog
 │   │   │   ├── BroadcastBar.tsx         # Multi-session terminal input broadcast bar
 │   │   │   ├── CommandPalette.tsx       # Cmd/Ctrl+K global search across hosts, groups, snippets, tunnels
-│   │   │   ├── HostModal.tsx            # Host, ProxyJump, HTTP/SOCKS5, auth, and protocol editor
-│   │   │   ├── HostsView.tsx            # Collapsible horizontal Groups & Tags filter card, host cards, deletable/clearable history
+│   │   │   ├── ConfirmDialog.tsx        # Reusable Liquid Glass confirmation dialog for all destructive actions
+│   │   │   ├── HostModal.tsx            # Host, ProxyJump, HTTP/SOCKS5, auth, protocol editor & confirmed Delete button
+│   │   │   ├── HostsView.tsx            # Collapsible horizontal Groups & Tags filter card, host cards, synced deletable/clearable history
 │   │   │   ├── KeychainView.tsx         # SSH key vault, Ed25519 generator, ssh-copy-id deployment
-│   │   │   ├── MobileMoreView.tsx       # Mobile inset-grouped More hub (keys, sync, theme/language, session, about)
-│   │   │   ├── MobileNav.tsx            # Floating frosted pill mobile bottom navigation bar
+│   │   │   ├── MobileMoreView.tsx       # Mobile inset-grouped More hub (Terminal Appearance, inline theme/lang, Session & Auto-Lock, E2EE Sync, Updates & About)
+│   │   │   ├── MobileNav.tsx            # Floating Liquid Glass pill mobile bottom navigation bar
 │   │   │   ├── PortForwardView.tsx      # -L / -R / -D tunnel CRUD and live TX/RX byte telemetry
-│   │   │   ├── PortusLogo.tsx           # Unified inline SVG Portus brand logo component
+│   │   │   ├── PortusLogo.tsx           # Adaptive inline SVG Portus brand logo component (auto light/dark)
 │   │   │   ├── RemoteEditorModal.tsx    # Built-in SFTP remote text editor
-│   │   │   ├── SettingsView.tsx         # Language, Light/Dark/System theme, cursor style & preview, fonts, auto-lock, E2EE sync, devices, updater
-│   │   │   ├── SftpView.tsx             # Dual-pane native / Web SFTP browser with recursive file & folder drag-and-drop, ZIP download & dock
-│   │   │   ├── Sidebar.tsx              # Collapsible desktop navigation sidebar with theme switcher & persisted state
-│   │   │   ├── SnippetsView.tsx         # Grouped snippets with {{var}} prompts & multi-host execution
+│   │   │   ├── SettingsView.tsx         # Device-local personalization (focus-filtered on mobile), auto-lock, E2EE sync, devices & updater
+│   │   │   ├── SftpView.tsx             # Dual-pane native / Web SFTP browser with status dot, drag-drop, ZIP download & confirmed deletes
+│   │   │   ├── Sidebar.tsx              # Collapsible Liquid Glass desktop navigation sidebar
+│   │   │   ├── SnippetsView.tsx         # Minimal name-only clickable snippets list with editor Delete & batch exec
 │   │   │   ├── SplitPaneTree.tsx        # Recursive horizontal/vertical split-pane layout tree
 │   │   │   ├── SshConfigModal.tsx       # ~/.ssh/config import/export modal
 │   │   │   ├── TerminalWorkspace.tsx    # Multi-tab terminal workspace manager with cursor quick-cycle button
@@ -163,8 +165,10 @@ portus/
 │   │   │   ├── useMobileKeyboard.ts     # Mobile IME & visualViewport tracking
 │   │   │   └── useUpdater.ts
 │   │   ├── lib/
+│   │   │   ├── deviceSettings.ts        # Device-local personalization settings normalization & storage helpers
 │   │   │   ├── hostGroupsUi.ts          # Pure host groups collapse persistence & active group summary helpers
 │   │   │   ├── keyRepeat.ts             # Cross-platform long-press terminal key-repeat fallback controller
+│   │   │   ├── mobileBackNav.ts         # LIFO modal overlay stack & mobile double-back navigation state machine
 │   │   │   ├── sftpDragDrop.ts          # SFTP file/folder drag-and-drop payload, path sanitizer, recursive web walker & pane hit-test
 │   │   │   ├── tauri.ts                 # Dual-runtime (Tauri IPC + Web browser) typed client API
 │   │   │   ├── terminalStreamHub.ts     # Base64 terminal data stream dispatcher
@@ -252,7 +256,7 @@ Edit `server/.env` (pay close attention to the settings below):
 
 | Environment Variable | Default | Description |
 | :--- | :--- | :--- |
-| `PORTUS_VERSION` | `latest` | Container image tag (recommended: `latest` or pinned to `0.2.7`) |
+| `PORTUS_VERSION` | `latest` | Container image tag (recommended: `latest` or pinned to `0.3.0`) |
 | `PORTUS_ENV` | `production` | Runtime environment; `production` strictly requires `JWT_SECRET` |
 | `PORTUS_BIND` | `0.0.0.0` | Host bind address; use `0.0.0.0` for direct LAN/IP access, or `127.0.0.1` behind a host Caddy/Nginx reverse proxy |
 | `PORT` | `8080` | **Host-exposed port** (default `8080`, customizable e.g. `18080`; inside Docker the server always listens on `8080` and also binds `$PORT` if different) |
@@ -447,7 +451,7 @@ JWT_SECRET=$(openssl rand -hex 32) \
    - When `ALLOW_PUBLIC_REGISTRATION=false`, public registration returns `403 public registration is disabled by server administrator`; sign in with an admin-created account via **Sign In & Pull**.
 
 4. **Docker fails with `sqlite: unable to open database file: out of memory (14)`**
-   - The host-mounted `/data` directory is not writable by UID/GID `10001:10001`, preventing SQLite WAL file creation. Upgrade to the `0.2.7` / `latest` image (which includes `docker-entrypoint.sh` to fix directory ownership automatically).
+   - The host-mounted `/data` directory is not writable by UID/GID `10001:10001`, preventing SQLite WAL file creation. Upgrade to the `0.3.0` / `latest` image (which includes `docker-entrypoint.sh` to fix directory ownership automatically).
 
 ---
 

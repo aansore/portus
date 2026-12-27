@@ -29,6 +29,7 @@ export default {
         canvas: "var(--bg-canvas)",
         sidebar: "var(--bg-sidebar)",
         surface: "var(--bg-surface)",
+        "surface-solid": "var(--bg-surface-solid)",
         "surface-muted": "var(--bg-surface-muted)",
         "surface-hover": "var(--bg-surface-hover)",
         ink: "var(--text-primary)",

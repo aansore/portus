@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { UpdaterController } from "../hooks/useUpdater";
 import { useI18n } from "../i18n";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 
 interface UpdateModalProps {
   updater: UpdaterController;
@@ -39,7 +40,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
     restartNow,
   } = updater;
 
-  if (!modalOpen || !updateInfo || !updateInfo.available) {
+  const isVisible = Boolean(modalOpen && updateInfo && updateInfo.available);
+
+  useEffect(() => {
+    if (!isVisible) return;
+    const id = pushBackOverlay(() => setModalOpen(false));
+    return () => popBackOverlay(id);
+  }, [isVisible, setModalOpen]);
+
+  if (!isVisible || !updateInfo) {
     return null;
   }
 
@@ -53,8 +62,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({ updater }) => {
   const isReady = progress?.status === "ready";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm dark:bg-black/70">
-      <div className="w-full max-w-lg rounded-2xl border border-line bg-surface shadow-card">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
+      <div className="liquid-glass-modal w-full max-w-lg rounded-3xl">
         <div className="flex items-center justify-between border-b border-line px-5 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-soft text-brand-text">

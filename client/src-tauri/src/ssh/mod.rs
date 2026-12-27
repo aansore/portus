@@ -143,12 +143,16 @@ pub async fn open_ssh_terminal_session(
     app: AppHandle,
     storage: Arc<VaultStorage>,
     registry: Arc<TerminalRegistry>,
+    sync: Arc<crate::sync::SyncManager>,
     host: Host,
     cols: u16,
     rows: u16,
 ) -> Result<TerminalSessionInfo> {
     let session_id = Uuid::new_v4().to_string();
     let history_id = storage.history_record_start(&host, "ssh").ok();
+    if history_id.is_some() {
+        sync.schedule_auto_sync(app.clone());
+    }
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TerminalCommand>();
     registry.register(session_id.clone(), cmd_tx);
 
@@ -169,6 +173,7 @@ pub async fn open_ssh_terminal_session(
             registry.remove(&session_id);
             if let Some(ref hid) = history_id {
                 let _ = storage.history_update(hid, "error", Some(0));
+                sync.schedule_auto_sync(app.clone());
             }
             emit_terminal_status(&app, &session_id, "error", Some(e.to_string()));
             return Err(e);
@@ -289,6 +294,7 @@ pub async fn open_ssh_terminal_session(
             reconnect_attempts = 0;
             if let Some(ref hid) = history_id {
                 let _ = storage.history_update(hid, "connected", None);
+                sync.schedule_auto_sync(app.clone());
             }
             tokio::time::sleep(Duration::from_millis(60)).await;
             emit_terminal_status(
@@ -423,6 +429,7 @@ pub async fn open_ssh_terminal_session(
         if let Some(ref hid) = history_id {
             let elapsed = started.elapsed().as_secs() as i64;
             let _ = storage.history_update(hid, final_status, Some(elapsed));
+            sync.schedule_auto_sync(app.clone());
         }
     });
 

@@ -1,7 +1,8 @@
+import { detectInitialLanguage } from "../i18n/core";
 import {
-  detectInitialLanguage,
-  normalizeLanguage,
-} from "../i18n/core";
+  readDeviceSettings,
+  writeDeviceSettings,
+} from "./deviceSettings";
 import {
   base64ToBytes,
   bytesToBase64,
@@ -46,7 +47,7 @@ import type {
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.2.7";
+const APP_VERSION = "0.3.0";
 
 const WEB_SESSION_KEY = "portus_web_session_v1";
 const WEB_LOCK_TIMEOUT_KEY = "portus_web_lock_timeout_minutes_v1";
@@ -95,6 +96,7 @@ type SyncItemType =
   | "key"
   | "snippet"
   | "port_forward"
+  | "history"
   | "setting";
 
 interface SyncEntry<T> {
@@ -240,7 +242,7 @@ interface WebSessionState {
   snippets: Map<string, SyncEntry<Snippet>>;
   tunnels: Map<string, SyncEntry<PortForwardRule>>;
   setting: SyncEntry<AppSettings> | null;
-  history: ConnectionHistory[];
+  history: Map<string, SyncEntry<ConnectionHistory>>;
 }
 
 const state: WebSessionState = {
@@ -272,7 +274,7 @@ const state: WebSessionState = {
   snippets: new Map(),
   tunnels: new Map(),
   setting: null,
-  history: [],
+  history: new Map(),
 };
 
 // ============================================================================
@@ -547,7 +549,7 @@ function clearSessionData(): void {
   state.snippets.clear();
   state.tunnels.clear();
   state.setting = null;
-  state.history = [];
+  state.history.clear();
 }
 
 function forceWebRelogin(reason: string): void {
@@ -871,6 +873,8 @@ function getMapForType(
       return state.snippets as Map<string, SyncEntry<unknown>>;
     case "port_forward":
       return state.tunnels as Map<string, SyncEntry<unknown>>;
+    case "history":
+      return state.history as Map<string, SyncEntry<unknown>>;
     default:
       return null;
   }
@@ -884,54 +888,15 @@ function applyRemoteItem(
   deleted: boolean,
   updatedAt: string
 ): boolean {
+  // Per-device preferences are strictly local and never overwritten by sync.
   if (itemType === "setting") {
-    if (state.setting && !remoteWins(version, updatedAt, state.setting.version, state.setting.updatedAt)) {
-      return false;
-    }
-    if (
-      state.setting &&
-      !state.setting.dirty &&
-      state.setting.version === version &&
-      state.setting.deleted === deleted &&
-      timestampsEqual(state.setting.updatedAt, updatedAt)
-    ) {
-      return false;
-    }
-    if (deleted) {
-      state.setting = {
-        entity: { ...DEFAULT_APP_SETTINGS },
-        version,
-        deleted: true,
-        updatedAt,
-        dirty: false,
-      };
-      return true;
-    }
-    if (!plaintextJson) {
-      throw new Error(`Missing plaintext JSON for setting:${id}`);
-    }
-    const parsed = JSON.parse(plaintextJson) as Partial<AppSettings>;
-    state.setting = {
-      entity: {
-        ...DEFAULT_APP_SETTINGS,
-        ...parsed,
-        virtualKeyboardKeys:
-          parsed.virtualKeyboardKeys && parsed.virtualKeyboardKeys.length > 0
-            ? parsed.virtualKeyboardKeys
-            : DEFAULT_APP_SETTINGS.virtualKeyboardKeys,
-        language: normalizeLanguage(parsed.language),
-      },
-      version,
-      deleted: false,
-      updatedAt,
-      dirty: false,
-    };
-    return true;
+    return false;
   }
 
   const map = getMapForType(itemType);
   if (!map) {
-    throw new Error(`Unknown sync item_type '${itemType}'`);
+    // Forward-compatibility: skip unknown future item types.
+    return false;
   }
 
   const existing = map.get(id);
@@ -1011,17 +976,7 @@ function collectDirtyItems(): Array<{
   collectFromMap("key", state.keys);
   collectFromMap("snippet", state.snippets);
   collectFromMap("port_forward", state.tunnels);
-
-  if (state.setting?.dirty) {
-    dirty.push({
-      id: "default",
-      itemType: "setting",
-      plaintextJson: JSON.stringify(state.setting.entity),
-      version: state.setting.version,
-      deleted: state.setting.deleted,
-      updatedAt: state.setting.updatedAt,
-    });
-  }
+  collectFromMap("history", state.history);
 
   return dirty;
 }
@@ -1033,12 +988,6 @@ function markDirtyEntriesSynced(
   const accepted = new Set(acceptedIds);
   for (const meta of pushedMeta) {
     if (!accepted.has(meta.id)) continue;
-    if (meta.itemType === "setting") {
-      if (state.setting && state.setting.version === meta.version) {
-        state.setting.dirty = false;
-      }
-      continue;
-    }
     const map = getMapForType(meta.itemType);
     const entry = map?.get(meta.id);
     if (entry && entry.version === meta.version) {
@@ -1736,25 +1685,7 @@ export async function webAuthChangePassword(
   collectForReencrypt("key", state.keys);
   collectForReencrypt("snippet", state.snippets);
   collectForReencrypt("port_forward", state.tunnels);
-
-  if (state.setting) {
-    const nextVersion = state.setting.version + 1;
-    const aad = utf8ToBytes("setting:default");
-    const { ciphertext, nonce } = encryptB64(
-      newKeys.syncEncKey,
-      utf8ToBytes(JSON.stringify(state.setting.entity)),
-      aad
-    );
-    items.push({
-      id: "default",
-      item_type: "setting",
-      ciphertext,
-      nonce,
-      version: nextVersion,
-      deleted: state.setting.deleted,
-      updated_at: state.setting.updatedAt,
-    });
-  }
+  collectForReencrypt("history", state.history);
 
   const resp = await webApiRequest<{
     sync_cursor?: number;
@@ -1784,15 +1715,12 @@ export async function webAuthChangePassword(
     state.keys,
     state.snippets,
     state.tunnels,
+    state.history,
   ]) {
     for (const entry of map.values()) {
       entry.version += 1;
       entry.dirty = false;
     }
-  }
-  if (state.setting) {
-    state.setting.version += 1;
-    state.setting.dirty = false;
   }
 
   const persisted = readPersistedWebSession();
@@ -1941,15 +1869,44 @@ export async function webGroupDelete(id: string): Promise<void> {
 }
 
 export async function webHistoryList(limit = 50): Promise<ConnectionHistory[]> {
-  return state.history.slice(0, Math.max(1, limit));
+  return Array.from(state.history.values())
+    .filter((entry) => !entry.deleted)
+    .map((entry) => entry.entity)
+    .sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))
+    .slice(0, Math.max(1, limit));
 }
 
 export async function webHistoryDelete(id: string): Promise<void> {
-  state.history = state.history.filter((h) => h.id !== id);
+  const existing = state.history.get(id);
+  if (!existing || existing.deleted) return;
+  const now = nowIso();
+  state.history.set(id, {
+    entity: { ...existing.entity, updatedAt: now },
+    version: existing.version + 1,
+    deleted: true,
+    updatedAt: now,
+    dirty: true,
+  });
+  await webSyncNow().catch(() => {});
 }
 
 export async function webHistoryClear(): Promise<void> {
-  state.history = [];
+  const now = nowIso();
+  let changed = false;
+  for (const [id, entry] of state.history.entries()) {
+    if (entry.deleted) continue;
+    state.history.set(id, {
+      entity: { ...entry.entity, updatedAt: now },
+      version: entry.version + 1,
+      deleted: true,
+      updatedAt: now,
+      dirty: true,
+    });
+    changed = true;
+  }
+  if (changed) {
+    await webSyncNow().catch(() => {});
+  }
 }
 
 // ============================================================================
@@ -2551,32 +2508,21 @@ export async function webTunnelStatusList(): Promise<TunnelStats[]> {
 
 export async function webSettingsGet(): Promise<AppSettings> {
   requireUnlocked();
-  return state.setting?.entity ?? { ...DEFAULT_APP_SETTINGS };
+  return readDeviceSettings(
+    typeof localStorage !== "undefined" ? localStorage : null,
+    DEFAULT_APP_SETTINGS
+  );
 }
 
 export async function webSettingsSave(
   settings: AppSettings
 ): Promise<AppSettings> {
   requireUnlocked();
-  const now = nowIso();
-  const next: AppSettings = {
-    ...DEFAULT_APP_SETTINGS,
-    ...settings,
-    virtualKeyboardKeys:
-      settings.virtualKeyboardKeys?.length > 0
-        ? settings.virtualKeyboardKeys
-        : DEFAULT_APP_SETTINGS.virtualKeyboardKeys,
-    language: normalizeLanguage(settings.language),
-  };
-  state.setting = {
-    entity: next,
-    version: (state.setting?.version ?? 0) + 1,
-    deleted: false,
-    updatedAt: now,
-    dirty: true,
-  };
-  await webSyncNow();
-  return next;
+  return writeDeviceSettings(
+    typeof localStorage !== "undefined" ? localStorage : null,
+    settings,
+    DEFAULT_APP_SETTINGS
+  );
 }
 
 // ============================================================================
@@ -2681,7 +2627,8 @@ export async function webSshConnect(
   const historyId = randomUuid();
   const connectedAtMs = Date.now();
 
-  state.history.unshift({
+  const now = nowIso();
+  const initialHistory: ConnectionHistory = {
     id: historyId,
     hostId: host.id,
     hostName: host.name,
@@ -2689,12 +2636,36 @@ export async function webSshConnect(
     port: host.port,
     username: host.username,
     protocol: "ssh",
-    connectedAt: nowIso(),
+    connectedAt: now,
     status: "connecting",
+    updatedAt: now,
+  };
+  state.history.set(historyId, {
+    entity: initialHistory,
+    version: 1,
+    deleted: false,
+    updatedAt: now,
+    dirty: true,
   });
-  if (state.history.length > 100) {
-    state.history.length = 100;
+  const activeHistory = Array.from(state.history.entries())
+    .filter(([, entry]) => !entry.deleted)
+    .sort((a, b) =>
+      b[1].entity.connectedAt.localeCompare(a[1].entity.connectedAt)
+    );
+  if (activeHistory.length > 100) {
+    for (const [oldId, oldEntry] of activeHistory.slice(100)) {
+      state.history.set(oldId, {
+        entity: { ...oldEntry.entity, updatedAt: now },
+        version: oldEntry.version + 1,
+        deleted: true,
+        updatedAt: now,
+        dirty: true,
+      });
+    }
   }
+  void webSyncNow().catch(() => {
+    // Offline or temporarily unreachable; dirty record will sync on next cycle.
+  });
 
   const wsUrl = `${getWsOrigin()}/api/v1/web/ssh/ws?token=${encodeURIComponent(token)}`;
   const ws = new WebSocket(wsUrl);
@@ -2777,14 +2748,31 @@ export async function webSshConnect(
         if (msg.status === "disconnected") {
           session.terminalDisconnectedEmitted = true;
         }
-        const hist = state.history.find((h) => h.id === session.historyId);
-        if (hist) {
-          hist.status = msg.status;
-          if (msg.status === "disconnected" || msg.status === "error") {
-            hist.durationSecs = Math.max(
-              0,
-              Math.round((Date.now() - session.connectedAtMs) / 1000)
-            );
+        const histEntry = state.history.get(session.historyId);
+        if (histEntry && !histEntry.deleted) {
+          const updatedAt = nowIso();
+          const durationSecs =
+            msg.status === "disconnected" || msg.status === "error"
+              ? Math.max(0, Math.round((Date.now() - session.connectedAtMs) / 1000))
+              : histEntry.entity.durationSecs;
+          state.history.set(session.historyId, {
+            entity: {
+              ...histEntry.entity,
+              status: msg.status,
+              durationSecs,
+              updatedAt,
+            },
+            version: histEntry.version + 1,
+            deleted: false,
+            updatedAt,
+            dirty: true,
+          });
+          if (
+            msg.status === "connected" ||
+            msg.status === "disconnected" ||
+            msg.status === "error"
+          ) {
+            void webSyncNow().catch(() => {});
           }
         }
         emitWebEvent<TerminalStatusEvent>("terminal:status", {
@@ -2808,13 +2796,25 @@ export async function webSshConnect(
 
   ws.onclose = () => {
     sshSessions.delete(sessionId);
-    const hist = state.history.find((h) => h.id === session.historyId);
-    if (hist && hist.status !== "error") {
-      hist.status = "disconnected";
-      hist.durationSecs = Math.max(
-        0,
-        Math.round((Date.now() - session.connectedAtMs) / 1000)
-      );
+    const histEntry = state.history.get(session.historyId);
+    if (histEntry && !histEntry.deleted && histEntry.entity.status !== "error") {
+      const updatedAt = nowIso();
+      state.history.set(session.historyId, {
+        entity: {
+          ...histEntry.entity,
+          status: "disconnected",
+          durationSecs: Math.max(
+            0,
+            Math.round((Date.now() - session.connectedAtMs) / 1000)
+          ),
+          updatedAt,
+        },
+        version: histEntry.version + 1,
+        deleted: false,
+        updatedAt,
+        dirty: true,
+      });
+      void webSyncNow().catch(() => {});
     }
     if (
       !session.closedByClient &&

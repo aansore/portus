@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { FileText, RefreshCw, Save, X } from "lucide-react";
 import { useI18n } from "../i18n";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { sftpReadText, sftpWriteText } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
 
@@ -27,6 +28,12 @@ export const RemoteEditorModal: React.FC<RemoteEditorModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const id = pushBackOverlay(onClose);
+    return () => popBackOverlay(id);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open || !sftpId || !remotePath) return;
@@ -77,8 +84,8 @@ export const RemoteEditorModal: React.FC<RemoteEditorModalProps> = ({
   const lineCount = content.split("\n").length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 backdrop-blur-sm dark:bg-black/75 sm:p-6">
-      <div className="flex h-[82vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-md dark:bg-black/70 sm:p-6">
+      <div className="liquid-glass-modal flex h-[82vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <FileText className="h-4 w-4 shrink-0 text-brand-text" />

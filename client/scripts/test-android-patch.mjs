@@ -87,8 +87,9 @@ try {
   }
   assert.match(manifestOnce, /tools:ignore="ScopedStorage"/);
 
-  // Adaptive icon background assertion
-  assert.match(icBgOnce, /<color name="ic_launcher_background">#0E1628<\/color>/);
+  // Adaptive icon background assertion (light default per v0.3.0)
+  assert.match(icBgOnce, /<color name="ic_launcher_background">#F0F5FC<\/color>/);
+  assert.doesNotMatch(icBgOnce, /#0E1628/);
   assert.doesNotMatch(icBgOnce, /#FFFFFF/);
 
   // Basic XML well-formedness check via python3
@@ -107,6 +108,7 @@ try {
   assert.match(activityOnce, /class MainActivity : TauriActivity\(\)/);
   assert.match(activityOnce, /override fun onWebViewCreate\(webView: WebView\)/);
   assert.match(activityOnce, /override fun onResume\(\)/);
+  assert.match(activityOnce, /override fun onWindowFocusChanged\(hasFocus: Boolean\)/);
   assert.match(activityOnce, /AndroidStorageBridge/);
   assert.match(activityOnce, /PortusAndroidStorage/);
   assert.match(activityOnce, /hasStoragePermission/);
@@ -114,8 +116,15 @@ try {
   assert.match(activityOnce, /requestStoragePermission/);
   assert.match(activityOnce, /ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION/);
   assert.match(activityOnce, /portus:storage-permission/);
+  assert.match(activityOnce, /AndroidSystemBridge/);
+  assert.match(activityOnce, /PortusAndroidSystem/);
+  assert.match(activityOnce, /setSystemBars/);
+  assert.match(activityOnce, /isAppearanceLightStatusBars/);
+  assert.match(activityOnce, /OnBackPressedCallback/);
+  assert.match(activityOnce, /__PORTUS_HANDLE_BACK__/);
+  assert.match(activityOnce, /displayCutout/);
 
-  console.log("Android patch idempotency, XML validity, adaptive icon, and storage bridge checks passed.");
+  console.log("Android patch idempotency, XML validity, light adaptive icon, system bar, back handler, and storage bridge checks passed.");
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }

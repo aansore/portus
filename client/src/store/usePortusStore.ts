@@ -92,6 +92,7 @@ import type {
   ConnectionHistory,
   Host,
   HostGroup,
+  MobileSettingsFocus,
   PlatformInfo,
   PortForwardRule,
   SftpProgressEvent,
@@ -182,6 +183,7 @@ interface PortusStore {
   platform: PlatformInfo | null;
   vaultStatus: VaultStatus;
   activeSection: ActiveSection;
+  mobileSettingsFocus: MobileSettingsFocus;
   commandPaletteOpen: boolean;
   toasts: ToastNotice[];
 
@@ -218,6 +220,8 @@ interface PortusStore {
   setLockTimeout: (minutes: number | null) => Promise<void>;
   handleAuthRevoked: (reason?: string) => Promise<void>;
   setActiveSection: (section: ActiveSection) => void;
+  setMobileSettingsFocus: (focus: MobileSettingsFocus) => void;
+  openMobileSettings: (focus: MobileSettingsFocus) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   pushToast: (toast: Omit<ToastNotice, "id">) => void;
   dismissToast: (id: string) => void;
@@ -301,6 +305,8 @@ interface PortusStore {
 
 let listenersRegistered = false;
 let settingsSaveSeq = 0;
+let localUiThemeChangedBeforeUnlock = false;
+let localLanguageChangedBeforeUnlock = false;
 let fontSizePersistTimer: ReturnType<typeof setTimeout> | null = null;
 const clearPendingFontSizePersist = () => {
   if (fontSizePersistTimer !== null) {
@@ -521,6 +527,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       sessionExpiresAt: null,
     },
     activeSection: "hosts",
+    mobileSettingsFocus: "all",
     commandPaletteOpen: false,
     toasts: [],
 
@@ -643,12 +650,38 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           devices = await syncListDevices().catch(() => []);
         }
 
-        const normalizedLang = normalizeLanguage(settings.language);
+        const currentSettings = get().settings;
+        const normalizedLang = localLanguageChangedBeforeUnlock
+          ? normalizeLanguage(currentSettings.language)
+          : normalizeLanguage(settings.language);
+        const normalizedUiTheme = localUiThemeChangedBeforeUnlock
+          ? normalizeUiThemeMode(currentSettings.uiTheme)
+          : normalizeUiThemeMode(settings.uiTheme);
+        const needsLocalSave =
+          localLanguageChangedBeforeUnlock || localUiThemeChangedBeforeUnlock;
+        localLanguageChangedBeforeUnlock = false;
+        localUiThemeChangedBeforeUnlock = false;
+
         persistLanguagePreference(normalizedLang);
         setActiveStoreLanguage(normalizedLang);
-        const normalizedUiTheme = normalizeUiThemeMode(settings.uiTheme);
         writeCachedUiThemeMode(getThemeStorage(), normalizedUiTheme);
         const normalizedCursor = normalizeCursorStyle(settings.cursorStyle);
+
+        const mergedSettings: AppSettings = {
+          ...DEFAULT_SETTINGS,
+          ...settings,
+          virtualKeyboardKeys:
+            settings.virtualKeyboardKeys?.length > 0
+              ? settings.virtualKeyboardKeys
+              : DEFAULT_SETTINGS.virtualKeyboardKeys,
+          language: normalizedLang,
+          uiTheme: normalizedUiTheme,
+          cursorStyle: normalizedCursor,
+        };
+
+        if (needsLocalSave) {
+          void settingsSave(mergedSettings).catch(() => {});
+        }
 
         set((state) => ({
           hosts,
@@ -658,17 +691,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           tunnels,
           tunnelStats: tunnelStatsMap,
           history,
-          settings: {
-            ...DEFAULT_SETTINGS,
-            ...settings,
-            virtualKeyboardKeys:
-              settings.virtualKeyboardKeys?.length > 0
-                ? settings.virtualKeyboardKeys
-                : DEFAULT_SETTINGS.virtualKeyboardKeys,
-            language: normalizedLang,
-            uiTheme: normalizedUiTheme,
-            cursorStyle: normalizedCursor,
-          },
+          settings: mergedSettings,
           syncStatus: sStatus,
           devices,
           activeSection:
@@ -690,38 +713,23 @@ export const usePortusStore = create<PortusStore>((set, get) => {
 
     refreshVaultEntities: async () => {
       try {
-        const [hosts, groups, keys, snippets, tunnels, settings] =
+        const [hosts, groups, keys, snippets, tunnels, history] =
           await Promise.all([
             hostList(),
             groupList(),
             keyList(),
             snippetList(),
             tunnelRuleList(),
-            settingsGet().catch(() => get().settings),
+            historyList(50).catch(() => get().history),
           ]);
-        const normalizedLang = normalizeLanguage(settings.language);
-        persistLanguagePreference(normalizedLang);
-        setActiveStoreLanguage(normalizedLang);
-        const normalizedUiTheme = normalizeUiThemeMode(settings.uiTheme);
-        writeCachedUiThemeMode(getThemeStorage(), normalizedUiTheme);
-        const normalizedCursor = normalizeCursorStyle(settings.cursorStyle);
+        // Per-device settings are intentionally NOT overwritten by background sync.
         set({
           hosts,
           groups,
           keys,
           snippets,
           tunnels,
-          settings: {
-            ...DEFAULT_SETTINGS,
-            ...settings,
-            virtualKeyboardKeys:
-              settings.virtualKeyboardKeys?.length > 0
-                ? settings.virtualKeyboardKeys
-                : DEFAULT_SETTINGS.virtualKeyboardKeys,
-            language: normalizedLang,
-            uiTheme: normalizedUiTheme,
-            cursorStyle: normalizedCursor,
-          },
+          history,
         });
       } catch {
         // Ignore transient read errors if vault locked concurrently.
@@ -829,6 +837,9 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     },
 
     setActiveSection: (section) => set({ activeSection: section }),
+    setMobileSettingsFocus: (focus) => set({ mobileSettingsFocus: focus }),
+    openMobileSettings: (focus) =>
+      set({ mobileSettingsFocus: focus, activeSection: "settings" }),
     setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 
     pushToast: (toast) => {
@@ -1031,6 +1042,8 @@ export const usePortusStore = create<PortusStore>((set, get) => {
             message: err instanceof Error ? err.message : String(err),
           });
         }
+      } else {
+        localLanguageChangedBeforeUnlock = true;
       }
     },
 
@@ -1049,6 +1062,8 @@ export const usePortusStore = create<PortusStore>((set, get) => {
             message: err instanceof Error ? err.message : String(err),
           });
         }
+      } else {
+        localUiThemeChangedBeforeUnlock = true;
       }
     },
 

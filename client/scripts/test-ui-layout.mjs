@@ -122,6 +122,7 @@ repo = Path(sys.argv[2])
 
 expected_pngs = [
     (client / "src-tauri/icons/app-icon.png", (1024, 1024), "RGBA"),
+    (client / "src-tauri/icons/app-icon-dark.png", (1024, 1024), "RGBA"),
     (client / "src-tauri/icons/icon.png", (512, 512), "RGBA"),
     (client / "src-tauri/icons/128x128@2x.png", (256, 256), "RGBA"),
     (client / "src-tauri/icons/128x128.png", (128, 128), "RGBA"),
@@ -129,6 +130,8 @@ expected_pngs = [
     (client / "public/favicon-32x32.png", (32, 32), "RGBA"),
     (client / "public/icon-192.png", (192, 192), "RGBA"),
     (client / "public/icon-512.png", (512, 512), "RGBA"),
+    (client / "public/icon-192-dark.png", (192, 192), "RGBA"),
+    (client / "public/icon-512-dark.png", (512, 512), "RGBA"),
     (client / "public/apple-touch-icon.png", (180, 180), "RGB"),
 ]
 for p, size, mode in expected_pngs:
@@ -136,6 +139,11 @@ for p, size, mode in expected_pngs:
     with Image.open(p) as im:
         assert im.size == size, f"{p}: expected {size}, got {im.size}"
         assert im.mode == mode, f"{p}: expected mode {mode}, got {im.mode}"
+
+# Default app-icon.png must have a light background at top-center
+with Image.open(client / "src-tauri/icons/app-icon.png") as im:
+    r, g, b, a = im.getpixel((512, 120))
+    assert a == 255 and r > 200 and g > 200 and b > 200, f"Expected light app-icon background, got {(r, g, b, a)}"
 
 for ico in [client / "src-tauri/icons/icon.ico", client / "public/favicon.ico"]:
     assert ico.is_file(), f"Missing {ico}"
@@ -149,12 +157,13 @@ assert icns.is_file(), f"Missing {icns}"
 raw_icns = icns.read_bytes()
 assert raw_icns[:4] == b"icns" and struct.unpack(">I", raw_icns[4:8])[0] == len(raw_icns)
 
-svg = (client / "public/favicon.svg").read_text(encoding="utf-8")
-assert 'viewBox="0 0 512 512"' in svg and 'y1="184"' in svg
+for svg_name in ["favicon.svg", "favicon-light.svg", "favicon-dark.svg"]:
+    svg = (client / "public" / svg_name).read_text(encoding="utf-8")
+    assert 'viewBox="0 0 512 512"' in svg and 'y1="184"' in svg, f"Bad geometry in {svg_name}"
 
 manifest = json.loads((client / "public/manifest.webmanifest").read_text(encoding="utf-8"))
 assert manifest["name"] == "Portus"
-assert manifest["theme_color"] == "#0e131d"
+assert manifest["theme_color"] == "#f2f4f8", f"Expected #f2f4f8, got {manifest['theme_color']}"
 icon_srcs = {item["src"] for item in manifest["icons"]}
 assert {"/icon-192.png", "/icon-512.png"}.issubset(icon_srcs)
 
@@ -165,7 +174,7 @@ for token in ["/favicon.svg", "/favicon-32x32.png", "/favicon.ico", "/apple-touc
 dockerfile = (repo / "server/Dockerfile").read_text(encoding="utf-8")
 assert "COPY client/public ./public" in dockerfile, "server/Dockerfile must copy client/public"
 
-print("Unified brand icon, manifest, index.html, and Dockerfile checks passed.")
+print("Unified brand icon (light + dark), manifest, index.html, and Dockerfile checks passed.")
 `;
 
 execFileSync("python3", ["-c", pyCheck, clientDir, repoDir], { stdio: "inherit" });

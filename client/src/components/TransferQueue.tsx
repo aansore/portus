@@ -33,7 +33,7 @@ export const TransferQueue: React.FC = () => {
   if (transfers.length === 0) return null;
 
   return (
-    <div className="border-t border-line bg-sidebar px-4 py-2.5">
+    <div className="liquid-glass rounded-none border-x-0 border-b-0 px-4 py-2.5 shadow-none">
       <div className="mb-2 flex items-center justify-between">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
           {t("transfer.queueTitle", { count: transfers.length })}
@@ -63,7 +63,7 @@ export const TransferQueue: React.FC = () => {
           return (
             <div
               key={item.transferId}
-              className="flex items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2 text-xs shadow-sm"
+              className="liquid-glass-card flex items-center gap-3 rounded-2xl px-3 py-2 text-xs"
             >
               {item.direction === "upload" ? (
                 <ArrowUpCircle className="h-4 w-4 shrink-0 text-brand-text" />

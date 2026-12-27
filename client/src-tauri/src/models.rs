@@ -149,6 +149,8 @@ pub struct ConnectionHistory {
     #[serde(default)]
     pub duration_secs: Option<i64>,
     pub status: String,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
