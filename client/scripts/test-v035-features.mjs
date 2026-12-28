@@ -3,7 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { getSyncButtonClasses, getSyncButtonState } from "../src/lib/syncUi.ts";
+import {
+  SYNC_FAILURE_RETRY_COOLDOWN_MS,
+  getSyncButtonClasses,
+  getSyncButtonState,
+  isSyncConnectionError,
+  shouldDeferBackgroundSyncRetry,
+} from "../src/lib/syncUi.ts";
 import {
   MAX_IMPORT_FILE_BYTES,
   PORTUS_EXPORT_ENCRYPTED_FORMAT,
@@ -43,19 +49,28 @@ assert.equal(webBackendSrc.includes("if (hasOfflineCache) {"), true);
 assert.equal(webBackendSrc.includes("void webSyncNow().catch(() => {"), true);
 assert.equal(webBackendSrc.includes("export async function webVaultImportAtomic("), true);
 
-// 3. HostsView removes sync banner/prompt text; More -> E2EE Sync & SettingsView show status & yellow buttons
+// 3. HostsView removes sync banner/prompt text; More -> E2EE Sync cleaned up; Data Import/Export in Keys & Security
 const hostsSrc = fs.readFileSync(path.join(srcDir, "components/HostsView.tsx"), "utf8");
 assert.equal(hostsSrc.includes("OfflineStatusBanner"), false, "HostsView must not import or render OfflineStatusBanner");
 assert.equal(hostsSrc.includes('t("nav.offlineMode")'), false, "HostsView must not render offline sync text prompt");
 assert.equal(hostsSrc.includes('t("nav.e2eeSynced")'), false, "HostsView must not render synced text prompt");
-assert.equal(hostsSrc.includes("getSyncButtonClasses("), true, "HostsView mobile sync button must use yellow syncUi classes");
+assert.equal(hostsSrc.includes("getSyncButtonClasses("), true, "HostsView mobile sync button must use syncUi classes");
 
 const mobileMoreSrc = fs.readFileSync(path.join(srcDir, "components/MobileMoreView.tsx"), "utf8");
 assert.equal(mobileMoreSrc.includes('data-testid="more-e2ee-sync-row"'), true);
 assert.equal(mobileMoreSrc.includes("offline.lastSynced"), true);
-assert.equal(mobileMoreSrc.includes("offline.retrySyncBtn"), true);
-assert.equal(mobileMoreSrc.includes("getSyncButtonClasses("), true);
+assert.equal(mobileMoreSrc.includes("formatShortSyncTime("), true, "More -> E2EE Sync must format concise last-sync time");
+assert.equal(mobileMoreSrc.includes("syncStatus.email"), false, "More -> E2EE Sync must NOT show email");
+assert.equal(mobileMoreSrc.includes("RefreshCw"), false, "More -> E2EE Sync must NOT have circular sync button");
+assert.equal(mobileMoreSrc.includes("triggerSyncNow"), false, "More -> E2EE Sync must NOT trigger sync from removed circular button");
 assert.equal(mobileMoreSrc.includes('data-testid="more-data-portability-row"'), true);
+const keysSecIdx = mobileMoreSrc.indexOf('t("more.keysSecurity")');
+const dataRowIdx = mobileMoreSrc.indexOf('data-testid="more-data-portability-row"');
+const appearanceIdx = mobileMoreSrc.indexOf('t("more.appearance")');
+assert.ok(
+  keysSecIdx > 0 && dataRowIdx > keysSecIdx && dataRowIdx < appearanceIdx,
+  "Data Import & Export row must be placed inside Keys & Security section"
+);
 
 const settingsSrc = fs.readFileSync(path.join(srcDir, "components/SettingsView.tsx"), "utf8");
 assert.equal(settingsSrc.includes("<OfflineStatusBanner compact />"), true);
@@ -65,21 +80,47 @@ assert.equal(settingsSrc.includes("<DataPortabilitySection />"), true);
 const sidebarSrc = fs.readFileSync(path.join(srcDir, "components/Sidebar.tsx"), "utf8");
 assert.equal(sidebarSrc.includes("getSyncButtonClasses("), true);
 
-// 4. Yellow sync button contrast helper checks
-for (const status of [
-  { configured: true, loggedIn: true, syncing: false, offline: false, lastError: null, pendingChanges: 0 },
-  { configured: true, loggedIn: false, syncing: false, offline: true, offlineReason: "unreachable", lastError: "down", pendingChanges: 2 },
-  { configured: true, loggedIn: true, syncing: true, offline: false, lastError: null, pendingChanges: 1 },
-  { configured: true, loggedIn: true, syncing: false, offline: false, lastError: "timeout", pendingChanges: 0 },
-]) {
-  const st = getSyncButtonState(status);
-  const solid = getSyncButtonClasses(st, "solid");
-  assert.equal(solid.includes("bg-amber-400"), true);
-  assert.equal(solid.includes("text-slate-950"), true);
-  assert.equal(solid.includes("dark:bg-amber-400"), true);
-  assert.equal(solid.includes("dark:text-slate-950"), true);
+// 4. Sync buttons: normal style when healthy, yellow ONLY on connection error ("offline" | "warning")
+assert.equal(isSyncConnectionError("offline"), true);
+assert.equal(isSyncConnectionError("warning"), true);
+assert.equal(isSyncConnectionError("synced"), false);
+assert.equal(isSyncConnectionError("syncing"), false);
+assert.equal(isSyncConnectionError("pending"), false);
+assert.equal(isSyncConnectionError("unconfigured"), false);
+
+assert.equal(getSyncButtonClasses("synced", "solid").includes("bg-brand"), true);
+assert.equal(getSyncButtonClasses("synced", "solid").includes("bg-amber-400"), false);
+assert.equal(getSyncButtonClasses("synced", "icon").includes("liquid-glass-pill"), true);
+assert.equal(getSyncButtonClasses("synced", "icon").includes("bg-amber-400"), false);
+assert.equal(getSyncButtonClasses("synced", "sidebar").includes("bg-amber-400"), false);
+assert.equal(getSyncButtonClasses("syncing", "solid").includes("bg-amber-400"), false);
+assert.equal(getSyncButtonClasses("pending", "sidebar").includes("bg-amber-400"), false);
+assert.equal(getSyncButtonClasses("unconfigured", "sidebar").includes("bg-amber-400"), false);
+
+for (const errState of ["offline", "warning"]) {
+  const solid = getSyncButtonClasses(errState, "solid");
+  const icon = getSyncButtonClasses(errState, "icon");
+  const sidebar = getSyncButtonClasses(errState, "sidebar");
+  for (const cls of [solid, icon, sidebar]) {
+    assert.equal(cls.includes("bg-amber-400"), true);
+    assert.equal(cls.includes("text-slate-950"), true);
+    assert.equal(cls.includes("dark:bg-amber-400"), true);
+    assert.equal(cls.includes("dark:text-slate-950"), true);
+  }
 }
 assert.equal(getSyncButtonState({ configured: false, loggedIn: false, syncing: false }), "unconfigured");
+
+// 4b. 30s sync failure retry cooldown checks
+assert.equal(SYNC_FAILURE_RETRY_COOLDOWN_MS, 30_000);
+assert.equal(shouldDeferBackgroundSyncRetry(0, 1000), false);
+assert.equal(shouldDeferBackgroundSyncRetry(1000, 29_000), true);
+assert.equal(shouldDeferBackgroundSyncRetry(1000, 31_000), false);
+assert.equal(appSrc.includes("SYNC_FAILURE_RETRY_COOLDOWN_MS"), true);
+assert.equal(storeSrc.includes("shouldDeferBackgroundSyncRetry("), true);
+assert.equal(webBackendSrc.includes("const WEB_SYNC_RETRY_DELAY_MS = 30_000;"), true);
+const rustSyncSrc = fs.readFileSync(path.join(clientDir, "src-tauri/src/sync/mod.rs"), "utf8");
+assert.equal(rustSyncSrc.includes("const SYNC_RETRY_DELAY_SECS: u64 = 30;"), true);
+assert.equal(rustSyncSrc.includes("last_failure_at: Option<std::time::Instant>"), true);
 
 // 5. Data Portability engine checks
 const now = "2026-12-28T00:00:00.000Z";

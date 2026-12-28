@@ -54,6 +54,7 @@ import {
   resolveUiTheme,
   syncAndroidSafeInsetsToDocument,
 } from "./lib/theme";
+import { SYNC_FAILURE_RETRY_COOLDOWN_MS } from "./lib/syncUi";
 import { usePortusStore } from "./store/usePortusStore";
 
 export const App: React.FC = () => {
@@ -359,8 +360,13 @@ export const App: React.FC = () => {
 
     let lastTriggerMs = 0;
     const triggerCatchUp = (minGapMs = 3_000) => {
+      const { syncStatus } = usePortusStore.getState();
+      const effectiveGap =
+        syncStatus.offline || Boolean(syncStatus.lastError)
+          ? Math.max(minGapMs, SYNC_FAILURE_RETRY_COOLDOWN_MS)
+          : minGapMs;
       const now = Date.now();
-      if (now - lastTriggerMs < minGapMs) return;
+      if (now - lastTriggerMs < effectiveGap) return;
       lastTriggerMs = now;
       void usePortusStore.getState().backgroundSync();
     };
@@ -384,8 +390,8 @@ export const App: React.FC = () => {
     const timer = window.setInterval(() => {
       if (document.hidden) return;
       const wsOk = usePortusStore.getState().syncStatus.wsConnected;
-      triggerCatchUp(wsOk ? 60_000 : 15_000);
-    }, 20_000);
+      triggerCatchUp(wsOk ? 60_000 : SYNC_FAILURE_RETRY_COOLDOWN_MS);
+    }, SYNC_FAILURE_RETRY_COOLDOWN_MS);
 
     return () => {
       window.removeEventListener("focus", onFocus);

@@ -88,6 +88,7 @@ import {
 } from "../lib/theme";
 import { randomUuid } from "../lib/webCrypto";
 import { classifyOfflineReason } from "../lib/offlineSync";
+import { shouldDeferBackgroundSyncRetry } from "../lib/syncUi";
 import { terminalStreamHub } from "../lib/terminalStreamHub";
 import {
   collectPaneIds,
@@ -333,6 +334,7 @@ interface PortusStore {
 }
 
 let listenersRegistered = false;
+let lastSyncFailureAtMs = 0;
 let settingsSaveSeq = 0;
 let localUiThemeChangedBeforeUnlock = false;
 let localLanguageChangedBeforeUnlock = false;
@@ -433,10 +435,16 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     });
 
     await onSyncStatus((status) => {
+      if (status.offline || Boolean(status.lastError)) {
+        lastSyncFailureAtMs = lastSyncFailureAtMs || Date.now();
+      } else if (!status.syncing) {
+        lastSyncFailureAtMs = 0;
+      }
       set({ syncStatus: status });
     });
 
     await onSyncUpdated(async (res) => {
+      lastSyncFailureAtMs = 0;
       const latestSyncStatus = await fetchSyncStatus().catch(() => null);
       set((state) => ({
         syncStatus: {
@@ -1337,6 +1345,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       }));
       try {
         const res = await syncNow();
+        lastSyncFailureAtMs = 0;
         await get().refreshAllData();
         set((state) => ({
           syncStatus: {
@@ -1356,6 +1365,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           }),
         });
       } catch (err) {
+        lastSyncFailureAtMs = Date.now();
         const msg = err instanceof Error ? err.message : String(err);
         const online =
           typeof navigator === "undefined" || typeof navigator.onLine !== "boolean"
@@ -1389,9 +1399,14 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       if (!vaultStatus.unlocked || !canRetry || syncStatus.syncing) {
         return;
       }
+      if (shouldDeferBackgroundSyncRetry(lastSyncFailureAtMs, Date.now())) {
+        return;
+      }
       try {
         await syncNow();
+        lastSyncFailureAtMs = 0;
       } catch {
+        lastSyncFailureAtMs = Date.now();
         // Silent catch: offline/error status remains visible in syncStatus via sync:status
       }
     },

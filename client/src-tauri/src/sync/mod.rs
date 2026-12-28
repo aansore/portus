@@ -25,6 +25,9 @@ use crate::{
     storage::VaultStorage,
 };
 
+const SYNC_RETRY_DELAY_SECS: u64 = 30;
+const SYNC_WS_MAX_BACKOFF_SECS: u64 = 120;
+
 #[derive(Default)]
 struct SyncRuntime {
     syncing: bool,
@@ -32,6 +35,7 @@ struct SyncRuntime {
     last_error: Option<String>,
     offline: bool,
     offline_reason: Option<String>,
+    last_failure_at: Option<std::time::Instant>,
     ws_shutdown: Option<watch::Sender<bool>>,
     auto_sync_running: bool,
     auto_sync_pending: bool,
@@ -415,7 +419,17 @@ impl SyncManager {
             }
 
             loop {
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                let cooldown_wait = {
+                    let rt = manager.runtime.read().await;
+                    rt.last_failure_at.and_then(|at| {
+                        Duration::from_secs(SYNC_RETRY_DELAY_SECS).checked_sub(at.elapsed())
+                    })
+                };
+                if let Some(remaining) = cooldown_wait {
+                    tokio::time::sleep(remaining).await;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
                 {
                     let mut rt = manager.runtime.write().await;
                     if !manager.storage.is_unlocked() {
@@ -427,16 +441,21 @@ impl SyncManager {
                 }
 
                 match manager.sync_now(app.clone()).await {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        let mut rt = manager.runtime.write().await;
+                        rt.last_failure_at = None;
+                    }
                     Err(PortusError::SessionRevoked(reason)) => {
                         manager.enter_offline_auth_degraded(&app, reason).await;
                         let mut rt = manager.runtime.write().await;
+                        rt.last_failure_at = Some(std::time::Instant::now());
                         rt.auto_sync_pending = false;
                         rt.auto_sync_running = false;
                         break;
                     }
                     Err(_) => {
                         let mut rt = manager.runtime.write().await;
+                        rt.last_failure_at = Some(std::time::Instant::now());
                         rt.auto_sync_pending = false;
                         rt.auto_sync_running = false;
                         break;
@@ -956,7 +975,7 @@ impl SyncManager {
 
         let manager = self.clone();
         tokio::spawn(async move {
-            let mut backoff_secs = 2u64;
+            let mut backoff_secs = SYNC_RETRY_DELAY_SECS;
             loop {
                 if *rx.borrow() || !manager.storage.is_unlocked() {
                     break;
@@ -985,7 +1004,7 @@ impl SyncManager {
 
                 match connect_async(req).await {
                     Ok((mut ws_stream, _)) => {
-                        backoff_secs = 2;
+                        backoff_secs = SYNC_RETRY_DELAY_SECS;
                         {
                             let mut rt = manager.runtime.write().await;
                             rt.ws_connected = true;
@@ -1133,7 +1152,7 @@ impl SyncManager {
                     _ = rx.changed() => break,
                     _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
                 }
-                backoff_secs = (backoff_secs * 2).min(60);
+                backoff_secs = (backoff_secs * 2).min(SYNC_WS_MAX_BACKOFF_SECS);
             }
         });
     }

@@ -26,7 +26,11 @@ import {
   writeHostGroupsCollapsed,
 } from "../lib/hostGroupsUi";
 import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
-import { getSyncButtonClasses, getSyncButtonState } from "../lib/syncUi";
+import {
+  getSyncButtonClasses,
+  getSyncButtonState,
+  isSyncConnectionError,
+} from "../lib/syncUi";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ConnectionHistory, Host, HostGroup } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -1122,25 +1126,37 @@ export const HostsView: React.FC = () => {
             >
               <Search className="h-4 w-4" />
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (syncStatus.loggedIn || syncStatus.configured) {
-                  void triggerSyncNow();
-                } else {
-                  openMobileSettings("sync");
-                }
-              }}
-              aria-label={t("nav.syncTooltip")}
-              className={`flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95 ${getSyncButtonClasses(
-                getSyncButtonState(syncStatus),
-                "icon"
-              )}`}
-            >
-              <RefreshCw
-                className={`h-4 w-4 ${syncStatus.syncing ? "animate-spin" : ""}`}
-              />
-            </button>
+            {(() => {
+              const syncBtnState = getSyncButtonState(syncStatus);
+              const isError = isSyncConnectionError(syncBtnState);
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (syncStatus.loggedIn || syncStatus.configured) {
+                      void triggerSyncNow();
+                    } else {
+                      openMobileSettings("sync");
+                    }
+                  }}
+                  aria-label={t("nav.syncTooltip")}
+                  className={`flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95 ${getSyncButtonClasses(
+                    syncBtnState,
+                    "icon"
+                  )}`}
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${
+                      syncStatus.syncing
+                        ? isError
+                          ? "animate-spin"
+                          : "animate-spin text-brand"
+                        : ""
+                    }`}
+                  />
+                </button>
+              );
+            })()}
             <button
               type="button"
               onClick={openNewHost}

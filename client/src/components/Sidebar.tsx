@@ -17,7 +17,11 @@ import {
   Users,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import { getSyncButtonClasses, getSyncButtonState } from "../lib/syncUi";
+import {
+  getSyncButtonClasses,
+  getSyncButtonState,
+  isSyncConnectionError,
+} from "../lib/syncUi";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ActiveSection } from "../types";
 import { PortusLogo } from "./PortusLogo";
@@ -215,6 +219,7 @@ export const Sidebar: React.FC = () => {
         {(() => {
           const syncBtnState = getSyncButtonState(syncStatus);
           const isUnconfigured = syncBtnState === "unconfigured";
+          const isError = isSyncConnectionError(syncBtnState);
           return (
             <button
               type="button"
@@ -234,20 +239,37 @@ export const Sidebar: React.FC = () => {
                     ? t("nav.syncTooltip")
                     : t("nav.configureSyncTooltip")
               }
-              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold transition ${getSyncButtonClasses(
-                syncBtnState,
-                "sidebar"
-              )} ${collapsed ? "justify-center px-0" : "justify-between"}`}
+              className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs transition ${
+                isError ? "font-semibold" : "font-medium"
+              } ${getSyncButtonClasses(syncBtnState, "sidebar")} ${
+                collapsed ? "justify-center px-0" : "justify-between"
+              }`}
             >
               <span className="flex items-center gap-2.5">
                 {syncStatus.syncing ? (
-                  <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 shrink-0 animate-spin ${
+                      isError ? "" : "text-brand"
+                    }`}
+                  />
                 ) : syncStatus.offline ? (
-                  <CloudOff className="h-3.5 w-3.5 shrink-0" />
+                  <CloudOff
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isError ? "" : "text-amber-500"
+                    }`}
+                  />
                 ) : syncStatus.loggedIn ? (
-                  <Cloud className="h-3.5 w-3.5 shrink-0" />
+                  <Cloud
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isError ? "" : "text-emerald-500"
+                    }`}
+                  />
                 ) : (
-                  <CloudOff className="h-3.5 w-3.5 shrink-0" />
+                  <CloudOff
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isError ? "" : "text-ink-muted"
+                    }`}
+                  />
                 )}
                 {!collapsed && (
                   <span className="truncate">
@@ -262,12 +284,20 @@ export const Sidebar: React.FC = () => {
                 )}
               </span>
               {!collapsed && (syncStatus.pendingChanges ?? 0) > 0 ? (
-                <span className="rounded-full bg-slate-950/15 px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums text-slate-950">
+                <span
+                  className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                    isError
+                      ? "bg-slate-950/15 font-bold text-slate-950"
+                      : "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                  }`}
+                >
                   {syncStatus.pendingChanges}
                 </span>
               ) : !collapsed && syncStatus.wsConnected && !isUnconfigured ? (
                 <span
-                  className="h-2 w-2 rounded-full bg-emerald-700"
+                  className={`h-2 w-2 rounded-full ${
+                    isError ? "bg-emerald-700" : "bg-emerald-500"
+                  }`}
                   title={t("nav.liveWsConnected")}
                 />
               ) : null}

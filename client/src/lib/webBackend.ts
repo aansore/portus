@@ -340,7 +340,9 @@ let refreshInFlight: Promise<string> | null = null;
 let syncQueue: Promise<unknown> = Promise.resolve();
 let syncWs: WebSocket | null = null;
 let syncWsReconnectTimer: number | null = null;
-let syncWsBackoffMs = 2000;
+const WEB_SYNC_RETRY_DELAY_MS = 30_000;
+const WEB_SYNC_RETRY_MAX_MS = 120_000;
+let syncWsBackoffMs = WEB_SYNC_RETRY_DELAY_MS;
 let syncWsGeneration = 0;
 let syncWsHadConnection = false;
 
@@ -913,7 +915,7 @@ function scheduleSyncWsReconnect(gen: number): void {
     window.clearTimeout(syncWsReconnectTimer);
   }
   const delay = syncWsBackoffMs;
-  syncWsBackoffMs = Math.min(60_000, syncWsBackoffMs * 2);
+  syncWsBackoffMs = Math.min(WEB_SYNC_RETRY_MAX_MS, syncWsBackoffMs * 2);
   syncWsReconnectTimer = window.setTimeout(() => {
     syncWsReconnectTimer = null;
     if (
@@ -950,7 +952,7 @@ async function startSyncWs(): Promise<void> {
       ws.close();
       return;
     }
-    syncWsBackoffMs = 2000;
+    syncWsBackoffMs = WEB_SYNC_RETRY_DELAY_MS;
     state.wsConnected = true;
     emitSyncStatus();
     if (syncWsHadConnection) {
