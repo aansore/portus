@@ -1,0 +1,338 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { getSyncButtonClasses, getSyncButtonState } from "../src/lib/syncUi.ts";
+import {
+  MAX_IMPORT_FILE_BYTES,
+  PORTUS_EXPORT_ENCRYPTED_FORMAT,
+  PORTUS_EXPORT_FORMAT,
+  buildEncryptedExportEnvelope,
+  buildPlaintextExportPayload,
+  buildVaultImportPlan,
+  decryptEncryptedImport,
+  inspectRawImportText,
+  preflightImportPayload,
+} from "../src/lib/vaultPortability.ts";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const clientDir = path.resolve(__dirname, "..");
+const srcDir = path.join(clientDir, "src");
+
+// 1. Android double-back exit & reopen crash fix checks
+const patchSrc = fs.readFileSync(path.join(__dirname, "patch-android-ime.mjs"), "utf8");
+assert.equal(patchSrc.includes('android:launchMode="singleTask"'), true);
+assert.equal(patchSrc.includes("private fun exitToBackground()"), true);
+assert.equal(patchSrc.includes("moveTaskToBack(true)"), true);
+assert.equal(patchSrc.includes("override fun onDestroy()"), true);
+const appSrc = fs.readFileSync(path.join(srcDir, "App.tsx"), "utf8");
+assert.equal(appSrc.includes('if (outcome.action === "exit")'), true);
+assert.equal(appSrc.includes("lastHostsBackAtRef.current = 0;"), true);
+assert.equal(appSrc.includes("state.vaultStatus.lockTimeoutMinutes === 0"), true);
+
+// 2. Offline-first startup chain (local first, background async remote sync)
+const storeSrc = fs.readFileSync(path.join(srcDir, "store/usePortusStore.ts"), "utf8");
+const phaseAIdx = storeSrc.indexOf("loadingData: false,");
+const bgRefreshIdx = storeSrc.indexOf("syncRefreshProfile().catch(() => null)");
+assert.ok(phaseAIdx > 0 && bgRefreshIdx > phaseAIdx, "usePortusStore must finish local loadingData before remote syncRefreshProfile");
+
+const webBackendSrc = fs.readFileSync(path.join(srcDir, "lib/webBackend.ts"), "utf8");
+assert.equal(webBackendSrc.includes("restoreWebSessionAndSyncInBackground"), true);
+assert.equal(webBackendSrc.includes("if (hasOfflineCache) {"), true);
+assert.equal(webBackendSrc.includes("void webSyncNow().catch(() => {"), true);
+assert.equal(webBackendSrc.includes("export async function webVaultImportAtomic("), true);
+
+// 3. HostsView removes sync banner/prompt text; More -> E2EE Sync & SettingsView show status & yellow buttons
+const hostsSrc = fs.readFileSync(path.join(srcDir, "components/HostsView.tsx"), "utf8");
+assert.equal(hostsSrc.includes("OfflineStatusBanner"), false, "HostsView must not import or render OfflineStatusBanner");
+assert.equal(hostsSrc.includes('t("nav.offlineMode")'), false, "HostsView must not render offline sync text prompt");
+assert.equal(hostsSrc.includes('t("nav.e2eeSynced")'), false, "HostsView must not render synced text prompt");
+assert.equal(hostsSrc.includes("getSyncButtonClasses("), true, "HostsView mobile sync button must use yellow syncUi classes");
+
+const mobileMoreSrc = fs.readFileSync(path.join(srcDir, "components/MobileMoreView.tsx"), "utf8");
+assert.equal(mobileMoreSrc.includes('data-testid="more-e2ee-sync-row"'), true);
+assert.equal(mobileMoreSrc.includes("offline.lastSynced"), true);
+assert.equal(mobileMoreSrc.includes("offline.retrySyncBtn"), true);
+assert.equal(mobileMoreSrc.includes("getSyncButtonClasses("), true);
+assert.equal(mobileMoreSrc.includes('data-testid="more-data-portability-row"'), true);
+
+const settingsSrc = fs.readFileSync(path.join(srcDir, "components/SettingsView.tsx"), "utf8");
+assert.equal(settingsSrc.includes("<OfflineStatusBanner compact />"), true);
+assert.equal(settingsSrc.includes("getSyncButtonClasses("), true);
+assert.equal(settingsSrc.includes("<DataPortabilitySection />"), true);
+
+const sidebarSrc = fs.readFileSync(path.join(srcDir, "components/Sidebar.tsx"), "utf8");
+assert.equal(sidebarSrc.includes("getSyncButtonClasses("), true);
+
+// 4. Yellow sync button contrast helper checks
+for (const status of [
+  { configured: true, loggedIn: true, syncing: false, offline: false, lastError: null, pendingChanges: 0 },
+  { configured: true, loggedIn: false, syncing: false, offline: true, offlineReason: "unreachable", lastError: "down", pendingChanges: 2 },
+  { configured: true, loggedIn: true, syncing: true, offline: false, lastError: null, pendingChanges: 1 },
+  { configured: true, loggedIn: true, syncing: false, offline: false, lastError: "timeout", pendingChanges: 0 },
+]) {
+  const st = getSyncButtonState(status);
+  const solid = getSyncButtonClasses(st, "solid");
+  assert.equal(solid.includes("bg-amber-400"), true);
+  assert.equal(solid.includes("text-slate-950"), true);
+  assert.equal(solid.includes("dark:bg-amber-400"), true);
+  assert.equal(solid.includes("dark:text-slate-950"), true);
+}
+assert.equal(getSyncButtonState({ configured: false, loggedIn: false, syncing: false }), "unconfigured");
+
+// 5. Data Portability engine checks
+const now = "2026-12-28T00:00:00.000Z";
+const sampleSettings = {
+  theme: "tokyo-night",
+  fontFamily: '"JetBrains Mono", monospace',
+  fontSize: 15,
+  copyOnSelect: true,
+  scrollback: 10000,
+  customServerUrl: "https://private-should-never-export.example",
+  autoCheckUpdates: false,
+  virtualKeyboardKeys: ["Esc", "Tab"],
+  language: "zh",
+  cursorStyle: "bar",
+  uiTheme: "dark",
+};
+
+const sampleVault = {
+  groups: [
+    { id: "g1", name: "Production", parentId: null, icon: null, color: "#22c55e", createdAt: now, updatedAt: now },
+  ],
+  hosts: [
+    {
+      id: "h1",
+      name: "app-01",
+      hostname: "10.0.1.10",
+      port: 22,
+      username: "deploy",
+      groupId: "g1",
+      tags: ["prod", "web"],
+      pinned: true,
+      protocol: "ssh",
+      authType: "password",
+      password: "SUPER_SECRET_PASSWORD",
+      keyId: "k1",
+      certificate: "CERT_BODY",
+      jumpHostId: null,
+      proxyType: "socks5",
+      proxyHost: "127.0.0.1",
+      proxyPort: 1080,
+      proxyUsername: "proxyuser",
+      proxyPassword: "SECRET_PROXY_PASSWORD",
+      agentForwarding: false,
+      keepaliveIntervalSecs: 30,
+      autoReconnect: true,
+      notes: "Primary app node",
+      icon: "ubuntu",
+      createdAt: now,
+      updatedAt: now,
+    },
+  ],
+  keys: [
+    {
+      id: "k1",
+      name: "deploy-key",
+      keyType: "ed25519",
+      publicKey: "ssh-ed25519 AAAA...",
+      privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----SECRET",
+      passphrase: "KEY_PASS",
+      certificate: null,
+      fingerprint: "SHA256:abc123",
+      createdAt: now,
+      updatedAt: now,
+    },
+  ],
+  snippets: [
+    {
+      id: "s1",
+      name: "Disk Usage",
+      groupName: "Ops",
+      command: "df -h",
+      description: "Check disk",
+      variables: [],
+      createdAt: now,
+      updatedAt: now,
+    },
+  ],
+  tunnels: [
+    {
+      id: "t1",
+      name: "DB Local",
+      hostId: "h1",
+      forwardType: "local",
+      bindAddress: "127.0.0.1",
+      bindPort: 15432,
+      targetHost: "127.0.0.1",
+      targetPort: 5432,
+      autoStart: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ],
+  settings: sampleSettings,
+};
+
+// 5a. Plaintext export ALWAYS strips secrets and customServerUrl, with valid SHA-256 checksum
+const plain = buildPlaintextExportPayload({
+  vault: sampleVault,
+  appVersion: "0.3.5",
+  includeSecrets: true, // MUST still be stripped in plaintext!
+});
+assert.equal(plain.format, PORTUS_EXPORT_FORMAT);
+assert.equal(plain.schemaVersion, 1);
+assert.equal(plain.includesSecrets, false);
+assert.equal(plain.data.sshKeys.length, 0);
+assert.equal(plain.data.hosts[0].password, null);
+assert.equal(plain.data.hosts[0].proxyPassword, null);
+assert.equal(plain.data.hosts[0].certificate, null);
+assert.equal(plain.data.hosts[0].keyId, null);
+assert.equal("customServerUrl" in plain.data.settings, false);
+assert.equal(plain.excludedSecrets.sshKeysOmitted, 1);
+assert.equal(plain.excludedSecrets.hostPasswordsOmitted, 1);
+assert.equal(plain.excludedSecrets.proxyPasswordsOmitted, 1);
+assert.equal(plain.excludedSecrets.certificatesOmitted, 1);
+const plainJson = JSON.stringify(plain);
+assert.equal(plainJson.includes("SUPER_SECRET_PASSWORD"), false);
+assert.equal(plainJson.includes("SECRET_PROXY_PASSWORD"), false);
+assert.equal(plainJson.includes("OPENSSH PRIVATE KEY"), false);
+assert.equal(plainJson.includes("private-should-never-export"), false);
+
+// 5b. Preflight inspection & tampered checksum rejection
+const inspectedPlain = inspectRawImportText(plainJson);
+assert.equal(inspectedPlain.kind, "plaintext");
+const emptyVault = {
+  hosts: [],
+  groups: [],
+  keys: [],
+  snippets: [],
+  tunnels: [],
+  settings: { ...sampleSettings, customServerUrl: "https://keep-local.example" },
+};
+const preflightOk = preflightImportPayload(inspectedPlain.payload, emptyVault, false);
+assert.equal(preflightOk.valid, true);
+assert.equal(preflightOk.checksumValid, true);
+assert.equal(preflightOk.counts.hosts.added, 1);
+assert.equal(preflightOk.counts.groups.added, 1);
+assert.equal(preflightOk.tagsCount, 2);
+
+const tampered = structuredClone(plain);
+tampered.data.hosts[0].hostname = "evil.example";
+const preflightTampered = preflightImportPayload(tampered, emptyVault, false);
+assert.equal(preflightTampered.valid, false);
+assert.equal(preflightTampered.checksumValid, false);
+
+// 5c. Oversized file rejection
+assert.throws(
+  () => inspectRawImportText("{}", MAX_IMPORT_FILE_BYTES + 1),
+  /MB limit/
+);
+
+// 5d. Encrypted package round-trip (with fast test KDF params), wrong passphrase rejection, opt-in secrets
+const fastKdf = { memory_kib: 1024, iterations: 1, parallelism: 1 };
+const envelope = await buildEncryptedExportEnvelope(
+  { vault: sampleVault, appVersion: "0.3.5", includeSecrets: true },
+  "correct-horse-battery",
+  fastKdf
+);
+assert.equal(envelope.format, PORTUS_EXPORT_ENCRYPTED_FORMAT);
+assert.equal(envelope.encrypted, true);
+assert.equal(envelope.includesSecrets, true);
+const encJson = JSON.stringify(envelope);
+assert.equal(encJson.includes("SUPER_SECRET_PASSWORD"), false);
+assert.equal(encJson.includes("10.0.1.10"), false);
+
+const inspectedEnc = inspectRawImportText(encJson);
+assert.equal(inspectedEnc.kind, "encrypted_locked");
+await assert.rejects(
+  () => decryptEncryptedImport(inspectedEnc.envelope, "wrong-passphrase"),
+  /Incorrect passphrase/
+);
+const decrypted = await decryptEncryptedImport(inspectedEnc.envelope, "correct-horse-battery");
+assert.equal(decrypted.includesSecrets, true);
+assert.equal(decrypted.data.sshKeys.length, 1);
+assert.equal(decrypted.data.hosts[0].password, "SUPER_SECRET_PASSWORD");
+const preflightEnc = preflightImportPayload(decrypted, emptyVault, true);
+assert.equal(preflightEnc.valid, true);
+assert.equal(preflightEnc.counts.sshKeys.added, 1);
+
+// 5e. Conflict strategies (skip / overwrite / merge) & local secret preservation
+const localConflictVault = {
+  ...sampleVault,
+  groups: [
+    { id: "local-g1", name: "production", parentId: null, icon: "server", color: null, createdAt: now, updatedAt: now },
+  ],
+  hosts: [
+    {
+      ...sampleVault.hosts[0],
+      id: "local-h1",
+      groupId: "local-g1",
+      tags: ["prod", "existing-tag"],
+      notes: "",
+      pinned: false,
+      password: "KEEP_LOCAL_PASSWORD",
+      proxyPassword: "KEEP_LOCAL_PROXY_PASSWORD",
+      keyId: "local-k1",
+      certificate: "KEEP_LOCAL_CERT",
+    },
+  ],
+};
+const incomingForMerge = buildPlaintextExportPayload({
+  vault: {
+    ...sampleVault,
+    hosts: [{ ...sampleVault.hosts[0], tags: ["prod", "imported-tag"], pinned: true }],
+  },
+  appVersion: "0.3.5",
+});
+
+const skipPlan = buildVaultImportPlan(incomingForMerge, localConflictVault, "skip");
+assert.equal(skipPlan.summary.groupsSkipped, 1);
+assert.equal(skipPlan.summary.hostsSkipped, 1);
+assert.equal(skipPlan.bundle.hosts.length, 0);
+
+const overwritePlan = buildVaultImportPlan(incomingForMerge, localConflictVault, "overwrite", {
+  applySettings: true,
+});
+assert.equal(overwritePlan.summary.hostsUpdated, 1);
+assert.equal(overwritePlan.bundle.hosts[0].id, "local-h1");
+assert.equal(overwritePlan.bundle.hosts[0].groupId, "local-g1");
+assert.equal(overwritePlan.bundle.hosts[0].password, "KEEP_LOCAL_PASSWORD");
+assert.equal(overwritePlan.bundle.hosts[0].proxyPassword, "KEEP_LOCAL_PROXY_PASSWORD");
+assert.equal(overwritePlan.bundle.hosts[0].keyId, "local-k1");
+assert.equal(overwritePlan.bundle.hosts[0].certificate, "KEEP_LOCAL_CERT");
+assert.equal(overwritePlan.bundle.settings.customServerUrl, sampleSettings.customServerUrl);
+
+const mergePlan = buildVaultImportPlan(incomingForMerge, localConflictVault, "merge");
+assert.equal(mergePlan.summary.hostsUpdated, 1);
+assert.deepEqual(
+  mergePlan.bundle.hosts[0].tags.sort(),
+  ["existing-tag", "imported-tag", "prod"]
+);
+assert.equal(mergePlan.bundle.hosts[0].notes, "Primary app node");
+assert.equal(mergePlan.bundle.hosts[0].pinned, true);
+assert.equal(mergePlan.bundle.hosts[0].password, "KEEP_LOCAL_PASSWORD");
+
+// 6. Rust atomic import & save command registration
+const rustStorageSrc = fs.readFileSync(path.join(clientDir, "src-tauri/src/storage/mod.rs"), "utf8");
+const rustLibSrc = fs.readFileSync(path.join(clientDir, "src-tauri/src/lib.rs"), "utf8");
+assert.equal(rustStorageSrc.includes("pub fn vault_import_atomic"), true);
+assert.equal(rustStorageSrc.includes("unchecked_transaction"), true);
+assert.equal(rustLibSrc.includes("commands::vault_import_atomic"), true);
+assert.equal(rustLibSrc.includes("commands::vault_export_save_file"), true);
+
+// 7. Version 0.3.5 consistency across manifests & UI fallbacks
+const pkg = JSON.parse(fs.readFileSync(path.join(clientDir, "package.json"), "utf8"));
+const tauriConf = JSON.parse(fs.readFileSync(path.join(clientDir, "src-tauri/tauri.conf.json"), "utf8"));
+const cargoToml = fs.readFileSync(path.join(clientDir, "src-tauri/Cargo.toml"), "utf8");
+assert.equal(pkg.version, "0.3.5");
+assert.equal(tauriConf.version, "0.3.5");
+assert.equal(cargoToml.includes('version = "0.3.5"'), true);
+assert.equal(webBackendSrc.includes('const APP_VERSION = "0.3.5";'), true);
+assert.equal(sidebarSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
+assert.equal(hostsSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
+assert.equal(settingsSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
+assert.equal(mobileMoreSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
+
+console.log("v0.3.5 Android reopen crash fix, offline-first startup, More E2EE Sync status, yellow sync buttons, data import/export & rollback, and version consistency checks passed.");

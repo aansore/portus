@@ -145,6 +145,8 @@ pub fn run() {
             // Settings / Updater / Platform
             commands::settings_get,
             commands::settings_save,
+            commands::vault_import_atomic,
+            commands::vault_export_save_file,
             commands::app_save_server_url,
             commands::updater_check,
             commands::updater_download_and_install,

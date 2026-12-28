@@ -102,10 +102,21 @@ if (/android:windowSoftInputMode="[^"]*"/.test(activityTag)) {
     '\n            android:windowSoftInputMode="adjustResize">'
   );
 }
+if (/android:launchMode="[^"]*"/.test(activityTag)) {
+  activityTag = activityTag.replace(
+    /android:launchMode="[^"]*"/,
+    'android:launchMode="singleTask"'
+  );
+} else {
+  activityTag = activityTag.replace(
+    ">",
+    '\n            android:launchMode="singleTask">'
+  );
+}
 manifest = manifest.replace(match[0], activityTag);
 fs.writeFileSync(manifestPath, manifest, "utf8");
 console.log(
-  `Patched ${manifestPath} with storage permissions, requestLegacyExternalStorage, and adjustResize`
+  `Patched ${manifestPath} with storage permissions, requestLegacyExternalStorage, adjustResize, and singleTask`
 );
 
 // 2. Locate MainActivity.kt recursively
@@ -190,10 +201,11 @@ class MainActivity : TauriActivity() {
 
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
+        if (isFinishing || isDestroyed) return
         val contentView = findViewById<View>(android.R.id.content)
         val wv = attachedWebView ?: contentView?.let { findWebView(it) }
         if (wv == null) {
-          finish()
+          exitToBackground()
           return
         }
         wv.evaluateJavascript(
@@ -201,7 +213,7 @@ class MainActivity : TauriActivity() {
         ) { result ->
           val cleaned = result?.trim()?.trim('"') ?: "exit"
           if (cleaned == "exit") {
-            runOnUiThread { finish() }
+            runOnUiThread { exitToBackground() }
           }
         }
       }
@@ -273,6 +285,27 @@ class MainActivity : TauriActivity() {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) {
       applySystemBars(lastIsDark, lastBgHex)
+    }
+  }
+
+  override fun onDestroy() {
+    attachedWebView = null
+    super.onDestroy()
+  }
+
+  private fun exitToBackground() {
+    if (isFinishing || isDestroyed) return
+    if (!moveTaskToBack(true)) {
+      val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+        addCategory(Intent.CATEGORY_HOME)
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+      }
+      try {
+        startActivity(homeIntent)
+      } catch (_: Throwable) {
+        // Do not call finish(): destroying TauriActivity/WryActivity tears down Tao's
+        // process-global event loop and triggers libhwui destroyed-mutex SIGABRT on reopen.
+      }
     }
   }
 

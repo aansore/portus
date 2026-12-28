@@ -4,6 +4,7 @@ import {
   Clock,
   Cloud,
   CloudOff,
+  FileJson,
   Globe,
   KeyRound,
   Lock,
@@ -18,6 +19,7 @@ import {
   Users,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { getSyncButtonClasses, getSyncButtonState } from "../lib/syncUi";
 import { usePortusStore } from "../store/usePortusStore";
 import type { UiThemeMode } from "../types";
 import { PortusLogo } from "./PortusLogo";
@@ -324,63 +326,159 @@ export const MobileMoreView: React.FC = () => {
 
             <div className="mx-4 border-t border-line" />
 
-            <div className="flex w-full items-center gap-3 px-4 py-3.5">
-              <button
-                type="button"
-                onClick={() => navigateSub(() => openMobileSettings("sync"))}
-                className="flex min-w-0 flex-1 items-center gap-3 text-left transition hover:opacity-85"
-              >
-                <span
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                    syncStatus.loggedIn
-                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                      : "bg-surface-muted text-ink-muted"
-                  }`}
+            {(() => {
+              const syncBtnState = getSyncButtonState(syncStatus);
+              const isOffline = Boolean(
+                syncStatus.offline || syncStatus.offlineReason === "auth_failed"
+              );
+              const pendingChanges = syncStatus.pendingChanges ?? 0;
+              const reasonText =
+                syncStatus.offlineReason === "timeout"
+                  ? t("offline.reasonTimeout")
+                  : syncStatus.offlineReason === "auth_failed"
+                    ? t("offline.reasonAuthFailed")
+                    : syncStatus.offlineReason === "network_offline"
+                      ? t("offline.reasonNetworkOffline")
+                      : syncStatus.offlineReason === "unreachable"
+                        ? t("offline.reasonUnreachable")
+                        : null;
+              const lastSyncText = syncStatus.lastSyncedAt
+                ? t("offline.lastSynced", {
+                    time: new Date(syncStatus.lastSyncedAt).toLocaleString(),
+                  })
+                : t("offline.neverSynced");
+              const errorText = syncStatus.lastError?.trim() || reasonText;
+              const canRetry = Boolean(
+                syncStatus.loggedIn || syncStatus.configured
+              );
+
+              return (
+                <div
+                  data-testid="more-e2ee-sync-row"
+                  className="flex w-full items-start gap-3 px-4 py-3.5"
                 >
-                  {syncStatus.loggedIn ? (
-                    <Cloud className="h-[18px] w-[18px]" />
-                  ) : (
-                    <CloudOff className="h-[18px] w-[18px]" />
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => navigateSub(() => openMobileSettings("sync"))}
+                    className="flex min-w-0 flex-1 items-start gap-3 text-left transition hover:opacity-85"
+                  >
+                    <span
+                      className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        isOffline
+                          ? "bg-amber-400/25 text-amber-700 dark:text-amber-300"
+                          : syncStatus.loggedIn
+                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                            : "bg-surface-muted text-ink-muted"
+                      }`}
+                    >
+                      {isOffline || !syncStatus.loggedIn ? (
+                        <CloudOff className="h-[18px] w-[18px]" />
+                      ) : (
+                        <Cloud className="h-[18px] w-[18px]" />
+                      )}
+                    </span>
+                    <span className="min-w-0 flex-1 space-y-0.5">
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[15px] font-semibold text-ink">
+                          {t("more.e2eeSync")}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            isOffline
+                              ? "bg-amber-400/25 text-amber-900 dark:text-amber-200"
+                              : syncStatus.syncing
+                                ? "bg-amber-400/25 text-amber-900 dark:text-amber-200"
+                                : syncStatus.loggedIn
+                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                  : "bg-surface-muted text-ink-muted"
+                          }`}
+                        >
+                          {syncStatus.syncing
+                            ? t("nav.syncing")
+                            : isOffline
+                              ? t("offline.badge")
+                              : syncStatus.loggedIn
+                                ? t("nav.e2eeSynced")
+                                : t("nav.localOnly")}
+                        </span>
+                        {pendingChanges > 0 && (
+                          <span className="rounded-full bg-amber-400/25 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-amber-900 dark:text-amber-200">
+                            {t("offline.pendingChanges", {
+                              count: pendingChanges,
+                            })}
+                          </span>
+                        )}
+                      </span>
+                      <span className="block truncate text-xs text-ink-muted">
+                        {canRetry
+                          ? `${syncStatus.email ? `${syncStatus.email} · ` : ""}${lastSyncText}`
+                          : t("more.e2eeSyncDesc")}
+                      </span>
+                      {(isOffline || syncStatus.lastError) && errorText && (
+                        <span className="block break-words text-[11px] leading-snug text-amber-800 dark:text-amber-200">
+                          {errorText}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  <div className="mt-0.5 flex shrink-0 items-center gap-1">
+                    {canRetry && (
+                      <button
+                        type="button"
+                        disabled={syncStatus.syncing}
+                        onClick={() => void triggerSyncNow()}
+                        title={
+                          isOffline ? t("offline.retrySyncBtn") : t("more.syncNow")
+                        }
+                        aria-label={
+                          isOffline ? t("offline.retrySyncBtn") : t("more.syncNow")
+                        }
+                        className={`flex h-8 w-8 items-center justify-center rounded-full transition ${getSyncButtonClasses(
+                          syncBtnState,
+                          "icon"
+                        )}`}
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            syncStatus.syncing ? "animate-spin" : ""
+                          }`}
+                        />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => navigateSub(() => openMobileSettings("sync"))}
+                      aria-label={t("more.e2eeSync")}
+                      className="shrink-0 p-1 text-ink-muted hover:text-ink"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="mx-4 border-t border-line" />
+
+            <button
+              type="button"
+              onClick={() => navigateSub(() => openMobileSettings("data"))}
+              data-testid="more-data-portability-row"
+              className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-surface-hover active:bg-surface-hover"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-500/15 text-teal-600 dark:text-teal-300">
+                <FileJson className="h-[18px] w-[18px]" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-semibold text-ink">
+                  {t("more.dataPortability")}
                 </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-semibold text-ink">
-                    {t("more.e2eeSync")}
-                  </span>
-                  <span className="block truncate text-xs text-ink-muted">
-                    {syncStatus.syncing
-                      ? t("nav.syncing")
-                      : syncStatus.loggedIn
-                        ? syncStatus.email || t("nav.e2eeSynced")
-                        : t("more.e2eeSyncDesc")}
-                  </span>
+                <span className="block text-xs text-ink-muted">
+                  {t("more.dataPortabilityDesc")}
                 </span>
-              </button>
-              {syncStatus.loggedIn && (
-                <button
-                  type="button"
-                  disabled={syncStatus.syncing}
-                  onClick={() => void triggerSyncNow()}
-                  title={t("more.syncNow")}
-                  aria-label={t("more.syncNow")}
-                  className="shrink-0 rounded-full border border-line bg-surface-muted p-2 text-ink-secondary transition hover:bg-surface-hover hover:text-ink disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${
-                      syncStatus.syncing ? "animate-spin text-brand" : ""
-                    }`}
-                  />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => navigateSub(() => openMobileSettings("sync"))}
-                aria-label={t("more.e2eeSync")}
-                className="shrink-0 p-1 text-ink-muted hover:text-ink"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted" />
+            </button>
 
             <div className="mx-4 border-t border-line" />
 
@@ -395,7 +493,7 @@ export const MobileMoreView: React.FC = () => {
                   {t("more.updatesAbout")}
                 </span>
                 <span className="block font-mono text-xs text-ink-muted">
-                  Portus v{platform?.appVersion ?? "0.3.4"}
+                  Portus v{platform?.appVersion ?? "0.3.5"}
                 </span>
               </span>
               <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-semibold text-ink-secondary">

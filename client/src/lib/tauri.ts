@@ -67,6 +67,7 @@ import {
   webTunnelStop,
   webUpdaterCheck,
   webVaultLock,
+  webVaultImportAtomic,
   webVaultSetLockTimeout,
   webVaultStatus,
   webVaultTouchActivity,
@@ -105,6 +106,8 @@ import type {
   TunnelStatsEvent,
   UpdateInfo,
   UpdaterProgressEvent,
+  VaultImportBundle,
+  VaultImportReport,
   VaultStatus,
 } from "../types";
 
@@ -960,6 +963,24 @@ export function settingsSave(settings: AppSettings): Promise<AppSettings> {
   return invokeCmd("settings_save", { settings }, () =>
     webSettingsSave(settings)
   );
+}
+
+export function vaultImportAtomic(
+  bundle: VaultImportBundle
+): Promise<VaultImportReport> {
+  return invokeCmd("vault_import_atomic", { bundle }, () =>
+    webVaultImportAtomic(bundle)
+  );
+}
+
+export function vaultExportSaveFile(
+  filename: string,
+  content: string
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return Promise.resolve(null);
+  }
+  return tauriInvoke<string>("vault_export_save_file", { filename, content });
 }
 
 export function appSaveServerUrl(serverUrl: string): Promise<void> {

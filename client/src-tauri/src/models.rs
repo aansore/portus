@@ -398,6 +398,34 @@ pub struct PlatformInfo {
     pub app_version: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultImportBundle {
+    #[serde(default)]
+    pub groups: Vec<HostGroup>,
+    #[serde(default)]
+    pub hosts: Vec<Host>,
+    #[serde(default)]
+    pub keys: Vec<SshKey>,
+    #[serde(default)]
+    pub snippets: Vec<Snippet>,
+    #[serde(default)]
+    pub tunnels: Vec<PortForwardRule>,
+    #[serde(default)]
+    pub settings: Option<AppSettings>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultImportReport {
+    pub groups_written: usize,
+    pub hosts_written: usize,
+    pub keys_written: usize,
+    pub snippets_written: usize,
+    pub tunnels_written: usize,
+    pub settings_applied: bool,
+}
+
 // ============================================================================
 // Contract B Events (camelCase)
 // ============================================================================

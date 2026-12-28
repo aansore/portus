@@ -184,6 +184,16 @@ export const App: React.FC = () => {
         });
         return "handled";
       }
+      if (outcome.action === "exit") {
+        lastHostsBackAtRef.current = 0;
+        if (
+          state.vaultStatus.unlocked &&
+          state.vaultStatus.lockTimeoutMinutes === 0
+        ) {
+          void state.lockVault();
+        }
+        return "exit";
+      }
       return "exit";
     };
 

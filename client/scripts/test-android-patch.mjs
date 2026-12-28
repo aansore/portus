@@ -157,11 +157,24 @@ try {
   // v0.3.3: editable inputs & terminal must keep native WebView long-press enabled
   assert.doesNotMatch(activityOnce, /isLongClickable\s*=\s*false/);
   assert.doesNotMatch(activityOnce, /setOnLongClickListener\s*\{\s*true\s*\}/);
+  assert.match(manifestOnce, /android:launchMode="singleTask"/);
   assert.match(activityOnce, /OnBackPressedCallback/);
   assert.match(activityOnce, /__PORTUS_HANDLE_BACK__/);
+  assert.match(activityOnce, /private fun exitToBackground\(\)/);
+  assert.match(activityOnce, /moveTaskToBack\(true\)/);
+  assert.match(activityOnce, /override fun onDestroy\(\)/);
+  const backCallbackMatch = activityOnce.match(
+    /onBackPressedDispatcher\.addCallback[\s\S]*?\n    \}\)/
+  );
+  assert.ok(backCallbackMatch, "Expected OnBackPressedCallback block in MainActivity.kt");
+  assert.doesNotMatch(
+    backCallbackMatch[0],
+    /\bfinish\s*\(/,
+    "OnBackPressedCallback must NOT call finish() (triggers libhwui destroyed-mutex SIGABRT on reopen)"
+  );
   assert.match(activityOnce, /displayCutout/);
 
-  console.log("Android patch idempotency, XML validity, white adaptive icon, Kotlin raw string JSON, immersive status bar, safe insets, restored long-press, back handler, and storage bridge checks passed.");
+  console.log("Android patch idempotency, XML validity, white adaptive icon, Kotlin raw string JSON, immersive status bar, safe insets, restored long-press, safe background back handler, singleTask launchMode, and storage bridge checks passed.");
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }

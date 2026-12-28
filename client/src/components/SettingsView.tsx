@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import type { UpdaterController } from "../hooks/useUpdater";
 import { useI18n } from "../i18n";
+import { DataPortabilitySection } from "./DataPortabilitySection";
 import { OfflineStatusBanner } from "./OfflineStatusBanner";
 import { PortusLogo } from "./PortusLogo";
 import {
@@ -34,6 +35,7 @@ import {
   syncLogout,
   syncRevokeDevice,
 } from "../lib/tauri";
+import { getSyncButtonClasses, getSyncButtonState } from "../lib/syncUi";
 import { normalizeCursorStyle, normalizeUiThemeMode } from "../lib/theme";
 import {
   MAX_TERMINAL_FONT_SIZE,
@@ -405,6 +407,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     mobileSettingsFocus === "all";
   const showSessionAutoLock = !isMobile || mobileSettingsFocus === "session";
   const showSyncSection = !isMobile || mobileSettingsFocus === "sync";
+  const showDataPortability = !isMobile || mobileSettingsFocus === "data";
   const showChangePassword = isMobile
     ? mobileSettingsFocus === "password"
     : syncStatus.loggedIn;
@@ -417,11 +420,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
       ? t("settings.sessionTitle")
       : mobileSettingsFocus === "sync"
         ? t("more.e2eeSync")
-        : mobileSettingsFocus === "password"
-          ? t("settings.changePwTitle")
-          : mobileSettingsFocus === "about"
-            ? t("more.updatesAbout")
-            : t("more.terminalAppearance")
+        : mobileSettingsFocus === "data"
+          ? t("data.title")
+          : mobileSettingsFocus === "password"
+            ? t("settings.changePwTitle")
+            : mobileSettingsFocus === "about"
+              ? t("more.updatesAbout")
+              : t("more.terminalAppearance")
     : t("settings.title");
 
   return (
@@ -1057,42 +1062,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
               <Cloud className="h-4 w-4 text-emerald-500" />
               <span>{t("settings.syncTitle")}</span>
             </div>
-            {syncStatus.loggedIn && (
+            {(syncStatus.loggedIn || syncStatus.configured) && (
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={syncStatus.syncing}
                   onClick={() => void triggerSyncNow()}
-                  className="flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
+                  className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${getSyncButtonClasses(
+                    getSyncButtonState(syncStatus),
+                    "solid"
+                  )}`}
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${
                       syncStatus.syncing ? "animate-spin" : ""
                     }`}
                   />
-                  <span>{t("settings.syncNow")}</span>
+                  <span>
+                    {syncStatus.syncing
+                      ? t("nav.syncing")
+                      : syncStatus.offline
+                        ? t("offline.retrySyncBtn")
+                        : t("settings.syncNow")}
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleLogout()}
-                  className="flex items-center gap-1 rounded-full border border-line-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-surface-hover"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span>{t("settings.signOut")}</span>
-                </button>
+                {syncStatus.loggedIn && (
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    className="flex items-center gap-1 rounded-full border border-line-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-surface-hover"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>{t("settings.signOut")}</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
 
           <OfflineStatusBanner compact />
 
-          {syncStatus.loggedIn ? (
+          {(syncStatus.loggedIn || syncStatus.configured) && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-3 rounded-xl border border-line bg-surface-muted/60 p-3.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <span className="text-ink-muted">{t("settings.account")}</span>
                   <div className="mt-0.5 flex items-center gap-2 font-semibold text-ink">
-                    <span className="truncate">{syncStatus.email}</span>
+                    <span className="truncate">
+                      {syncStatus.email || t("nav.localOnly")}
+                    </span>
                     {syncStatus.role && (
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
@@ -1109,7 +1127,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 <div>
                   <span className="text-ink-muted">{t("settings.server")}</span>
                   <div className="mt-0.5 truncate font-mono text-ink-secondary">
-                    {syncStatus.serverUrl}
+                    {syncStatus.serverUrl || "—"}
                   </div>
                 </div>
                 <div>
@@ -1118,14 +1136,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     #{syncStatus.serverCursor} •{" "}
                     <span
                       className={
-                        syncStatus.wsConnected
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : "text-amber-600 dark:text-amber-400"
+                        syncStatus.offline
+                          ? "text-amber-600 dark:text-amber-300"
+                          : syncStatus.wsConnected
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-amber-600 dark:text-amber-400"
                       }
                     >
-                      {syncStatus.wsConnected
-                        ? t("settings.wsConnected")
-                        : t("settings.polling")}
+                      {syncStatus.offline
+                        ? t("offline.badge")
+                        : syncStatus.wsConnected
+                          ? t("settings.wsConnected")
+                          : t("settings.polling")}
                     </span>
                   </div>
                 </div>
@@ -1145,8 +1167,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                   </div>
                 </div>
               </div>
+              {syncStatus.lastError && !syncStatus.offline && (
+                <div className="break-words rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+                  {t("offline.failureDetail", { reason: syncStatus.lastError })}
+                </div>
+              )}
             </div>
-          ) : (
+          )}
+
+          {!syncStatus.loggedIn && (
             <form onSubmit={handleSyncAuth} className="space-y-3">
               {isTauri && (
                 <div className="space-y-2">
@@ -1227,6 +1256,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
         </section>
         )}
 
+        {/* Cross-platform Data Import & Export */}
+        {showDataPortability && <DataPortabilitySection />}
+
         {/* Custom Updater & About */}
         {showAboutSection && (
           <section className="liquid-glass-card space-y-4 rounded-3xl p-5">
@@ -1238,7 +1270,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 </span>
               </div>
               <div className="rounded-full border border-line bg-surface-muted px-3 py-1 font-mono text-[11px] font-medium text-ink-secondary">
-                v{platform?.appVersion ?? "0.3.4"} •{" "}
+                v{platform?.appVersion ?? "0.3.5"} •{" "}
                 {platform?.os ?? (isTauri ? "desktop" : "web")} (
                 {platform?.arch ?? (isTauri ? "x86_64" : "browser")})
               </div>

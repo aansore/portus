@@ -648,6 +648,7 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     refreshAllData: async () => {
       set({ loadingData: true });
       try {
+        // Phase A: Load local offline vault / cache immediately for instant startup.
         const [
           hosts,
           groups,
@@ -670,18 +671,9 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           fetchSyncStatus().catch(() => get().syncStatus),
         ]);
 
-        const sStatus = rawSyncStatus.loggedIn
-          ? await syncRefreshProfile().catch(() => rawSyncStatus)
-          : rawSyncStatus;
-
         const tunnelStatsMap: Record<string, TunnelStats> = {};
         for (const st of tunnelStatsArr) {
           tunnelStatsMap[st.ruleId] = st;
-        }
-
-        let devices: SyncDevice[] = [];
-        if (sStatus.loggedIn) {
-          devices = await syncListDevices().catch(() => []);
         }
 
         const currentSettings = get().settings;
@@ -726,15 +718,45 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           tunnelStats: tunnelStatsMap,
           history,
           settings: mergedSettings,
-          syncStatus: sStatus,
-          devices,
+          syncStatus: rawSyncStatus,
           activeSection:
-            state.activeSection === "admin" && sStatus.role !== "admin"
+            state.activeSection === "admin" && rawSyncStatus.role !== "admin"
               ? "hosts"
               : state.activeSection,
           loadingData: false,
           settingsLoaded: true,
         }));
+
+        // Phase B: Non-blocking background profile/device refresh & incremental sync.
+        if (rawSyncStatus.loggedIn || rawSyncStatus.configured) {
+          void (async () => {
+            if (rawSyncStatus.loggedIn) {
+              const [updatedStatus, devices] = await Promise.all([
+                syncRefreshProfile().catch(() => null),
+                syncListDevices().catch(() => null),
+              ]);
+              if (!get().vaultStatus.unlocked) return;
+              set((state) => {
+                const nextStatus = updatedStatus ?? state.syncStatus;
+                return {
+                  syncStatus: nextStatus,
+                  ...(devices ? { devices } : {}),
+                  activeSection:
+                    state.activeSection === "admin" && nextStatus.role !== "admin"
+                      ? "hosts"
+                      : state.activeSection,
+                };
+              });
+            }
+            if (
+              get().vaultStatus.unlocked &&
+              rawSyncStatus.offlineReason !== "auth_failed" &&
+              !get().syncStatus.syncing
+            ) {
+              await get().backgroundSync();
+            }
+          })();
+        }
       } catch (err) {
         set({ loadingData: false, settingsLoaded: true });
         get().pushToast({

@@ -9,7 +9,8 @@ use crate::{
         AppSettings, ConnectionHistory, Host, HostGroup, KeyDeployResult, PlatformInfo,
         PortForwardRule, ServerHealth, SftpListResult, SftpOpenResult, Snippet,
         SnippetExecHostResult, SshConfigImportResult, SshKey, SyncDevice, SyncResult, SyncStatus,
-        TerminalSessionInfo, TunnelStats, UpdateInfo, VaultStatus,
+        TerminalSessionInfo, TunnelStats, UpdateInfo, VaultImportBundle, VaultImportReport,
+        VaultStatus,
     },
     mosh, pty,
     sftp::SftpManager,
@@ -817,6 +818,66 @@ pub async fn settings_save(
         let _ = state.storage.save_server_url(&settings.custom_server_url);
     }
     state.storage.settings_save(settings)
+}
+
+#[tauri::command]
+pub async fn vault_import_atomic(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    bundle: VaultImportBundle,
+) -> Result<VaultImportReport> {
+    let report = state.storage.vault_import_atomic(bundle)?;
+    if report.groups_written > 0
+        || report.hosts_written > 0
+        || report.keys_written > 0
+        || report.snippets_written > 0
+        || report.tunnels_written > 0
+    {
+        state.sync.schedule_auto_sync(app);
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn vault_export_save_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    filename: String,
+    content: String,
+) -> Result<String> {
+    let safe_name = std::path::Path::new(&filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && !s.contains(".."))
+        .unwrap_or_else(|| "portus-export.json".to_string());
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    #[cfg(target_os = "android")]
+    {
+        candidates.push(PathBuf::from("/storage/emulated/0/Download"));
+    }
+    if let Ok(dl) = app.path().download_dir() {
+        candidates.push(dl);
+    }
+    candidates.push(state.storage.data_dir().join("exports"));
+
+    let mut last_err: Option<std::io::Error> = None;
+    for dir in candidates {
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            last_err = Some(err);
+            continue;
+        }
+        let target = dir.join(&safe_name);
+        match std::fs::write(&target, content.as_bytes()) {
+            Ok(()) => return Ok(target.to_string_lossy().to_string()),
+            Err(err) => last_err = Some(err),
+        }
+    }
+
+    Err(crate::error::PortusError::Io(last_err.unwrap_or_else(
+        || std::io::Error::other("No writable export directory found"),
+    )))
 }
 
 #[tauri::command]

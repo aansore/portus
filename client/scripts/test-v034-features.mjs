@@ -190,24 +190,28 @@ assert.equal(cssSrc.includes(".no-scrollbar::-webkit-scrollbar"), true);
 const hostsSrc = fs.readFileSync(path.join(srcDir, "components/HostsView.tsx"), "utf8");
 const noScrollbarMatches = hostsSrc.match(/no-scrollbar flex items-center gap-1\.5 overflow-x-auto/g) ?? [];
 assert.equal(noScrollbarMatches.length, 2, "Expected .no-scrollbar on both Groups and Tags containers");
-assert.equal(hostsSrc.includes("<OfflineStatusBanner"), true);
+assert.equal(settingsSrc.includes("<OfflineStatusBanner"), true, "Expected OfflineStatusBanner inside E2EE Sync settings");
+assert.equal(hostsSrc.includes("<OfflineStatusBanner"), false, "v0.3.5 removes OfflineStatusBanner from HostsView");
 
 const sidebarSrc = fs.readFileSync(path.join(srcDir, "components/Sidebar.tsx"), "utf8");
 assert.equal(sidebarSrc.includes("nav.offlineMode"), true);
 
-// 7. Version 0.3.4 consistency across manifests & UI fallbacks
+// 7. Cross-manifest version consistency (>= 0.3.4)
 const pkg = JSON.parse(fs.readFileSync(path.join(clientDir, "package.json"), "utf8"));
 const tauriConf = JSON.parse(fs.readFileSync(path.join(clientDir, "src-tauri/tauri.conf.json"), "utf8"));
 const cargoToml = fs.readFileSync(path.join(clientDir, "src-tauri/Cargo.toml"), "utf8");
 const webBackend = fs.readFileSync(path.join(srcDir, "lib/webBackend.ts"), "utf8");
 const mobileMoreSrc = fs.readFileSync(path.join(srcDir, "components/MobileMoreView.tsx"), "utf8");
-assert.equal(pkg.version, "0.3.4");
-assert.equal(tauriConf.version, "0.3.4");
-assert.equal(cargoToml.includes('version = "0.3.4"'), true);
-assert.equal(webBackend.includes('const APP_VERSION = "0.3.4";'), true);
-assert.equal(sidebarSrc.includes('platform?.appVersion ?? "0.3.4"'), true);
-assert.equal(hostsSrc.includes('platform?.appVersion ?? "0.3.4"'), true);
-assert.equal(settingsSrc.includes('platform?.appVersion ?? "0.3.4"'), true);
-assert.equal(mobileMoreSrc.includes('platform?.appVersion ?? "0.3.4"'), true);
+const ver = pkg.version;
+assert.match(ver, /^\d+\.\d+\.\d+$/);
+const [maj, min, pat] = ver.split(".").map(Number);
+assert.equal(maj > 0 || min > 3 || (min === 3 && pat >= 4), true, `Expected version >= 0.3.4, got ${ver}`);
+assert.equal(tauriConf.version, ver);
+assert.equal(cargoToml.includes(`version = "${ver}"`), true);
+assert.equal(webBackend.includes(`const APP_VERSION = "${ver}";`), true);
+assert.equal(sidebarSrc.includes(`platform?.appVersion ?? "${ver}"`), true);
+assert.equal(hostsSrc.includes(`platform?.appVersion ?? "${ver}"`), true);
+assert.equal(settingsSrc.includes(`platform?.appVersion ?? "${ver}"`), true);
+assert.equal(mobileMoreSrc.includes(`platform?.appVersion ?? "${ver}"`), true);
 
-console.log("v0.3.4 icon safe-zone, offline sync degradation, encrypted offline cache, updater simplification, hidden scrollbars, and version checks passed.");
+console.log(`v0.3.4 icon safe-zone, offline sync degradation, encrypted offline cache, updater simplification, hidden scrollbars, and version (${ver}) checks passed.`);

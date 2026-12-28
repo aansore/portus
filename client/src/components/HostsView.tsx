@@ -26,12 +26,12 @@ import {
   writeHostGroupsCollapsed,
 } from "../lib/hostGroupsUi";
 import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
+import { getSyncButtonClasses, getSyncButtonState } from "../lib/syncUi";
 import { usePortusStore } from "../store/usePortusStore";
 import type { ConnectionHistory, Host, HostGroup } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { HostIconBadge } from "./HostIconBadge";
 import { HostModal } from "./HostModal";
-import { OfflineStatusBanner } from "./OfflineStatusBanner";
 import { PortusLogo } from "./PortusLogo";
 import { SshConfigModal } from "./SshConfigModal";
 
@@ -939,8 +939,6 @@ export const HostsView: React.FC = () => {
         </header>
 
         <div className="mx-auto w-full max-w-7xl space-y-6 p-6">
-          <OfflineStatusBanner />
-
           {/* Horizontal Filter Card */}
           {filterCard}
 
@@ -1110,12 +1108,7 @@ export const HostsView: React.FC = () => {
                 Portus
               </div>
               <div className="truncate text-[11px] text-ink-muted">
-                {syncStatus.offline
-                  ? t("nav.offlineMode")
-                  : syncStatus.loggedIn
-                    ? t("nav.e2eeSynced")
-                    : t("nav.localOnly")}{" "}
-                · v{platform?.appVersion ?? "0.3.4"}
+                v{platform?.appVersion ?? "0.3.5"}
               </div>
             </div>
           </div>
@@ -1132,19 +1125,20 @@ export const HostsView: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                if (syncStatus.loggedIn) {
+                if (syncStatus.loggedIn || syncStatus.configured) {
                   void triggerSyncNow();
                 } else {
                   openMobileSettings("sync");
                 }
               }}
               aria-label={t("nav.syncTooltip")}
-              className="liquid-glass-pill flex h-9 w-9 items-center justify-center rounded-full text-ink-secondary transition active:scale-95"
+              className={`flex h-9 w-9 items-center justify-center rounded-full transition active:scale-95 ${getSyncButtonClasses(
+                getSyncButtonState(syncStatus),
+                "icon"
+              )}`}
             >
               <RefreshCw
-                className={`h-4 w-4 ${
-                  syncStatus.syncing ? "animate-spin text-brand" : ""
-                }`}
+                className={`h-4 w-4 ${syncStatus.syncing ? "animate-spin" : ""}`}
               />
             </button>
             <button
@@ -1198,8 +1192,6 @@ export const HostsView: React.FC = () => {
             )}
           </div>
         </div>
-
-        <OfflineStatusBanner compact />
 
         {/* Horizontal Filter Card */}
         {filterCard}

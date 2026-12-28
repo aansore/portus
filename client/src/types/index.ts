@@ -346,8 +346,27 @@ export type MobileSettingsFocus =
   | "terminal"
   | "session"
   | "sync"
+  | "data"
   | "password"
   | "about";
+
+export interface VaultImportBundle {
+  groups: HostGroup[];
+  hosts: Host[];
+  keys: SshKey[];
+  snippets: Snippet[];
+  tunnels: PortForwardRule[];
+  settings?: AppSettings | null;
+}
+
+export interface VaultImportReport {
+  groupsWritten: number;
+  hostsWritten: number;
+  keysWritten: number;
+  snippetsWritten: number;
+  tunnelsWritten: number;
+  settingsApplied: boolean;
+}
 
 export interface TerminalSessionMeta {
   sessionId: string;

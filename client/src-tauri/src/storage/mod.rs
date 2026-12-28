@@ -20,7 +20,7 @@ use crate::{
     error::{PortusError, Result},
     models::{
         AppSettings, ConnectionHistory, Host, HostGroup, KdfParams, PortForwardRule, Snippet,
-        SshConfigImportResult, SshKey, VaultStatus,
+        SshConfigImportResult, SshKey, VaultImportBundle, VaultImportReport, VaultStatus,
     },
 };
 
@@ -988,6 +988,143 @@ impl VaultStorage {
         self.with_conn(|conn| {
             upsert_settings_row(conn, &json, None, &now, false)?;
             Ok(settings)
+        })
+    }
+
+    pub fn vault_import_atomic(&self, bundle: VaultImportBundle) -> Result<VaultImportReport> {
+        let now = Utc::now().to_rfc3339();
+        self.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+
+            let mut groups_written = 0usize;
+            for mut group in bundle.groups {
+                if group.name.trim().is_empty() {
+                    return Err(PortusError::InvalidInput(
+                        "Import group name cannot be empty".to_string(),
+                    ));
+                }
+                if group.id.trim().is_empty() {
+                    group.id = Uuid::new_v4().to_string();
+                }
+                if group.created_at.trim().is_empty() {
+                    group.created_at = now.clone();
+                }
+                group.updated_at = now.clone();
+                upsert_group_row(&tx, &group, None, false, true)?;
+                groups_written += 1;
+            }
+
+            let mut keys_written = 0usize;
+            for mut key in bundle.keys {
+                if key.name.trim().is_empty() || key.private_key.trim().is_empty() {
+                    return Err(PortusError::InvalidInput(
+                        "Import SSH key is missing name or private key".to_string(),
+                    ));
+                }
+                if key.id.trim().is_empty() {
+                    key.id = Uuid::new_v4().to_string();
+                }
+                if key.created_at.trim().is_empty() {
+                    key.created_at = now.clone();
+                }
+                key.updated_at = now.clone();
+                upsert_key_row(&tx, &key, None, false, true)?;
+                keys_written += 1;
+            }
+
+            let mut hosts_written = 0usize;
+            for mut host in bundle.hosts {
+                if host.name.trim().is_empty() || host.hostname.trim().is_empty() {
+                    return Err(PortusError::InvalidInput(
+                        "Import host is missing name or hostname".to_string(),
+                    ));
+                }
+                if host.port == 0 {
+                    return Err(PortusError::InvalidInput(format!(
+                        "Import host '{}' has invalid port 0",
+                        host.name
+                    )));
+                }
+                if host.id.trim().is_empty() {
+                    host.id = Uuid::new_v4().to_string();
+                }
+                if host.created_at.trim().is_empty() {
+                    host.created_at = now.clone();
+                }
+                if host.protocol.trim().is_empty() {
+                    host.protocol = "ssh".to_string();
+                }
+                if host.auth_type.trim().is_empty() {
+                    host.auth_type = "password".to_string();
+                }
+                if host.proxy_type.trim().is_empty() {
+                    host.proxy_type = "none".to_string();
+                }
+                host.updated_at = now.clone();
+                upsert_host_row(&tx, &host, None, false, true)?;
+                hosts_written += 1;
+            }
+
+            let mut snippets_written = 0usize;
+            for mut snippet in bundle.snippets {
+                if snippet.name.trim().is_empty() || snippet.command.trim().is_empty() {
+                    return Err(PortusError::InvalidInput(
+                        "Import snippet is missing name or command".to_string(),
+                    ));
+                }
+                if snippet.id.trim().is_empty() {
+                    snippet.id = Uuid::new_v4().to_string();
+                }
+                if snippet.group_name.trim().is_empty() {
+                    snippet.group_name = "General".to_string();
+                }
+                if snippet.created_at.trim().is_empty() {
+                    snippet.created_at = now.clone();
+                }
+                snippet.updated_at = now.clone();
+                upsert_snippet_row(&tx, &snippet, None, false, true)?;
+                snippets_written += 1;
+            }
+
+            let mut tunnels_written = 0usize;
+            for mut rule in bundle.tunnels {
+                if rule.name.trim().is_empty() || rule.bind_port == 0 {
+                    return Err(PortusError::InvalidInput(
+                        "Import port forward rule has invalid name or bind port".to_string(),
+                    ));
+                }
+                if rule.id.trim().is_empty() {
+                    rule.id = Uuid::new_v4().to_string();
+                }
+                if rule.bind_address.trim().is_empty() {
+                    rule.bind_address = "127.0.0.1".to_string();
+                }
+                if rule.created_at.trim().is_empty() {
+                    rule.created_at = now.clone();
+                }
+                rule.updated_at = now.clone();
+                upsert_tunnel_row(&tx, &rule, None, false, true)?;
+                tunnels_written += 1;
+            }
+
+            let settings_applied = if let Some(settings) = bundle.settings {
+                let json = serde_json::to_string(&settings)?;
+                upsert_settings_row(&tx, &json, None, &now, false)?;
+                true
+            } else {
+                false
+            };
+
+            tx.commit()?;
+
+            Ok(VaultImportReport {
+                groups_written,
+                hosts_written,
+                keys_written,
+                snippets_written,
+                tunnels_written,
+                settings_applied,
+            })
         })
     }
 
@@ -3189,6 +3326,182 @@ mod tests {
         let dirty = storage.get_dirty_items().unwrap();
         assert_eq!(dirty.len(), 1);
         assert_eq!(dirty[0].version, 6);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_vault_import_atomic_commit_and_rollback() {
+        let dir = std::env::temp_dir().join(format!("portus-atomic-import-{}", Uuid::new_v4()));
+        let storage = VaultStorage::new(dir.clone()).unwrap();
+        storage.setup_vault("master-pass-123").unwrap();
+
+        let existing = storage
+            .host_save(Host {
+                id: "existing-host".to_string(),
+                name: "existing".to_string(),
+                hostname: "10.0.0.1".to_string(),
+                port: 22,
+                username: "root".to_string(),
+                group_id: None,
+                tags: vec![],
+                pinned: false,
+                protocol: "ssh".to_string(),
+                auth_type: "password".to_string(),
+                password: None,
+                key_id: None,
+                certificate: None,
+                jump_host_id: None,
+                proxy_type: "none".to_string(),
+                proxy_host: None,
+                proxy_port: None,
+                proxy_username: None,
+                proxy_password: None,
+                agent_forwarding: false,
+                keepalive_interval_secs: 30,
+                auto_reconnect: true,
+                notes: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+                icon: None,
+            })
+            .unwrap();
+
+        // Failing import: valid group + valid host + invalid host (port 0) must roll back everything.
+        let bad_bundle = VaultImportBundle {
+            groups: vec![HostGroup {
+                id: "grp-bad".to_string(),
+                name: "ShouldRollback".to_string(),
+                parent_id: None,
+                icon: None,
+                color: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            }],
+            hosts: vec![
+                Host {
+                    id: "host-good-before-fail".to_string(),
+                    name: "good-first".to_string(),
+                    hostname: "10.0.0.2".to_string(),
+                    port: 22,
+                    username: "ops".to_string(),
+                    group_id: Some("grp-bad".to_string()),
+                    tags: vec!["rollback".to_string()],
+                    pinned: false,
+                    protocol: "ssh".to_string(),
+                    auth_type: "password".to_string(),
+                    password: None,
+                    key_id: None,
+                    certificate: None,
+                    jump_host_id: None,
+                    proxy_type: "none".to_string(),
+                    proxy_host: None,
+                    proxy_port: None,
+                    proxy_username: None,
+                    proxy_password: None,
+                    agent_forwarding: false,
+                    keepalive_interval_secs: 30,
+                    auto_reconnect: true,
+                    notes: None,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                    icon: None,
+                },
+                Host {
+                    id: "host-bad-port".to_string(),
+                    name: "bad-port".to_string(),
+                    hostname: "10.0.0.3".to_string(),
+                    port: 0,
+                    username: "ops".to_string(),
+                    group_id: None,
+                    tags: vec![],
+                    pinned: false,
+                    protocol: "ssh".to_string(),
+                    auth_type: "password".to_string(),
+                    password: None,
+                    key_id: None,
+                    certificate: None,
+                    jump_host_id: None,
+                    proxy_type: "none".to_string(),
+                    proxy_host: None,
+                    proxy_port: None,
+                    proxy_username: None,
+                    proxy_password: None,
+                    agent_forwarding: false,
+                    keepalive_interval_secs: 30,
+                    auto_reconnect: true,
+                    notes: None,
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                    icon: None,
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(storage.vault_import_atomic(bad_bundle).is_err());
+        assert_eq!(storage.group_list().unwrap().len(), 0);
+        let hosts_after_fail = storage.host_list().unwrap();
+        assert_eq!(hosts_after_fail.len(), 1);
+        assert_eq!(hosts_after_fail[0].id, existing.id);
+
+        // Valid import commits atomically and marks records dirty for sync.
+        let good_bundle = VaultImportBundle {
+            groups: vec![HostGroup {
+                id: "grp-ok".to_string(),
+                name: "Imported".to_string(),
+                parent_id: None,
+                icon: None,
+                color: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+            }],
+            hosts: vec![Host {
+                id: "host-ok".to_string(),
+                name: "imported-node".to_string(),
+                hostname: "10.0.0.10".to_string(),
+                port: 2222,
+                username: "admin".to_string(),
+                group_id: Some("grp-ok".to_string()),
+                tags: vec!["prod".to_string()],
+                pinned: true,
+                protocol: "ssh".to_string(),
+                auth_type: "password".to_string(),
+                password: None,
+                key_id: None,
+                certificate: None,
+                jump_host_id: None,
+                proxy_type: "none".to_string(),
+                proxy_host: None,
+                proxy_port: None,
+                proxy_username: None,
+                proxy_password: None,
+                agent_forwarding: false,
+                keepalive_interval_secs: 30,
+                auto_reconnect: true,
+                notes: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+                icon: None,
+            }],
+            snippets: vec![Snippet {
+                id: "snip-ok".to_string(),
+                name: "Uptime".to_string(),
+                group_name: "General".to_string(),
+                command: "uptime".to_string(),
+                description: None,
+                variables: vec![],
+                created_at: String::new(),
+                updated_at: String::new(),
+            }],
+            ..Default::default()
+        };
+        let report = storage.vault_import_atomic(good_bundle).unwrap();
+        assert_eq!(report.groups_written, 1);
+        assert_eq!(report.hosts_written, 1);
+        assert_eq!(report.snippets_written, 1);
+        assert_eq!(storage.group_list().unwrap().len(), 1);
+        assert_eq!(storage.host_list().unwrap().len(), 2);
+        assert_eq!(storage.snippet_list().unwrap().len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

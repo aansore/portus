@@ -55,10 +55,12 @@ import type {
   TerminalStatusState,
   TunnelStats,
   UpdateInfo,
+  VaultImportBundle,
+  VaultImportReport,
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.3.4";
+const APP_VERSION = "0.3.5";
 export const MAX_CONNECTION_HISTORY_ITEMS = 15;
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -1419,6 +1421,76 @@ export async function webVaultLock(): Promise<VaultStatus> {
   return webVaultStatus();
 }
 
+async function restoreWebSessionAndSyncInBackground(
+  persisted: PersistedWebSession,
+  hasOfflineCache: boolean
+): Promise<void> {
+  if (!state.unlocked) return;
+  const activeKey = state.syncEncKey;
+  let refResp: Response | null = null;
+  let refreshErrMsg: string | null = null;
+  let refreshStatus: number | null = null;
+  try {
+    refResp = await fetchWithTimeout("/api/v1/auth/refresh", {
+      method: "POST",
+      credentials: "same-origin",
+    });
+    if (!refResp.ok) {
+      refreshStatus = refResp.status;
+      refreshErrMsg = await parseErrorMessage(refResp, "Session restore");
+    }
+  } catch (err) {
+    refreshErrMsg =
+      err instanceof Error ? err.message : "Failed to reach Portus server.";
+  }
+
+  // Bail out if user locked or switched accounts while refresh was in flight.
+  if (!state.unlocked || state.syncEncKey !== activeKey) return;
+
+  if (!refResp || !refResp.ok) {
+    const reason = classifyOfflineReason(
+      refreshErrMsg,
+      refreshStatus,
+      isBrowserOnline()
+    );
+    const degradedMsg =
+      reason === "auth_failed"
+        ? "This device session was revoked or expired. Working offline with cached data — sign in again to sync."
+        : refreshErrMsg || "Server unreachable. Working offline with cached data.";
+    if (!hasOfflineCache && reason === "auth_failed") {
+      forceWebRelogin(
+        "This device session was revoked or expired. Please sign in with your email and master password."
+      );
+      return;
+    }
+    enterWebOfflineMode(reason, degradedMsg, true);
+    return;
+  }
+
+  const refData = (await refResp.json()) as RefreshResponseWire;
+  if (!state.unlocked || state.syncEncKey !== activeKey) return;
+  const sessionExp = refData.session_expires_at || persisted.sessionExpiresAt;
+
+  state.accessToken = refData.access_token;
+  state.refreshToken = refData.refresh_token;
+  state.tokenExpiresAtMs = Date.now() + Math.max(30, refData.expires_in) * 1000;
+  state.sessionExpiresAt = sessionExp;
+  state.offline = false;
+  state.offlineReason = null;
+  state.lastError = null;
+
+  persisted.sessionExpiresAt = sessionExp;
+  persisted.lastActivityAt = nowIso();
+  writePersistedWebSession(persisted);
+  emitSyncStatus();
+
+  await webSyncRefreshProfile().catch(() => {});
+  if (state.unlocked && state.accessToken && state.syncEncKey === activeKey) {
+    await webSyncNow().catch(() => {});
+    void startSyncWs();
+  }
+}
+
 export async function webVaultTryAutoUnlock(): Promise<VaultStatus> {
   const persisted = readPersistedWebSession();
   const activeExp = state.sessionExpiresAt ?? persisted?.sessionExpiresAt ?? null;
@@ -1485,23 +1557,6 @@ export async function webVaultTryAutoUnlock(): Promise<VaultStatus> {
     return webVaultStatus();
   }
 
-  let refResp: Response | null = null;
-  let refreshErrMsg: string | null = null;
-  let refreshStatus: number | null = null;
-  try {
-    refResp = await fetchWithTimeout("/api/v1/auth/refresh", {
-      method: "POST",
-      credentials: "same-origin",
-    });
-    if (!refResp.ok) {
-      refreshStatus = refResp.status;
-      refreshErrMsg = await parseErrorMessage(refResp, "Session restore");
-    }
-  } catch (err) {
-    refreshErrMsg =
-      err instanceof Error ? err.message : "Failed to reach Portus server.";
-  }
-
   clearSessionData();
   state.unlocked = true;
   state.reloginRequired = false;
@@ -1520,42 +1575,17 @@ export async function webVaultTryAutoUnlock(): Promise<VaultStatus> {
 
   const hasOfflineCache = hydrateOfflineVaultSnapshot(syncEncKey);
 
-  if (!refResp || !refResp.ok) {
-    const reason = classifyOfflineReason(refreshErrMsg, refreshStatus, isBrowserOnline());
-    const degradedMsg =
-      reason === "auth_failed"
-        ? "This device session was revoked or expired. Working offline with cached data — sign in again to sync."
-        : refreshErrMsg || "Server unreachable. Working offline with cached data.";
-    if (!hasOfflineCache && reason === "auth_failed") {
-      forceWebRelogin(
-        "This device session was revoked or expired. Please sign in with your email and master password."
-      );
-      return webVaultStatus();
-    }
-    enterWebOfflineMode(reason, degradedMsg, true);
+  // Offline-first startup: when encrypted local cache exists, unlock immediately
+  // and refresh auth token + incremental sync asynchronously in the background.
+  if (hasOfflineCache) {
+    persisted.lastActivityAt = nowIso();
+    writePersistedWebSession(persisted);
+    emitSyncStatus();
+    void restoreWebSessionAndSyncInBackground(persisted, true);
     return webVaultStatus();
   }
 
-  const refData = (await refResp.json()) as RefreshResponseWire;
-  const sessionExp = refData.session_expires_at || persisted.sessionExpiresAt;
-
-  state.accessToken = refData.access_token;
-  state.refreshToken = refData.refresh_token;
-  state.tokenExpiresAtMs = Date.now() + Math.max(30, refData.expires_in) * 1000;
-  state.sessionExpiresAt = sessionExp;
-  state.offline = false;
-  state.offlineReason = null;
-  state.lastError = null;
-
-  persisted.sessionExpiresAt = sessionExp;
-  persisted.lastActivityAt = nowIso();
-  writePersistedWebSession(persisted);
-
-  await webSyncRefreshProfile().catch(() => {});
-  if (state.unlocked && state.accessToken) {
-    await webSyncNow().catch(() => {});
-    void startSyncWs();
-  }
+  await restoreWebSessionAndSyncInBackground(persisted, false);
   return webVaultStatus();
 }
 
@@ -1594,23 +1624,6 @@ export async function webVaultUnlock(masterPassword: string): Promise<VaultStatu
     throw new Error("Invalid master password.");
   }
 
-  let refResp: Response | null = null;
-  let refreshErrMsg: string | null = null;
-  let refreshStatus: number | null = null;
-  try {
-    refResp = await fetchWithTimeout("/api/v1/auth/refresh", {
-      method: "POST",
-      credentials: "same-origin",
-    });
-    if (!refResp.ok) {
-      refreshStatus = refResp.status;
-      refreshErrMsg = await parseErrorMessage(refResp, "Session unlock");
-    }
-  } catch (err) {
-    refreshErrMsg =
-      err instanceof Error ? err.message : "Failed to reach Portus server.";
-  }
-
   clearSessionData();
   state.unlocked = true;
   state.reloginRequired = false;
@@ -1629,45 +1642,25 @@ export async function webVaultUnlock(masterPassword: string): Promise<VaultStatu
 
   const hasOfflineCache = hydrateOfflineVaultSnapshot(keys.syncEncKey);
 
-  if (!refResp || !refResp.ok) {
-    const reason = classifyOfflineReason(refreshErrMsg, refreshStatus, isBrowserOnline());
-    const degradedMsg =
-      reason === "auth_failed"
-        ? "This device session was revoked or expired. Working offline with cached data — sign in again to sync."
-        : refreshErrMsg || "Server unreachable. Working offline with cached data.";
-    if (!hasOfflineCache && reason === "auth_failed") {
-      forceWebRelogin(
-        "This device session was revoked or expired. Please sign in with your email and master password."
-      );
-      throw new Error(refreshErrMsg || "This device session was revoked or expired.");
-    }
-    persisted.lastActivityAt = nowIso();
-    persisted.wrappedSyncKey = wrapSyncKeyForReload(keys.syncEncKey, persisted.sessionExpiresAt);
-    writePersistedWebSession(persisted);
-    enterWebOfflineMode(reason, degradedMsg, true);
+  persisted.lastActivityAt = nowIso();
+  persisted.wrappedSyncKey = wrapSyncKeyForReload(
+    keys.syncEncKey,
+    persisted.sessionExpiresAt
+  );
+  writePersistedWebSession(persisted);
+
+  // Offline-first unlock: return immediately from cached vault and sync in background.
+  if (hasOfflineCache) {
+    emitSyncStatus();
+    void restoreWebSessionAndSyncInBackground(persisted, true);
     return webVaultStatus();
   }
 
-  const refData = (await refResp.json()) as RefreshResponseWire;
-  const sessionExp = refData.session_expires_at || persisted.sessionExpiresAt;
-
-  state.accessToken = refData.access_token;
-  state.refreshToken = refData.refresh_token;
-  state.tokenExpiresAtMs = Date.now() + Math.max(30, refData.expires_in) * 1000;
-  state.sessionExpiresAt = sessionExp;
-  state.offline = false;
-  state.offlineReason = null;
-  state.lastError = null;
-
-  persisted.sessionExpiresAt = sessionExp;
-  persisted.lastActivityAt = nowIso();
-  persisted.wrappedSyncKey = wrapSyncKeyForReload(keys.syncEncKey, sessionExp);
-  writePersistedWebSession(persisted);
-
-  await webSyncRefreshProfile().catch(() => {});
-  if (state.unlocked && state.accessToken) {
-    await webSyncNow().catch(() => {});
-    void startSyncWs();
+  await restoreWebSessionAndSyncInBackground(persisted, false);
+  if (state.reloginRequired) {
+    throw new Error(
+      state.reloginReason || "This device session was revoked or expired."
+    );
   }
   return webVaultStatus();
 }
@@ -1847,7 +1840,7 @@ async function persistAndTrySync(): Promise<void> {
   if (!state.accessToken) {
     return;
   }
-  await webSyncNow().catch(() => {
+  void webSyncNow().catch(() => {
     // Kept dirty locally in encrypted offline cache; will resync on reconnect.
   });
 }
@@ -2045,6 +2038,198 @@ export { deriveNewUserKdfCredentials };
 function requireUnlocked(): void {
   if (!state.unlocked || !state.syncEncKey) {
     throw new Error("Vault is locked. Please sign in.");
+  }
+}
+
+function cloneEntryMap<T>(
+  source: Map<string, SyncEntry<T>>
+): Map<string, SyncEntry<T>> {
+  const copy = new Map<string, SyncEntry<T>>();
+  for (const [k, v] of source.entries()) {
+    copy.set(k, {
+      ...v,
+      entity: structuredClone(v.entity),
+    });
+  }
+  return copy;
+}
+
+export async function webVaultImportAtomic(
+  bundle: VaultImportBundle
+): Promise<VaultImportReport> {
+  requireUnlocked();
+  const prevGroups = cloneEntryMap(state.groups);
+  const prevHosts = cloneEntryMap(state.hosts);
+  const prevKeys = cloneEntryMap(state.keys);
+  const prevSnippets = cloneEntryMap(state.snippets);
+  const prevTunnels = cloneEntryMap(state.tunnels);
+  const prevSettings = readDeviceSettings(getOfflineStorage(), DEFAULT_APP_SETTINGS);
+  const now = nowIso();
+
+  try {
+    let groupsWritten = 0;
+    for (const group of bundle.groups ?? []) {
+      if (!group.name?.trim()) {
+        throw new Error("Import group name cannot be empty.");
+      }
+      const id = group.id?.trim() || randomUuid();
+      const existing = state.groups.get(id);
+      const saved: HostGroup = {
+        ...group,
+        id,
+        createdAt: group.createdAt || existing?.entity.createdAt || now,
+        updatedAt: now,
+      };
+      state.groups.set(id, {
+        entity: saved,
+        version: (existing?.version ?? 0) + 1,
+        deleted: false,
+        updatedAt: now,
+        dirty: true,
+      });
+      groupsWritten += 1;
+    }
+
+    let keysWritten = 0;
+    for (const key of bundle.keys ?? []) {
+      if (!key.name?.trim() || !key.privateKey?.trim()) {
+        throw new Error("Import SSH key is missing name or private key.");
+      }
+      const id = key.id?.trim() || randomUuid();
+      const existing = state.keys.get(id);
+      const saved: SshKey = {
+        ...key,
+        id,
+        createdAt: key.createdAt || existing?.entity.createdAt || now,
+        updatedAt: now,
+      };
+      state.keys.set(id, {
+        entity: saved,
+        version: (existing?.version ?? 0) + 1,
+        deleted: false,
+        updatedAt: now,
+        dirty: true,
+      });
+      keysWritten += 1;
+    }
+
+    let hostsWritten = 0;
+    for (const host of bundle.hosts ?? []) {
+      if (!host.name?.trim() || !host.hostname?.trim()) {
+        throw new Error("Import host is missing name or hostname.");
+      }
+      if (!Number.isInteger(host.port) || host.port < 1 || host.port > 65535) {
+        throw new Error(`Import host '${host.name}' has invalid port ${host.port}.`);
+      }
+      const id = host.id?.trim() || randomUuid();
+      const existing = state.hosts.get(id);
+      const saved: Host = {
+        ...host,
+        id,
+        tags: Array.isArray(host.tags) ? [...host.tags] : [],
+        protocol: host.protocol || "ssh",
+        authType: host.authType || "password",
+        proxyType: host.proxyType || "none",
+        icon: host.icon ?? null,
+        createdAt: host.createdAt || existing?.entity.createdAt || now,
+        updatedAt: now,
+      };
+      state.hosts.set(id, {
+        entity: saved,
+        version: (existing?.version ?? 0) + 1,
+        deleted: false,
+        updatedAt: now,
+        dirty: true,
+      });
+      hostsWritten += 1;
+    }
+
+    let snippetsWritten = 0;
+    for (const snippet of bundle.snippets ?? []) {
+      if (!snippet.name?.trim() || !snippet.command?.trim()) {
+        throw new Error("Import snippet is missing name or command.");
+      }
+      const id = snippet.id?.trim() || randomUuid();
+      const existing = state.snippets.get(id);
+      const saved: Snippet = {
+        ...snippet,
+        id,
+        groupName: snippet.groupName?.trim() || "General",
+        variables: Array.isArray(snippet.variables) ? [...snippet.variables] : [],
+        createdAt: snippet.createdAt || existing?.entity.createdAt || now,
+        updatedAt: now,
+      };
+      state.snippets.set(id, {
+        entity: saved,
+        version: (existing?.version ?? 0) + 1,
+        deleted: false,
+        updatedAt: now,
+        dirty: true,
+      });
+      snippetsWritten += 1;
+    }
+
+    let tunnelsWritten = 0;
+    for (const rule of bundle.tunnels ?? []) {
+      if (
+        !rule.name?.trim() ||
+        !Number.isInteger(rule.bindPort) ||
+        rule.bindPort < 1 ||
+        rule.bindPort > 65535
+      ) {
+        throw new Error(
+          `Import port forward rule '${rule.name ?? ""}' has invalid name or bind port.`
+        );
+      }
+      const id = rule.id?.trim() || randomUuid();
+      const existing = state.tunnels.get(id);
+      const saved: PortForwardRule = {
+        ...rule,
+        id,
+        bindAddress: rule.bindAddress?.trim() || "127.0.0.1",
+        createdAt: rule.createdAt || existing?.entity.createdAt || now,
+        updatedAt: now,
+      };
+      state.tunnels.set(id, {
+        entity: saved,
+        version: (existing?.version ?? 0) + 1,
+        deleted: false,
+        updatedAt: now,
+        dirty: true,
+      });
+      tunnelsWritten += 1;
+    }
+
+    let settingsApplied = false;
+    if (bundle.settings) {
+      writeDeviceSettings(getOfflineStorage(), {
+        ...prevSettings,
+        ...bundle.settings,
+      });
+      settingsApplied = true;
+    }
+
+    await persistAndTrySync();
+
+    return {
+      groupsWritten,
+      hostsWritten,
+      keysWritten,
+      snippetsWritten,
+      tunnelsWritten,
+      settingsApplied,
+    };
+  } catch (err) {
+    // Full atomic rollback on failure.
+    state.groups = prevGroups;
+    state.hosts = prevHosts;
+    state.keys = prevKeys;
+    state.snippets = prevSnippets;
+    state.tunnels = prevTunnels;
+    writeDeviceSettings(getOfflineStorage(), prevSettings);
+    persistOfflineVaultSnapshot();
+    emitSyncStatus();
+    throw err;
   }
 }
 
