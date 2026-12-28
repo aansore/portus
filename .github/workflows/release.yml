@@ -374,10 +374,6 @@ jobs:
         working-directory: client
         run: npx tauri android init --ci
 
-      - name: Generate unified Android app icons
-        working-directory: client
-        run: npx tauri icon --ios-color "#ffffff" src-tauri/icons/app-icon.png
-
       - name: Patch Android IME, WindowInsets, Safe-Zone Icons & Storage Permissions
         working-directory: client
         run: |
