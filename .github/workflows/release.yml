@@ -382,6 +382,7 @@ jobs:
         working-directory: client
         run: |
           node scripts/patch-android-ime.mjs
+          python3 -c "import PIL" 2>/dev/null || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends python3-pil)
           python3 scripts/verify-icons.py --android-res src-tauri/gen/android/app/src/main/res
 
       - name: Build Android APK and AAB
