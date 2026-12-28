@@ -190,7 +190,7 @@ assert.equal(cssSrc.includes(".no-scrollbar::-webkit-scrollbar"), true);
 const hostsSrc = fs.readFileSync(path.join(srcDir, "components/HostsView.tsx"), "utf8");
 const noScrollbarMatches = hostsSrc.match(/no-scrollbar flex items-center gap-1\.5 overflow-x-auto/g) ?? [];
 assert.equal(noScrollbarMatches.length, 2, "Expected .no-scrollbar on both Groups and Tags containers");
-assert.equal(settingsSrc.includes("<OfflineStatusBanner"), true, "Expected OfflineStatusBanner inside E2EE Sync settings");
+assert.equal(settingsSrc.includes("<OfflineStatusBanner"), false, "v0.3.5 removes OfflineStatusBanner from E2EE Sync settings");
 assert.equal(hostsSrc.includes("<OfflineStatusBanner"), false, "v0.3.5 removes OfflineStatusBanner from HostsView");
 
 const sidebarSrc = fs.readFileSync(path.join(srcDir, "components/Sidebar.tsx"), "utf8");

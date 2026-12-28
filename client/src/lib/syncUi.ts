@@ -23,7 +23,7 @@ export function getSyncButtonState(
   >
 ): SyncButtonVisualState {
   if (syncStatus.syncing) return "syncing";
-  if (syncStatus.offline || syncStatus.offlineReason === "auth_failed") {
+  if (syncStatus.offline || Boolean(syncStatus.offlineReason)) {
     return "offline";
   }
   if (syncStatus.lastError) return "warning";
@@ -53,7 +53,7 @@ export function getSyncButtonClasses(
   variant: "solid" | "icon" | "sidebar" = "solid"
 ): string {
   if (isSyncConnectionError(state)) {
-    return "border border-amber-500/80 bg-amber-400 text-slate-950 shadow-sm hover:bg-amber-300 active:bg-amber-500 dark:border-amber-300/70 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 ring-2 ring-amber-500/35 dark:ring-amber-300/35 disabled:opacity-60";
+    return "border border-red-600/80 bg-red-600 text-white shadow-sm hover:bg-red-500 active:bg-red-700 dark:border-red-400/70 dark:bg-red-600 dark:text-white dark:hover:bg-red-500 ring-2 ring-red-500/35 dark:ring-red-400/35 disabled:opacity-60";
   }
 
   if (variant === "sidebar") {

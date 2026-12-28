@@ -63,6 +63,9 @@ assert.equal(mobileMoreSrc.includes("formatShortSyncTime("), true, "More -> E2EE
 assert.equal(mobileMoreSrc.includes("syncStatus.email"), false, "More -> E2EE Sync must NOT show email");
 assert.equal(mobileMoreSrc.includes("RefreshCw"), false, "More -> E2EE Sync must NOT have circular sync button");
 assert.equal(mobileMoreSrc.includes("triggerSyncNow"), false, "More -> E2EE Sync must NOT trigger sync from removed circular button");
+assert.equal(mobileMoreSrc.includes("offline.reasonUnreachable"), false, "More -> E2EE Sync must NOT display sync error reason text");
+assert.equal(mobileMoreSrc.includes("errorText"), false, "More -> E2EE Sync must NOT render sync error text below last synced time");
+assert.equal(mobileMoreSrc.includes("bg-red-500/15"), true, "More -> E2EE Sync must use red color on sync error");
 assert.equal(mobileMoreSrc.includes('data-testid="more-data-portability-row"'), true);
 const keysSecIdx = mobileMoreSrc.indexOf('t("more.keysSecurity")');
 const dataRowIdx = mobileMoreSrc.indexOf('data-testid="more-data-portability-row"');
@@ -73,14 +76,15 @@ assert.ok(
 );
 
 const settingsSrc = fs.readFileSync(path.join(srcDir, "components/SettingsView.tsx"), "utf8");
-assert.equal(settingsSrc.includes("<OfflineStatusBanner compact />"), true);
+assert.equal(settingsSrc.includes("OfflineStatusBanner"), false, "SettingsView E2EE Sync must NOT import or render OfflineStatusBanner");
+assert.equal(settingsSrc.includes("offline.failureDetail"), false, "SettingsView E2EE Sync must NOT render failure detail banner");
 assert.equal(settingsSrc.includes("getSyncButtonClasses("), true);
 assert.equal(settingsSrc.includes("<DataPortabilitySection />"), true);
 
 const sidebarSrc = fs.readFileSync(path.join(srcDir, "components/Sidebar.tsx"), "utf8");
 assert.equal(sidebarSrc.includes("getSyncButtonClasses("), true);
 
-// 4. Sync buttons: normal style when healthy, yellow ONLY on connection error ("offline" | "warning")
+// 4. Sync buttons: normal style when healthy, red ONLY on connection error ("offline" | "warning")
 assert.equal(isSyncConnectionError("offline"), true);
 assert.equal(isSyncConnectionError("warning"), true);
 assert.equal(isSyncConnectionError("synced"), false);
@@ -89,23 +93,24 @@ assert.equal(isSyncConnectionError("pending"), false);
 assert.equal(isSyncConnectionError("unconfigured"), false);
 
 assert.equal(getSyncButtonClasses("synced", "solid").includes("bg-brand"), true);
-assert.equal(getSyncButtonClasses("synced", "solid").includes("bg-amber-400"), false);
+assert.equal(getSyncButtonClasses("synced", "solid").includes("bg-red-600"), false);
 assert.equal(getSyncButtonClasses("synced", "icon").includes("liquid-glass-pill"), true);
-assert.equal(getSyncButtonClasses("synced", "icon").includes("bg-amber-400"), false);
-assert.equal(getSyncButtonClasses("synced", "sidebar").includes("bg-amber-400"), false);
-assert.equal(getSyncButtonClasses("syncing", "solid").includes("bg-amber-400"), false);
-assert.equal(getSyncButtonClasses("pending", "sidebar").includes("bg-amber-400"), false);
-assert.equal(getSyncButtonClasses("unconfigured", "sidebar").includes("bg-amber-400"), false);
+assert.equal(getSyncButtonClasses("synced", "icon").includes("bg-red-600"), false);
+assert.equal(getSyncButtonClasses("synced", "sidebar").includes("bg-red-600"), false);
+assert.equal(getSyncButtonClasses("syncing", "solid").includes("bg-red-600"), false);
+assert.equal(getSyncButtonClasses("pending", "sidebar").includes("bg-red-600"), false);
+assert.equal(getSyncButtonClasses("unconfigured", "sidebar").includes("bg-red-600"), false);
 
 for (const errState of ["offline", "warning"]) {
   const solid = getSyncButtonClasses(errState, "solid");
   const icon = getSyncButtonClasses(errState, "icon");
   const sidebar = getSyncButtonClasses(errState, "sidebar");
   for (const cls of [solid, icon, sidebar]) {
-    assert.equal(cls.includes("bg-amber-400"), true);
-    assert.equal(cls.includes("text-slate-950"), true);
-    assert.equal(cls.includes("dark:bg-amber-400"), true);
-    assert.equal(cls.includes("dark:text-slate-950"), true);
+    assert.equal(cls.includes("bg-red-600"), true);
+    assert.equal(cls.includes("text-white"), true);
+    assert.equal(cls.includes("dark:bg-red-600"), true);
+    assert.equal(cls.includes("dark:text-white"), true);
+    assert.equal(cls.includes("bg-amber-400"), false);
   }
 }
 assert.equal(getSyncButtonState({ configured: false, loggedIn: false, syncing: false }), "unconfigured");
@@ -376,4 +381,4 @@ assert.equal(hostsSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
 assert.equal(settingsSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
 assert.equal(mobileMoreSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
 
-console.log("v0.3.5 Android reopen crash fix, offline-first startup, More E2EE Sync status, yellow sync buttons, data import/export & rollback, and version consistency checks passed.");
+console.log("v0.3.5 Android reopen crash fix, offline-first startup, More E2EE Sync status, red sync error buttons, data import/export & rollback, and version consistency checks passed.");

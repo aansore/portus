@@ -255,7 +255,7 @@ export const Sidebar: React.FC = () => {
                 ) : syncStatus.offline ? (
                   <CloudOff
                     className={`h-3.5 w-3.5 shrink-0 ${
-                      isError ? "" : "text-amber-500"
+                      isError ? "" : "text-red-500"
                     }`}
                   />
                 ) : syncStatus.loggedIn ? (
@@ -287,7 +287,7 @@ export const Sidebar: React.FC = () => {
                 <span
                   className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
                     isError
-                      ? "bg-slate-950/15 font-bold text-slate-950"
+                      ? "bg-white/20 font-bold text-white"
                       : "bg-amber-500/20 text-amber-700 dark:text-amber-300"
                   }`}
                 >
@@ -296,7 +296,7 @@ export const Sidebar: React.FC = () => {
               ) : !collapsed && syncStatus.wsConnected && !isUnconfigured ? (
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    isError ? "bg-emerald-700" : "bg-emerald-500"
+                    isError ? "bg-white" : "bg-emerald-500"
                   }`}
                   title={t("nav.liveWsConnected")}
                 />

@@ -23,7 +23,6 @@ import {
 import type { UpdaterController } from "../hooks/useUpdater";
 import { useI18n } from "../i18n";
 import { DataPortabilitySection } from "./DataPortabilitySection";
-import { OfflineStatusBanner } from "./OfflineStatusBanner";
 import { PortusLogo } from "./PortusLogo";
 import {
   appSaveServerUrl,
@@ -1059,7 +1058,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
         <section className="liquid-glass-card space-y-4 rounded-3xl p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-bold text-ink">
-              <Cloud className="h-4 w-4 text-emerald-500" />
+              <Cloud
+                className={`h-4 w-4 ${
+                  syncStatus.offline ||
+                  syncStatus.offlineReason ||
+                  syncStatus.lastError
+                    ? "text-red-500"
+                    : "text-emerald-500"
+                }`}
+              />
               <span>{t("settings.syncTitle")}</span>
             </div>
             {(syncStatus.loggedIn || syncStatus.configured) && (
@@ -1100,8 +1107,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             )}
           </div>
 
-          <OfflineStatusBanner compact />
-
           {(syncStatus.loggedIn || syncStatus.configured) && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-3 rounded-xl border border-line bg-surface-muted/60 p-3.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
@@ -1136,8 +1141,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                     #{syncStatus.serverCursor} •{" "}
                     <span
                       className={
-                        syncStatus.offline
-                          ? "text-amber-600 dark:text-amber-300"
+                        syncStatus.offline ||
+                        syncStatus.offlineReason ||
+                        syncStatus.lastError
+                          ? "text-red-600 dark:text-red-400"
                           : syncStatus.wsConnected
                             ? "text-emerald-600 dark:text-emerald-400"
                             : "text-amber-600 dark:text-amber-400"
@@ -1158,7 +1165,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                       ? new Date(syncStatus.lastSyncedAt).toLocaleString()
                       : t("offline.neverSynced")}
                     {(syncStatus.pendingChanges ?? 0) > 0 && (
-                      <span className="ml-1.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                      <span
+                        className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                          syncStatus.offline ||
+                          syncStatus.offlineReason ||
+                          syncStatus.lastError
+                            ? "bg-red-500/15 text-red-600 dark:text-red-300"
+                            : "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                        }`}
+                      >
                         {t("offline.pendingChanges", {
                           count: syncStatus.pendingChanges ?? 0,
                         })}
@@ -1167,11 +1182,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                   </div>
                 </div>
               </div>
-              {syncStatus.lastError && !syncStatus.offline && (
-                <div className="break-words rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-900 dark:text-amber-200">
-                  {t("offline.failureDetail", { reason: syncStatus.lastError })}
-                </div>
-              )}
             </div>
           )}
 

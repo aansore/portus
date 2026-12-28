@@ -359,25 +359,15 @@ export const MobileMoreView: React.FC = () => {
 
             {(() => {
               const isOffline = Boolean(
-                syncStatus.offline || syncStatus.offlineReason === "auth_failed"
+                syncStatus.offline || syncStatus.offlineReason
               );
+              const isSyncError = Boolean(isOffline || syncStatus.lastError);
               const pendingChanges = syncStatus.pendingChanges ?? 0;
-              const reasonText =
-                syncStatus.offlineReason === "timeout"
-                  ? t("offline.reasonTimeout")
-                  : syncStatus.offlineReason === "auth_failed"
-                    ? t("offline.reasonAuthFailed")
-                    : syncStatus.offlineReason === "network_offline"
-                      ? t("offline.reasonNetworkOffline")
-                      : syncStatus.offlineReason === "unreachable"
-                        ? t("offline.reasonUnreachable")
-                        : null;
               const lastSyncText = syncStatus.lastSyncedAt
                 ? t("offline.lastSynced", {
                     time: formatShortSyncTime(syncStatus.lastSyncedAt),
                   })
                 : t("offline.neverSynced");
-              const errorText = syncStatus.lastError?.trim() || reasonText;
               const canRetry = Boolean(
                 syncStatus.loggedIn || syncStatus.configured
               );
@@ -391,14 +381,14 @@ export const MobileMoreView: React.FC = () => {
                 >
                   <span
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                      isOffline
-                        ? "bg-amber-400/25 text-amber-700 dark:text-amber-300"
+                      isSyncError
+                        ? "bg-red-500/15 text-red-600 dark:text-red-400"
                         : syncStatus.loggedIn
                           ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
                           : "bg-surface-muted text-ink-muted"
                     }`}
                   >
-                    {isOffline || !syncStatus.loggedIn ? (
+                    {isSyncError || !syncStatus.loggedIn ? (
                       <CloudOff className="h-[18px] w-[18px]" />
                     ) : (
                       <Cloud className="h-[18px] w-[18px]" />
@@ -411,10 +401,10 @@ export const MobileMoreView: React.FC = () => {
                       </span>
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          isOffline
-                            ? "bg-amber-400/25 text-amber-900 dark:text-amber-200"
-                            : syncStatus.syncing
-                              ? "bg-amber-400/25 text-amber-900 dark:text-amber-200"
+                          syncStatus.syncing
+                            ? "bg-brand-soft text-brand-text"
+                            : isSyncError
+                              ? "bg-red-500/15 text-red-600 dark:text-red-300"
                               : syncStatus.loggedIn
                                 ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
                                 : "bg-surface-muted text-ink-muted"
@@ -429,7 +419,13 @@ export const MobileMoreView: React.FC = () => {
                               : t("nav.localOnly")}
                       </span>
                       {pendingChanges > 0 && (
-                        <span className="rounded-full bg-amber-400/25 px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-amber-900 dark:text-amber-200">
+                        <span
+                          className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                            isSyncError
+                              ? "bg-red-500/15 text-red-600 dark:text-red-300"
+                              : "bg-amber-400/25 text-amber-900 dark:text-amber-200"
+                          }`}
+                        >
                           {t("offline.pendingChanges", {
                             count: pendingChanges,
                           })}
@@ -439,11 +435,6 @@ export const MobileMoreView: React.FC = () => {
                     <span className="block truncate text-xs text-ink-muted">
                       {canRetry ? lastSyncText : t("more.e2eeSyncDesc")}
                     </span>
-                    {(isOffline || syncStatus.lastError) && errorText && (
-                      <span className="block break-words text-[11px] leading-snug text-amber-800 dark:text-amber-200">
-                        {errorText}
-                      </span>
-                    )}
                   </span>
                   <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted" />
                 </button>
