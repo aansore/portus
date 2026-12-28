@@ -328,7 +328,7 @@ export const VaultGate: React.FC = () => {
         )}
 
         {/* Mode Switcher */}
-        {isTauri && !reloginRequired && (
+        {isTauri && (!reloginRequired || !isSetup) && (
           <div className="mt-6 grid grid-cols-2 gap-1 rounded-full border border-line bg-surface-muted p-1">
             <button
               type="button"
@@ -367,7 +367,7 @@ export const VaultGate: React.FC = () => {
           </div>
         )}
 
-        {(isTauri && !reloginRequired && mode === "local") || isWebSessionLocked ? (
+        {(isTauri && (!reloginRequired || !isSetup) && mode === "local") || isWebSessionLocked ? (
           <form onSubmit={handleLocalSubmit} className="mt-5 space-y-4">
             {isWebSessionLocked && (
               <div className="rounded-xl border border-line bg-surface-muted px-3.5 py-2.5 text-xs">

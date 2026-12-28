@@ -29,7 +29,7 @@ export function normalizeAppSettings(
       : defaults.virtualKeyboardKeys;
   const scrollbackNum = Number(src.scrollback);
 
-  return {
+  const normalized: AppSettings = {
     ...defaults,
     ...src,
     theme:
@@ -53,10 +53,6 @@ export function normalizeAppSettings(
       typeof src.customServerUrl === "string"
         ? src.customServerUrl
         : defaults.customServerUrl,
-    customUpdaterUrl:
-      typeof src.customUpdaterUrl === "string"
-        ? src.customUpdaterUrl
-        : defaults.customUpdaterUrl,
     autoCheckUpdates:
       typeof src.autoCheckUpdates === "boolean"
         ? src.autoCheckUpdates
@@ -66,6 +62,8 @@ export function normalizeAppSettings(
     cursorStyle: normalizeCursorStyle(src.cursorStyle ?? defaults.cursorStyle),
     uiTheme: normalizeUiThemeMode(src.uiTheme ?? defaults.uiTheme),
   };
+  delete (normalized as unknown as Record<string, unknown>).customUpdaterUrl;
+  return normalized;
 }
 
 export function readDeviceSettings(

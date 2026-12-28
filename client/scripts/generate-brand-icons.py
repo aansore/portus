@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Generate unified transparent Portus brand icons for Web, Desktop, Mobile, and React UI.
+"""Generate unified Portus brand icons for Web, Desktop, Mobile, and React UI.
 
 Derives every icon asset from the committed master PNG at:
   client/assets/brand-icon-source.png
 
-Preserves full alpha transparency on RGBA assets, cleans stray low-alpha dust,
-crops tightly to the visual subject bounding box, and centers proportionally onto
-square canvases with platform-appropriate safe margins.
+Key design rules:
+- Launcher icons (`app-icon*.png`, `apple-touch-icon.png`, Android legacy
+  `ic_launcher.png` / `ic_launcher_round.png`) are FULL-BLEED OPAQUE #FFFFFF
+  squares with NO pre-baked rounded corners or dark corner pixels, so OS
+  launchers can apply their own masks cleanly without double-masking artifacts.
+- Android adaptive `ic_launcher_foreground.png` across all 5 densities uses a
+  transparent background and fill_ratio=0.54 so 100% of visible pixels lie
+  strictly inside Android's 66dp circular safe zone (of the 108dp canvas).
+- Desktop/Web/UI transparent assets keep pure (0,0,0,0) corners with clean
+  centered margins.
 """
 
 from __future__ import annotations
@@ -21,7 +28,17 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE_PNG = ROOT / "assets" / "brand-icon-source.png"
 PUBLIC_DIR = ROOT / "public"
 TAURI_ICONS_DIR = ROOT / "src-tauri" / "icons"
+ANDROID_ICONS_DIR = TAURI_ICONS_DIR / "android"
 UI_ASSETS_DIR = ROOT / "src" / "assets"
+
+ANDROID_DENSITIES = [
+    # (folder, legacy_launcher_size, adaptive_foreground_size)
+    ("mipmap-mdpi", 48, 108),
+    ("mipmap-hdpi", 72, 162),
+    ("mipmap-xhdpi", 96, 216),
+    ("mipmap-xxhdpi", 144, 324),
+    ("mipmap-xxxhdpi", 192, 432),
+]
 
 
 def load_trimmed_subject(src_path: Path) -> Image.Image:
@@ -59,7 +76,7 @@ def center_on_square_rgba(subject: Image.Image, canvas_size: int, fill_ratio: fl
     return canvas
 
 
-def center_on_square_rgb(
+def center_on_square_opaque_rgba(
     subject: Image.Image,
     canvas_size: int,
     fill_ratio: float,
@@ -67,7 +84,16 @@ def center_on_square_rgb(
 ) -> Image.Image:
     rgba = center_on_square_rgba(subject, canvas_size, fill_ratio)
     bg = Image.new("RGBA", (canvas_size, canvas_size), (*bg_rgb, 255))
-    return Image.alpha_composite(bg, rgba).convert("RGB")
+    return Image.alpha_composite(bg, rgba)
+
+
+def center_on_square_rgb(
+    subject: Image.Image,
+    canvas_size: int,
+    fill_ratio: float,
+    bg_rgb: tuple[int, int, int] = (255, 255, 255),
+) -> Image.Image:
+    return center_on_square_opaque_rgba(subject, canvas_size, fill_ratio, bg_rgb).convert("RGB")
 
 
 def png_bytes(img: Image.Image) -> bytes:
@@ -123,28 +149,39 @@ def write_embedded_svg(master: Image.Image, out_path: Path, embed_size: int = 25
 def main() -> None:
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
     TAURI_ICONS_DIR.mkdir(parents=True, exist_ok=True)
+    ANDROID_ICONS_DIR.mkdir(parents=True, exist_ok=True)
     UI_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
 
     subject = load_trimmed_subject(SOURCE_PNG)
     print(f"Loaded trimmed subject from {SOURCE_PNG} ({subject.size[0]}x{subject.size[1]})")
 
-    # Standard transparent master (~84% subject height for crisp web/desktop favicons & UI)
-    standard_master = center_on_square_rgba(subject, 1024, fill_ratio=0.84)
-    # Adaptive app-icon master (~80% subject height for Android adaptive safe zone & dock padding)
-    adaptive_master = center_on_square_rgba(subject, 1024, fill_ratio=0.80)
+    # Transparent masters for Web favicons, Windows/Linux desktop icons, and in-app UI
+    standard_master = center_on_square_rgba(subject, 1024, fill_ratio=0.82)
+    icns_master = center_on_square_rgba(subject, 1024, fill_ratio=0.78)
 
-    # Tauri desktop & mobile source icons (transparent background)
-    for filename, sz, src_img in [
-        ("app-icon.png", 1024, adaptive_master),
-        ("app-icon-dark.png", 1024, adaptive_master),
-        ("app-icon-light.png", 1024, adaptive_master),
-        ("icon.png", 512, standard_master),
-        ("128x128@2x.png", 256, standard_master),
-        ("128x128.png", 128, standard_master),
-        ("32x32.png", 32, standard_master),
+    # Full-bleed opaque #FFFFFF square launcher master (14%+ margin top/bottom, ~20.5% left/right)
+    # Prevents double-masking dark corners on iOS, Android, and desktop launchers.
+    launcher_master = center_on_square_opaque_rgba(subject, 1024, fill_ratio=0.72, bg_rgb=(255, 255, 255))
+
+    # Tauri launcher source icons (full-bleed opaque #FFFFFF square RGBA)
+    for filename, sz in [
+        ("app-icon.png", 1024),
+        ("app-icon-dark.png", 1024),
+        ("app-icon-light.png", 1024),
     ]:
         out = TAURI_ICONS_DIR / filename
-        src_img.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
+        launcher_master.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
+        print(f"Wrote {out} ({sz}x{sz} RGBA opaque #FFFFFF full-bleed)")
+
+    # Tauri desktop transparent icons
+    for filename, sz in [
+        ("icon.png", 512),
+        ("128x128@2x.png", 256),
+        ("128x128.png", 128),
+        ("32x32.png", 32),
+    ]:
+        out = TAURI_ICONS_DIR / filename
+        standard_master.resize((sz, sz), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
         print(f"Wrote {out} ({sz}x{sz} RGBA transparent)")
 
     # 32px layer first per Tauri v2 docs
@@ -154,8 +191,31 @@ def main() -> None:
     print(f"Wrote {tauri_ico} (frames: {ico_sizes})")
 
     tauri_icns = TAURI_ICONS_DIR / "icon.icns"
-    write_icns(adaptive_master, tauri_icns)
+    write_icns(icns_master, tauri_icns)
     print(f"Wrote {tauri_icns} (16..1024 ICNS transparent)")
+
+    # Pre-generated Android icon set across all 5 densities
+    # - ic_launcher_foreground.png: transparent RGBA, fill_ratio=0.54 (100% inside 66dp circle of 108dp canvas)
+    # - ic_launcher.png / ic_launcher_round.png: full-bleed opaque #FFFFFF square RGBA, fill_ratio=0.68
+    for density_dir, legacy_sz, fg_sz in ANDROID_DENSITIES:
+        out_dir = ANDROID_ICONS_DIR / density_dir
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        fg_img = center_on_square_rgba(subject, fg_sz, fill_ratio=0.54)
+        fg_out = out_dir / "ic_launcher_foreground.png"
+        fg_img.save(fg_out, format="PNG", optimize=True)
+
+        legacy_img = center_on_square_opaque_rgba(
+            subject, legacy_sz, fill_ratio=0.68, bg_rgb=(255, 255, 255)
+        )
+        for legacy_name in ("ic_launcher.png", "ic_launcher_round.png"):
+            legacy_out = out_dir / legacy_name
+            legacy_img.save(legacy_out, format="PNG", optimize=True)
+
+        print(
+            f"Wrote {out_dir} (fg={fg_sz}x{fg_sz} transparent safe-zone, "
+            f"legacy/round={legacy_sz}x{legacy_sz} opaque #FFFFFF)"
+        )
 
     # Web / PWA transparent icons
     write_ico(standard_master, PUBLIC_DIR / "favicon.ico", ico_sizes)
@@ -181,12 +241,12 @@ def main() -> None:
         write_embedded_svg(standard_master, svg_out, embed_size=256)
         print(f"Wrote {svg_out} (transparent SVG wrapper)")
 
-    # iOS Safari Add-to-Home-Screen icon MUST be opaque RGB square
+    # iOS Safari Add-to-Home-Screen icon MUST be opaque RGB full-bleed square
     apple_out = PUBLIC_DIR / "apple-touch-icon.png"
-    center_on_square_rgb(subject, 180, fill_ratio=0.80, bg_rgb=(255, 255, 255)).save(
+    center_on_square_rgb(subject, 180, fill_ratio=0.72, bg_rgb=(255, 255, 255)).save(
         apple_out, format="PNG", optimize=True
     )
-    print(f"Wrote {apple_out} (180x180 RGB opaque #FFFFFF)")
+    print(f"Wrote {apple_out} (180x180 RGB opaque #FFFFFF full-bleed)")
 
     # In-app React UI logo asset
     ui_logo_out = UI_ASSETS_DIR / "portus-logo.png"

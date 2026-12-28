@@ -121,7 +121,7 @@ Users can download and self-sign `Portus_<version>_ios_unsigned.ipa` with their 
 `build-server-docker` logs into `ghcr.io` automatically using `GITHUB_TOKEN` and builds multi-arch images (`linux/amd64`, `linux/arm64`) from `./server/Dockerfile` using QEMU, Docker Buildx, and GitHub Actions build cache (`type=gha`).
 
 Published image references:
-- `ghcr.io/<owner>/portus-server:<version>` (e.g., `0.3.3`)
+- `ghcr.io/<owner>/portus-server:<version>` (e.g., `0.3.4`)
 - `ghcr.io/<owner>/portus-server:<major>.<minor>` and `:<major>`
 - `ghcr.io/<owner>/portus-server:latest` (stable non-prerelease tags)
 - `ghcr.io/<owner>/portus-server:sha-<short_sha>`
@@ -154,26 +154,26 @@ To keep `main` green across all three runtime layers, configure a Branch Protect
 
 1. Ensure `main` passes all CI checks.
 2. Bump the application version consistently across:
-   - `client/package.json` (`"version": "0.3.3"`)
-   - `client/src-tauri/tauri.conf.json` (`"version": "0.3.3"`)
-   - `client/src-tauri/Cargo.toml` (`version = "0.3.3"`)
+   - `client/package.json` (`"version": "0.3.4"`)
+   - `client/src-tauri/tauri.conf.json` (`"version": "0.3.4"`)
+   - `client/src-tauri/Cargo.toml` (`version = "0.3.4"`)
 3. Commit the version bump to `main`, then create and push an annotated or lightweight SemVer tag:
 
 ```bash
 git checkout main
 git pull origin main
-git tag v0.3.3
-git push origin v0.3.3
+git tag v0.3.4
+git push origin v0.3.4
 ```
 
-4. Monitor progress under **GitHub -> Actions -> Release**. Once all jobs complete, the GitHub Release `v0.3.3` will contain:
+4. Monitor progress under **GitHub -> Actions -> Release**. Once all jobs complete, the GitHub Release `v0.3.4` will contain:
    - **Linux**: `.AppImage`, `.deb`, `.rpm` (+ `.sig` / `.AppImage.tar.gz.sig` if signed)
    - **Windows**: `.msi`, `.exe` (+ `.sig` if signed)
    - **macOS**: Apple Silicon (`aarch64`) & Intel (`x86_64`) `.dmg` (+ `.app.tar.gz` / `.sig` if signed)
    - **Desktop Updater Manifest**: `latest.json` (when `TAURI_SIGNING_PRIVATE_KEY` is configured)
-   - **Android**: per-ABI slim APKs (`Portus_0.3.3_android_arm64-v8a.apk`, `Portus_0.3.3_android_armeabi-v7a.apk`, `Portus_0.3.3_android_x86_64.apk`, `Portus_0.3.3_android_x86.apk`, or `-unsigned`) + `Portus_0.3.3_universal.aab` (signed or `-unsigned`)
-   - **iOS**: `Portus_0.3.3_ios.ipa` (signed when Apple signing secrets are set) or **`Portus_0.3.3_ios_unsigned.ipa`** (unsigned arm64 package ready for user self-signing)
-   - **Server Container**: `ghcr.io/<owner>/portus-server:0.3.3` (`linux/amd64`, `linux/arm64`)
+   - **Android**: per-ABI slim APKs (`Portus_0.3.4_android_arm64-v8a.apk`, `Portus_0.3.4_android_armeabi-v7a.apk`, `Portus_0.3.4_android_x86_64.apk`, `Portus_0.3.4_android_x86.apk`, or `-unsigned`) + `Portus_0.3.4_universal.aab` (signed or `-unsigned`)
+   - **iOS**: `Portus_0.3.4_ios.ipa` (signed when Apple signing secrets are set) or **`Portus_0.3.4_ios_unsigned.ipa`** (unsigned arm64 package ready for user self-signing)
+   - **Server Container**: `ghcr.io/<owner>/portus-server:0.3.4` (`linux/amd64`, `linux/arm64`)
 
 ### Prerelease Tags
 
@@ -187,7 +187,7 @@ Tags containing a hyphen (e.g., `v0.3.4-rc.1`) automatically:
 You can trigger `.github/workflows/release.yml` manually from **Actions -> Release -> Run workflow** or via GitHub CLI:
 
 ```bash
-gh workflow run release.yml -f tag=v0.3.3 -f prerelease=false
+gh workflow run release.yml -f tag=v0.3.4 -f prerelease=false
 ```
 
 If `tag` is left blank during `workflow_dispatch`, the workflow reads `.version` from `client/src-tauri/tauri.conf.json` and uses `v<version>`.

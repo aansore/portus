@@ -716,7 +716,10 @@ pub async fn sync_logout(state: State<'_, AppState>) -> Result<SyncStatus> {
 
 async fn map_revoked<T>(app: &AppHandle, state: &State<'_, AppState>, res: Result<T>) -> Result<T> {
     if let Err(crate::error::PortusError::SessionRevoked(ref reason)) = res {
-        state.sync.handle_session_revoked(app, reason.clone()).await;
+        state
+            .sync
+            .enter_offline_auth_degraded(app, reason.clone())
+            .await;
     }
     res
 }

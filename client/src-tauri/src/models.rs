@@ -189,7 +189,6 @@ pub struct AppSettings {
     pub copy_on_select: bool,
     pub scrollback: u32,
     pub custom_server_url: String,
-    pub custom_updater_url: String,
     pub auto_check_updates: bool,
     pub virtual_keyboard_keys: Vec<String>,
     #[serde(default = "default_language")]
@@ -209,7 +208,6 @@ impl Default for AppSettings {
             copy_on_select: false,
             scrollback: 5000,
             custom_server_url: String::new(),
-            custom_updater_url: String::new(),
             auto_check_updates: true,
             virtual_keyboard_keys: vec![
                 "Esc".to_string(),
@@ -338,6 +336,12 @@ pub struct SyncStatus {
     pub display_name: Option<String>,
     #[serde(default)]
     pub must_change_password: bool,
+    #[serde(default)]
+    pub offline: bool,
+    #[serde(default)]
+    pub offline_reason: Option<String>,
+    #[serde(default)]
+    pub pending_changes: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -634,5 +638,8 @@ mod tests {
         assert_eq!(parsed.language, "en");
         assert_eq!(parsed.cursor_style, "block");
         assert_eq!(parsed.ui_theme, "system");
+        assert!(parsed.auto_check_updates);
+        let serialized = serde_json::to_string(&parsed).expect("serialize AppSettings");
+        assert!(!serialized.contains("customUpdaterUrl"));
     }
 }

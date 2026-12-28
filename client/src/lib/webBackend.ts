@@ -16,6 +16,17 @@ import {
   randomUuid,
   utf8ToBytes,
 } from "./webCrypto";
+import {
+  classifyOfflineReason,
+  resolveConflictStrategy,
+  type OfflineReason,
+} from "./offlineSync";
+import {
+  clearEncryptedOfflineVault,
+  loadEncryptedOfflineVault,
+  saveEncryptedOfflineVault,
+  type OfflineVaultEntryWire,
+} from "./webOfflineCache";
 import type {
   AppSettings,
   AuthRevokedEvent,
@@ -47,8 +58,9 @@ import type {
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.3.3";
+const APP_VERSION = "0.3.4";
 export const MAX_CONNECTION_HISTORY_ITEMS = 15;
+const FETCH_TIMEOUT_MS = 10_000;
 
 const WEB_SESSION_KEY = "portus_web_session_v1";
 const WEB_LOCK_TIMEOUT_KEY = "portus_web_lock_timeout_minutes_v1";
@@ -83,7 +95,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   copyOnSelect: false,
   scrollback: 5000,
   customServerUrl: "",
-  customUpdaterUrl: "",
   autoCheckUpdates: true,
   virtualKeyboardKeys: DEFAULT_VIRTUAL_KEYS,
   language: detectInitialLanguage(),
@@ -236,6 +247,8 @@ interface WebSessionState {
   syncing: boolean;
   wsConnected: boolean;
   lastError: string | null;
+  offline: boolean;
+  offlineReason: OfflineReason | null;
 
   hosts: Map<string, SyncEntry<Host>>;
   groups: Map<string, SyncEntry<HostGroup>>;
@@ -269,6 +282,8 @@ const state: WebSessionState = {
   syncing: false,
   wsConnected: false,
   lastError: null,
+  offline: false,
+  offlineReason: null,
   hosts: new Map(),
   groups: new Map(),
   keys: new Map(),
@@ -327,6 +342,120 @@ let syncWsBackoffMs = 2000;
 let syncWsGeneration = 0;
 let syncWsHadConnection = false;
 
+function getOfflineStorage(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function serializeMapForOffline<T>(map: Map<string, SyncEntry<T>>): OfflineVaultEntryWire<T>[] {
+  const out: OfflineVaultEntryWire<T>[] = [];
+  for (const [id, entry] of map.entries()) {
+    out.push({
+      id,
+      entity: entry.entity,
+      version: entry.version,
+      deleted: entry.deleted,
+      updatedAt: entry.updatedAt,
+      dirty: entry.dirty,
+    });
+  }
+  return out;
+}
+
+function hydrateMapFromOffline<T>(
+  map: Map<string, SyncEntry<T>>,
+  entries: OfflineVaultEntryWire[]
+): void {
+  map.clear();
+  for (const entry of entries) {
+    if (!entry || typeof entry.id !== "string" || !entry.entity) continue;
+    map.set(entry.id, {
+      entity: entry.entity as T,
+      version: typeof entry.version === "number" ? entry.version : 1,
+      deleted: Boolean(entry.deleted),
+      updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : nowIso(),
+      dirty: Boolean(entry.dirty),
+    });
+  }
+}
+
+function persistOfflineVaultSnapshot(): void {
+  if (!state.unlocked || !state.syncEncKey) return;
+  saveEncryptedOfflineVault(getOfflineStorage(), state.syncEncKey, {
+    version: 1,
+    serverCursor: state.serverCursor,
+    lastSyncedAt: state.lastSyncedAt,
+    hosts: serializeMapForOffline(state.hosts),
+    groups: serializeMapForOffline(state.groups),
+    keys: serializeMapForOffline(state.keys),
+    snippets: serializeMapForOffline(state.snippets),
+    tunnels: serializeMapForOffline(state.tunnels),
+    history: serializeMapForOffline(state.history),
+  });
+}
+
+function hydrateOfflineVaultSnapshot(encKey: Uint8Array): boolean {
+  const snap = loadEncryptedOfflineVault(getOfflineStorage(), encKey);
+  if (!snap) return false;
+  state.serverCursor = snap.serverCursor;
+  state.lastSyncedAt = snap.lastSyncedAt;
+  hydrateMapFromOffline(state.hosts, snap.hosts);
+  hydrateMapFromOffline(state.groups, snap.groups);
+  hydrateMapFromOffline(state.keys, snap.keys);
+  hydrateMapFromOffline(state.snippets, snap.snippets);
+  hydrateMapFromOffline(state.tunnels, snap.tunnels);
+  hydrateMapFromOffline(state.history, snap.history);
+  return true;
+}
+
+function isBrowserOnline(): boolean {
+  if (typeof navigator === "undefined" || typeof navigator.onLine !== "boolean") {
+    return true;
+  }
+  return navigator.onLine;
+}
+
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = FETCH_TIMEOUT_MS
+): Promise<Response> {
+  if (init.signal) {
+    return fetch(input, init);
+  }
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => {
+    controller.abort(new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`));
+  }, timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+function enterWebOfflineMode(reason: OfflineReason, message: string, clearTokens = false): void {
+  if (clearTokens) {
+    state.accessToken = null;
+    state.refreshToken = null;
+    state.tokenExpiresAtMs = 0;
+  }
+  state.syncing = false;
+  state.wsConnected = false;
+  state.offline = true;
+  state.offlineReason = reason;
+  state.lastError = message;
+  emitSyncStatus();
+}
+
 function buildSyncStatusSnapshot(): SyncStatus {
   const persisted = readPersistedWebSession();
   return {
@@ -346,6 +475,9 @@ function buildSyncStatusSnapshot(): SyncStatus {
     syncing: state.syncing,
     wsConnected: state.wsConnected,
     lastError: state.lastError,
+    offline: state.offline,
+    offlineReason: state.offlineReason,
+    pendingChanges: state.unlocked ? collectDirtyItems().length : 0,
   };
 }
 
@@ -544,6 +676,8 @@ function clearSessionData(): void {
   state.syncing = false;
   state.wsConnected = false;
   state.lastError = null;
+  state.offline = false;
+  state.offlineReason = null;
   state.hosts.clear();
   state.groups.clear();
   state.keys.clear();
@@ -554,10 +688,13 @@ function clearSessionData(): void {
 }
 
 function forceWebRelogin(reason: string): void {
+  clearEncryptedOfflineVault(getOfflineStorage());
   clearPersistedWebSession();
   clearSessionData();
   state.reloginRequired = true;
   state.reloginReason = reason;
+  state.offline = true;
+  state.offlineReason = "auth_failed";
   state.lastError = reason;
   emitWebEvent<AuthRevokedEvent>("auth:revoked", { reason });
 }
@@ -583,18 +720,35 @@ async function refreshAccessToken(): Promise<string> {
 
   refreshInFlight = (async () => {
     const rt = state.refreshToken;
-    const resp = await fetch("/api/v1/auth/refresh", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: rt ? { "Content-Type": "application/json" } : undefined,
-      body: rt ? JSON.stringify({ refresh_token: rt }) : undefined,
-    });
+    let resp: Response;
+    try {
+      resp = await fetchWithTimeout("/api/v1/auth/refresh", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: rt ? { "Content-Type": "application/json" } : undefined,
+        body: rt ? JSON.stringify({ refresh_token: rt }) : undefined,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (state.unlocked) {
+        enterWebOfflineMode(classifyOfflineReason(msg, null, isBrowserOnline()), msg, false);
+      }
+      throw new Error(msg);
+    }
     if (!resp.ok) {
       const msg = await parseErrorMessage(resp, "Session refresh");
       if (resp.status === 401 || resp.status === 403) {
-        forceWebRelogin(
-          "This device session was revoked or expired. Please sign in with your email and master password."
-        );
+        const degradedMsg =
+          "This device session was revoked or expired. Working offline with cached data — sign in again to sync.";
+        if (state.unlocked) {
+          enterWebOfflineMode("auth_failed", degradedMsg, true);
+        } else {
+          forceWebRelogin(
+            "This device session was revoked or expired. Please sign in with your email and master password."
+          );
+        }
+      } else if (state.unlocked) {
+        enterWebOfflineMode(classifyOfflineReason(msg, resp.status, isBrowserOnline()), msg, false);
       }
       throw new Error(msg);
     }
@@ -602,6 +756,8 @@ async function refreshAccessToken(): Promise<string> {
     state.accessToken = data.access_token;
     state.refreshToken = data.refresh_token;
     state.tokenExpiresAtMs = Date.now() + Math.max(30, data.expires_in) * 1000;
+    state.offline = false;
+    state.offlineReason = null;
     if (data.session_expires_at) {
       state.sessionExpiresAt = data.session_expires_at;
     }
@@ -644,7 +800,7 @@ export async function webApiRequest<T>(
   }
   let token = state.accessToken;
   if (!token) {
-    throw new Error("Not signed in.");
+    token = await refreshAccessToken();
   }
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -656,23 +812,38 @@ export async function webApiRequest<T>(
       headers["Content-Type"] = "application/json";
       payload = JSON.stringify(body);
     }
-    const resp = await fetch(path, {
-      method: method.toUpperCase(),
-      credentials: "same-origin",
-      headers,
-      body: payload,
-      signal,
-    });
+    let resp: Response;
+    try {
+      resp = await fetchWithTimeout(path, {
+        method: method.toUpperCase(),
+        credentials: "same-origin",
+        headers,
+        body: payload,
+        signal,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (state.unlocked) {
+        enterWebOfflineMode(classifyOfflineReason(msg, null, isBrowserOnline()), msg, false);
+      }
+      throw new Error(msg);
+    }
 
     if (resp.status === 401) {
       if (attempt === 0) {
         token = await refreshAccessToken();
         continue;
       }
-      forceWebRelogin(
-        "Session expired or device revoked. Please sign in with your email and master password."
-      );
-      throw new Error("Session revoked or expired.");
+      const msg =
+        "Session expired or device revoked. Working offline with cached data — sign in again to sync.";
+      if (state.unlocked) {
+        enterWebOfflineMode("auth_failed", msg, true);
+      } else {
+        forceWebRelogin(
+          "Session expired or device revoked. Please sign in with your email and master password."
+        );
+      }
+      throw new Error(msg);
     }
 
     if (!resp.ok) {
@@ -682,7 +853,12 @@ export async function webApiRequest<T>(
         !path.startsWith("/api/v1/admin") &&
         msg.toLowerCase().includes("account is disabled")
       ) {
-        forceWebRelogin("Your account has been disabled by an administrator.");
+        const disabledMsg = "Your account has been disabled by an administrator.";
+        if (state.unlocked) {
+          enterWebOfflineMode("auth_failed", disabledMsg, true);
+        } else {
+          forceWebRelogin(disabledMsg);
+        }
       }
       throw new Error(msg);
     }
@@ -793,9 +969,10 @@ async function startSyncWs(): Promise<void> {
       if (msg.type === "session_revoked") {
         const human =
           msg.reason === "account_revoked"
-            ? "Your account was disabled or revoked. Please sign in again."
-            : "This device was revoked. Please sign in with your email and master password.";
-        forceWebRelogin(human);
+            ? "Your account was disabled or revoked. Working offline with cached data — sign in again to sync."
+            : "This device was revoked. Working offline with cached data — sign in again to sync.";
+        enterWebOfflineMode("auth_failed", human, true);
+        stopSyncWs();
         return;
       }
       if (
@@ -814,14 +991,14 @@ async function startSyncWs(): Promise<void> {
     if (gen !== syncWsGeneration) return;
     state.wsConnected = false;
     syncWs = null;
-    emitSyncStatus();
     if (ev.code === 4001) {
       const human = ev.reason
-        ? `Session revoked (${ev.reason}). Please sign in with your email and master password.`
-        : "This device was revoked. Please sign in with your email and master password.";
-      forceWebRelogin(human);
+        ? `Session revoked (${ev.reason}). Working offline with cached data — sign in again to sync.`
+        : "This device was revoked. Working offline with cached data — sign in again to sync.";
+      enterWebOfflineMode("auth_failed", human, true);
       return;
     }
+    emitSyncStatus();
     scheduleSyncWsReconnect(gen);
   };
 
@@ -836,31 +1013,7 @@ async function startSyncWs(): Promise<void> {
 // Sync Engine (Push Dirty -> Pull Incremental -> LWW Decrypt)
 // ============================================================================
 
-function remoteWins(
-  remoteVer: number,
-  remoteUpdatedAt: string,
-  localVer: number,
-  localUpdatedAt: string
-): boolean {
-  if (remoteVer !== localVer) {
-    return remoteVer > localVer;
-  }
-  const rt = Date.parse(remoteUpdatedAt);
-  const lt = Date.parse(localUpdatedAt);
-  if (!Number.isNaN(rt) && !Number.isNaN(lt)) {
-    return rt >= lt;
-  }
-  return remoteUpdatedAt >= localUpdatedAt;
-}
-
-function timestampsEqual(a: string, b: string): boolean {
-  const ta = Date.parse(a);
-  const tb = Date.parse(b);
-  if (!Number.isNaN(ta) && !Number.isNaN(tb)) {
-    return ta === tb;
-  }
-  return a === b;
-}
+// Conflict resolution lives in ./offlineSync.ts (resolveConflictStrategy).
 
 function getMapForType(
   itemType: SyncItemType
@@ -909,7 +1062,8 @@ function applyRemoteItem(
   plaintextJson: string | null,
   version: number,
   deleted: boolean,
-  updatedAt: string
+  updatedAt: string,
+  fromPushConflict = false
 ): boolean {
   // Per-device preferences are strictly local and never overwritten by sync.
   if (itemType === "setting") {
@@ -923,17 +1077,25 @@ function applyRemoteItem(
   }
 
   const existing = map.get(id);
-  if (existing && !remoteWins(version, updatedAt, existing.version, existing.updatedAt)) {
-    return false;
-  }
-  if (
-    existing &&
-    !existing.dirty &&
-    existing.version === version &&
-    existing.deleted === deleted &&
-    timestampsEqual(existing.updatedAt, updatedAt)
-  ) {
-    return false;
+  if (existing) {
+    const decision = resolveConflictStrategy({
+      localDirty: existing.dirty,
+      localVersion: existing.version,
+      localDeleted: existing.deleted,
+      localUpdatedAt: existing.updatedAt,
+      remoteVersion: version,
+      remoteDeleted: deleted,
+      remoteUpdatedAt: updatedAt,
+      source: fromPushConflict ? "push_conflict" : "pull",
+    });
+    if (decision === "keep_local_bump") {
+      existing.version = Math.max(existing.version, version) + 1;
+      existing.dirty = true;
+      return false;
+    }
+    if (decision === "noop") {
+      return false;
+    }
   }
 
   if (deleted) {
@@ -1037,9 +1199,11 @@ async function performSyncCycle(): Promise<SyncResult> {
     let conflictsResolved = 0;
     let serverCursor = state.serverCursor;
 
-    // 1. Push dirty items
-    const dirty = collectDirtyItems();
-    if (dirty.length > 0) {
+    // 1. Push dirty items (with at most 1 bounded follow-up pass if a conflict kept local edit)
+    for (let pass = 0; pass < 2; pass++) {
+      const dirty = collectDirtyItems();
+      if (dirty.length === 0) break;
+
       const pushItems: SyncPushItemWire[] = [];
       const pushedMeta: Array<{ id: string; itemType: SyncItemType; version: number }> = [];
 
@@ -1073,9 +1237,11 @@ async function performSyncCycle(): Promise<SyncResult> {
       }>("POST", "/api/v1/sync/push", { items: pushItems });
 
       const accepted = pushResp.accepted ?? [];
-      pushedCount = accepted.length;
+      const passPushed = accepted.length;
+      pushedCount += passPushed;
       markDirtyEntriesSynced(pushedMeta, accepted);
 
+      let keptLocalDirty = false;
       for (const conflict of pushResp.conflicts ?? []) {
         const aad = utf8ToBytes(`${conflict.item_type}:${conflict.id}`);
         const plaintext = conflict.ciphertext
@@ -1088,18 +1254,25 @@ async function performSyncCycle(): Promise<SyncResult> {
             plaintext,
             conflict.version,
             conflict.deleted,
-            conflict.updated_at
+            conflict.updated_at,
+            true
           )
         ) {
           conflictsResolved += 1;
+        } else {
+          keptLocalDirty = true;
         }
       }
 
       if (
         (pushResp.conflicts?.length ?? 0) === 0 &&
-        pushResp.server_cursor === serverCursor + pushedCount
+        pushResp.server_cursor === serverCursor + passPushed
       ) {
         serverCursor = pushResp.server_cursor;
+      }
+
+      if (!keptLocalDirty || pass === 1) {
+        break;
       }
     }
 
@@ -1123,7 +1296,8 @@ async function performSyncCycle(): Promise<SyncResult> {
             plaintext,
             item.version,
             item.deleted,
-            item.updated_at
+            item.updated_at,
+            false
           )
         ) {
           pulledCount += 1;
@@ -1142,6 +1316,10 @@ async function performSyncCycle(): Promise<SyncResult> {
     state.serverCursor = serverCursor;
     state.lastSyncedAt = syncedAt;
     state.syncing = false;
+    state.offline = false;
+    state.offlineReason = null;
+    state.lastError = null;
+    persistOfflineVaultSnapshot();
 
     const result: SyncResult = {
       pushed: pushedCount,
@@ -1154,8 +1332,12 @@ async function performSyncCycle(): Promise<SyncResult> {
     emitWebEvent<SyncUpdatedEvent>("sync:updated", result);
     return result;
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
     state.syncing = false;
-    state.lastError = err instanceof Error ? err.message : String(err);
+    state.offline = true;
+    state.offlineReason = classifyOfflineReason(msg, null, isBrowserOnline());
+    state.lastError = msg;
+    persistOfflineVaultSnapshot();
     emitSyncStatus();
     throw err;
   }
@@ -1303,34 +1485,22 @@ export async function webVaultTryAutoUnlock(): Promise<VaultStatus> {
     return webVaultStatus();
   }
 
-  let refResp: Response;
+  let refResp: Response | null = null;
+  let refreshErrMsg: string | null = null;
+  let refreshStatus: number | null = null;
   try {
-    refResp = await fetch("/api/v1/auth/refresh", {
+    refResp = await fetchWithTimeout("/api/v1/auth/refresh", {
       method: "POST",
       credentials: "same-origin",
     });
+    if (!refResp.ok) {
+      refreshStatus = refResp.status;
+      refreshErrMsg = await parseErrorMessage(refResp, "Session restore");
+    }
   } catch (err) {
-    syncEncKey.fill(0);
-    state.lastError =
+    refreshErrMsg =
       err instanceof Error ? err.message : "Failed to reach Portus server.";
-    return webVaultStatus();
   }
-
-  if (refResp.status === 401 || refResp.status === 403 || refResp.status === 400) {
-    syncEncKey.fill(0);
-    forceWebRelogin(
-      "This device session was revoked or expired. Please sign in with your email and master password."
-    );
-    return webVaultStatus();
-  }
-  if (!refResp.ok) {
-    syncEncKey.fill(0);
-    state.lastError = await parseErrorMessage(refResp, "Session restore");
-    return webVaultStatus();
-  }
-
-  const refData = (await refResp.json()) as RefreshResponseWire;
-  const sessionExp = refData.session_expires_at || persisted.sessionExpiresAt;
 
   clearSessionData();
   state.unlocked = true;
@@ -1343,20 +1513,46 @@ export async function webVaultTryAutoUnlock(): Promise<VaultStatus> {
   state.role = persisted.role;
   state.displayName = persisted.displayName;
   state.mustChangePassword = Boolean(persisted.mustChangePassword);
+  state.sessionExpiresAt = persisted.sessionExpiresAt;
+  state.kdfSalt = persisted.kdfSalt;
+  state.kdfParams = persisted.kdfParams;
+  state.syncEncKey = syncEncKey;
+
+  const hasOfflineCache = hydrateOfflineVaultSnapshot(syncEncKey);
+
+  if (!refResp || !refResp.ok) {
+    const reason = classifyOfflineReason(refreshErrMsg, refreshStatus, isBrowserOnline());
+    const degradedMsg =
+      reason === "auth_failed"
+        ? "This device session was revoked or expired. Working offline with cached data — sign in again to sync."
+        : refreshErrMsg || "Server unreachable. Working offline with cached data.";
+    if (!hasOfflineCache && reason === "auth_failed") {
+      forceWebRelogin(
+        "This device session was revoked or expired. Please sign in with your email and master password."
+      );
+      return webVaultStatus();
+    }
+    enterWebOfflineMode(reason, degradedMsg, true);
+    return webVaultStatus();
+  }
+
+  const refData = (await refResp.json()) as RefreshResponseWire;
+  const sessionExp = refData.session_expires_at || persisted.sessionExpiresAt;
+
   state.accessToken = refData.access_token;
   state.refreshToken = refData.refresh_token;
   state.tokenExpiresAtMs = Date.now() + Math.max(30, refData.expires_in) * 1000;
   state.sessionExpiresAt = sessionExp;
-  state.kdfSalt = persisted.kdfSalt;
-  state.kdfParams = persisted.kdfParams;
-  state.syncEncKey = syncEncKey;
+  state.offline = false;
+  state.offlineReason = null;
+  state.lastError = null;
 
   persisted.sessionExpiresAt = sessionExp;
   persisted.lastActivityAt = nowIso();
   writePersistedWebSession(persisted);
 
   await webSyncRefreshProfile().catch(() => {});
-  if (state.unlocked) {
+  if (state.unlocked && state.accessToken) {
     await webSyncNow().catch(() => {});
     void startSyncWs();
   }
@@ -1398,22 +1594,22 @@ export async function webVaultUnlock(masterPassword: string): Promise<VaultStatu
     throw new Error("Invalid master password.");
   }
 
-  const refResp = await fetch("/api/v1/auth/refresh", {
-    method: "POST",
-    credentials: "same-origin",
-  });
-  if (!refResp.ok) {
-    keys.syncEncKey.fill(0);
-    if (refResp.status === 401 || refResp.status === 403 || refResp.status === 400) {
-      forceWebRelogin(
-        "This device session was revoked or expired. Please sign in with your email and master password."
-      );
+  let refResp: Response | null = null;
+  let refreshErrMsg: string | null = null;
+  let refreshStatus: number | null = null;
+  try {
+    refResp = await fetchWithTimeout("/api/v1/auth/refresh", {
+      method: "POST",
+      credentials: "same-origin",
+    });
+    if (!refResp.ok) {
+      refreshStatus = refResp.status;
+      refreshErrMsg = await parseErrorMessage(refResp, "Session unlock");
     }
-    throw new Error(await parseErrorMessage(refResp, "Session unlock"));
+  } catch (err) {
+    refreshErrMsg =
+      err instanceof Error ? err.message : "Failed to reach Portus server.";
   }
-
-  const refData = (await refResp.json()) as RefreshResponseWire;
-  const sessionExp = refData.session_expires_at || persisted.sessionExpiresAt;
 
   clearSessionData();
   state.unlocked = true;
@@ -1426,13 +1622,42 @@ export async function webVaultUnlock(masterPassword: string): Promise<VaultStatu
   state.role = persisted.role;
   state.displayName = persisted.displayName;
   state.mustChangePassword = Boolean(persisted.mustChangePassword);
+  state.sessionExpiresAt = persisted.sessionExpiresAt;
+  state.kdfSalt = persisted.kdfSalt;
+  state.kdfParams = persisted.kdfParams;
+  state.syncEncKey = keys.syncEncKey;
+
+  const hasOfflineCache = hydrateOfflineVaultSnapshot(keys.syncEncKey);
+
+  if (!refResp || !refResp.ok) {
+    const reason = classifyOfflineReason(refreshErrMsg, refreshStatus, isBrowserOnline());
+    const degradedMsg =
+      reason === "auth_failed"
+        ? "This device session was revoked or expired. Working offline with cached data — sign in again to sync."
+        : refreshErrMsg || "Server unreachable. Working offline with cached data.";
+    if (!hasOfflineCache && reason === "auth_failed") {
+      forceWebRelogin(
+        "This device session was revoked or expired. Please sign in with your email and master password."
+      );
+      throw new Error(refreshErrMsg || "This device session was revoked or expired.");
+    }
+    persisted.lastActivityAt = nowIso();
+    persisted.wrappedSyncKey = wrapSyncKeyForReload(keys.syncEncKey, persisted.sessionExpiresAt);
+    writePersistedWebSession(persisted);
+    enterWebOfflineMode(reason, degradedMsg, true);
+    return webVaultStatus();
+  }
+
+  const refData = (await refResp.json()) as RefreshResponseWire;
+  const sessionExp = refData.session_expires_at || persisted.sessionExpiresAt;
+
   state.accessToken = refData.access_token;
   state.refreshToken = refData.refresh_token;
   state.tokenExpiresAtMs = Date.now() + Math.max(30, refData.expires_in) * 1000;
   state.sessionExpiresAt = sessionExp;
-  state.kdfSalt = persisted.kdfSalt;
-  state.kdfParams = persisted.kdfParams;
-  state.syncEncKey = keys.syncEncKey;
+  state.offline = false;
+  state.offlineReason = null;
+  state.lastError = null;
 
   persisted.sessionExpiresAt = sessionExp;
   persisted.lastActivityAt = nowIso();
@@ -1440,8 +1665,8 @@ export async function webVaultUnlock(masterPassword: string): Promise<VaultStatu
   writePersistedWebSession(persisted);
 
   await webSyncRefreshProfile().catch(() => {});
-  if (state.unlocked) {
-    await webSyncNow();
+  if (state.unlocked && state.accessToken) {
+    await webSyncNow().catch(() => {});
     void startSyncWs();
   }
   return webVaultStatus();
@@ -1512,7 +1737,29 @@ export async function webSyncLogin(
   }
   const auth = (await loginResp.json()) as AuthResponseWire;
 
+  const preserveSameUserOffline =
+    state.unlocked &&
+    Boolean(state.email) &&
+    state.email!.toLowerCase() === (auth.email || normEmail).toLowerCase();
+  const savedHosts = preserveSameUserOffline ? new Map(state.hosts) : null;
+  const savedGroups = preserveSameUserOffline ? new Map(state.groups) : null;
+  const savedKeys = preserveSameUserOffline ? new Map(state.keys) : null;
+  const savedSnippets = preserveSameUserOffline ? new Map(state.snippets) : null;
+  const savedTunnels = preserveSameUserOffline ? new Map(state.tunnels) : null;
+  const savedHistory = preserveSameUserOffline ? new Map(state.history) : null;
+  const savedCursor = preserveSameUserOffline ? state.serverCursor : 0;
+
   clearSessionData();
+
+  if (preserveSameUserOffline) {
+    if (savedHosts) state.hosts = savedHosts;
+    if (savedGroups) state.groups = savedGroups;
+    if (savedKeys) state.keys = savedKeys;
+    if (savedSnippets) state.snippets = savedSnippets;
+    if (savedTunnels) state.tunnels = savedTunnels;
+    if (savedHistory) state.history = savedHistory;
+    state.serverCursor = savedCursor;
+  }
 
   const kdfSalt = auth.kdf_salt || kdf.kdf_salt;
   const kdfParams = auth.kdf_params || kdf.kdf_params;
@@ -1522,6 +1769,9 @@ export async function webSyncLogin(
   state.unlocked = true;
   state.reloginRequired = false;
   state.reloginReason = null;
+  state.offline = false;
+  state.offlineReason = null;
+  state.lastError = null;
   state.email = auth.email || normEmail;
   state.userId = auth.user_id;
   state.deviceId = auth.device_id;
@@ -1536,6 +1786,10 @@ export async function webSyncLogin(
   state.kdfSalt = kdfSalt;
   state.kdfParams = kdfParams;
   state.syncEncKey = keys.syncEncKey;
+
+  if (!preserveSameUserOffline) {
+    hydrateOfflineVaultSnapshot(keys.syncEncKey);
+  }
 
   const canary = encryptB64(
     keys.syncEncKey,
@@ -1559,7 +1813,7 @@ export async function webSyncLogin(
     wrappedSyncKey: wrapSyncKeyForReload(keys.syncEncKey, sessionExpiresAt),
   });
 
-  // 4. Pull & decrypt encrypted vault
+  // 4. Pull & decrypt encrypted vault (merging any preserved dirty items)
   await webSyncNow();
 
   // 5. Connect Sync WebSocket
@@ -1575,6 +1829,7 @@ export async function webSyncLogout(): Promise<SyncStatus> {
     credentials: "same-origin",
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
   }).catch(() => {});
+  clearEncryptedOfflineVault(getOfflineStorage());
   clearPersistedWebSession();
   clearSessionData();
   state.reloginRequired = false;
@@ -1584,6 +1839,17 @@ export async function webSyncLogout(): Promise<SyncStatus> {
 
 export async function webSyncNow(): Promise<SyncResult> {
   return enqueueSync(() => performSyncCycle());
+}
+
+async function persistAndTrySync(): Promise<void> {
+  persistOfflineVaultSnapshot();
+  emitSyncStatus();
+  if (!state.accessToken) {
+    return;
+  }
+  await webSyncNow().catch(() => {
+    // Kept dirty locally in encrypted offline cache; will resync on reconnect.
+  });
 }
 
 export async function webSyncStatus(): Promise<SyncStatus> {
@@ -1816,7 +2082,7 @@ export async function webHostSave(host: Host): Promise<Host> {
     updatedAt: now,
     dirty: true,
   });
-  await webSyncNow();
+  await persistAndTrySync();
   return saved;
 }
 
@@ -1834,7 +2100,7 @@ export async function webHostDelete(id: string): Promise<void> {
     updatedAt: now,
     dirty: true,
   });
-  await webSyncNow();
+  await persistAndTrySync();
 }
 
 export async function webGroupList(): Promise<HostGroup[]> {
@@ -1863,7 +2129,7 @@ export async function webGroupSave(group: HostGroup): Promise<HostGroup> {
     updatedAt: now,
     dirty: true,
   });
-  await webSyncNow();
+  await persistAndTrySync();
   return saved;
 }
 
@@ -1892,7 +2158,7 @@ export async function webGroupDelete(id: string): Promise<void> {
       });
     }
   }
-  await webSyncNow();
+  await persistAndTrySync();
 }
 
 export async function webHistoryList(
@@ -1917,7 +2183,7 @@ export async function webHistoryDelete(id: string): Promise<void> {
     updatedAt: now,
     dirty: true,
   });
-  await webSyncNow().catch(() => {});
+  await persistAndTrySync();
 }
 
 export async function webHistoryClear(): Promise<void> {
@@ -1935,7 +2201,7 @@ export async function webHistoryClear(): Promise<void> {
     changed = true;
   }
   if (changed) {
-    await webSyncNow().catch(() => {});
+    await persistAndTrySync();
   }
 }
 
@@ -2236,7 +2502,7 @@ export async function webSshConfigImport(
     });
   }
   if (hosts.length > 0) {
-    await webSyncNow();
+    await persistAndTrySync();
   }
 
   return {
@@ -2321,7 +2587,7 @@ export async function webKeySave(key: SshKey): Promise<SshKey> {
     updatedAt: now,
     dirty: true,
   });
-  await webSyncNow();
+  await persistAndTrySync();
   return saved;
 }
 
@@ -2339,7 +2605,7 @@ export async function webKeyDelete(id: string): Promise<void> {
     updatedAt: now,
     dirty: true,
   });
-  await webSyncNow();
+  await persistAndTrySync();
 }
 
 export async function webKeyGenerateEd25519(
@@ -2420,7 +2686,7 @@ export async function webSnippetSave(snippet: Snippet): Promise<Snippet> {
     updatedAt: now,
     dirty: true,
   });
-  await webSyncNow();
+  await persistAndTrySync();
   return saved;
 }
 
@@ -2438,7 +2704,7 @@ export async function webSnippetDelete(id: string): Promise<void> {
     updatedAt: now,
     dirty: true,
   });
-  await webSyncNow();
+  await persistAndTrySync();
 }
 
 export async function webSnippetExecOnHosts(
@@ -2496,7 +2762,7 @@ export async function webTunnelRuleSave(
     updatedAt: now,
     dirty: true,
   });
-  await webSyncNow();
+  await persistAndTrySync();
   return saved;
 }
 
@@ -2514,7 +2780,7 @@ export async function webTunnelRuleDelete(id: string): Promise<void> {
     updatedAt: now,
     dirty: true,
   });
-  await webSyncNow();
+  await persistAndTrySync();
 }
 
 export async function webTunnelStart(_ruleId: string): Promise<TunnelStats> {
@@ -2681,9 +2947,7 @@ export async function webSshConnect(
     dirty: true,
   });
   pruneWebHistory(now, true);
-  void webSyncNow().catch(() => {
-    // Offline or temporarily unreachable; dirty record will sync on next cycle.
-  });
+  void persistAndTrySync();
 
   const wsUrl = `${getWsOrigin()}/api/v1/web/ssh/ws?token=${encodeURIComponent(token)}`;
   const ws = new WebSocket(wsUrl);
@@ -2790,7 +3054,7 @@ export async function webSshConnect(
             msg.status === "disconnected" ||
             msg.status === "error"
           ) {
-            void webSyncNow().catch(() => {});
+            void persistAndTrySync();
           }
         }
         emitWebEvent<TerminalStatusEvent>("terminal:status", {
@@ -2832,7 +3096,7 @@ export async function webSshConnect(
         updatedAt,
         dirty: true,
       });
-      void webSyncNow().catch(() => {});
+      void persistAndTrySync();
     }
     if (
       !session.closedByClient &&

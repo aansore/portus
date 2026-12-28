@@ -236,14 +236,19 @@ assert.equal(xtermSrc.includes("handleTerminalContextMenu"), true);
 assert.equal(xtermSrc.includes("handleRequestPaste"), true);
 assert.equal(xtermSrc.includes("multilinePaste"), true);
 
-// 6. Version 0.3.3 consistency
+// 6. Version >= 0.3.3 consistency across manifests and webBackend
 const pkg = JSON.parse(fs.readFileSync(path.join(clientDir, "package.json"), "utf8"));
 const tauriConf = JSON.parse(fs.readFileSync(path.join(clientDir, "src-tauri/tauri.conf.json"), "utf8"));
 const cargoToml = fs.readFileSync(path.join(clientDir, "src-tauri/Cargo.toml"), "utf8");
 const webBackend = fs.readFileSync(path.join(srcDir, "lib/webBackend.ts"), "utf8");
-assert.equal(pkg.version, "0.3.3");
-assert.equal(tauriConf.version, "0.3.3");
-assert.equal(cargoToml.includes('version = "0.3.3"'), true);
-assert.equal(webBackend.includes('const APP_VERSION = "0.3.3";'), true);
+const cargoMatch = cargoToml.match(/^version = "([^"]+)"/m);
+const webMatch = webBackend.match(/const APP_VERSION = "([^"]+)";/);
+assert.ok(cargoMatch, "Cargo.toml version missing");
+assert.ok(webMatch, "webBackend.ts APP_VERSION missing");
+const [maj, min, pat] = pkg.version.split(".").map(Number);
+assert.equal(maj > 0 || min > 3 || (min === 3 && pat >= 3), true, `Expected version >= 0.3.3, got ${pkg.version}`);
+assert.equal(tauriConf.version, pkg.version);
+assert.equal(cargoMatch[1], pkg.version);
+assert.equal(webMatch[1], pkg.version);
 
 console.log("v0.3.3 batch exec modal, empty default selection, editable/terminal long-press & safe paste, icon dropdown, transparent brand icons, and version checks passed.");

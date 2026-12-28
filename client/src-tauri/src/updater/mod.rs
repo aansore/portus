@@ -8,20 +8,12 @@ use crate::{
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn resolve_endpoints(
     server_url: Option<String>,
-    settings: &AppSettings,
+    _settings: &AppSettings,
 ) -> Option<Vec<reqwest::Url>> {
     let raw = server_url
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let s = settings.custom_updater_url.trim();
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
-            }
-        })?;
+        .filter(|s| !s.is_empty())?;
 
     let template = if raw.contains("{{target}}") || raw.ends_with(".json") {
         raw.to_string()

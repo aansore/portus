@@ -344,7 +344,8 @@ export const App: React.FC = () => {
   ]);
 
   useEffect(() => {
-    if (!vaultStatus.unlocked || !isSyncLoggedIn) return;
+    const syncConfigured = usePortusStore.getState().syncStatus.configured;
+    if (!vaultStatus.unlocked || (!isSyncLoggedIn && !syncConfigured)) return;
 
     let lastTriggerMs = 0;
     const triggerCatchUp = (minGapMs = 3_000) => {
@@ -356,6 +357,9 @@ export const App: React.FC = () => {
 
     const onFocus = () => triggerCatchUp(3_000);
     const onOnline = () => triggerCatchUp(1_000);
+    const onOffline = () => {
+      usePortusStore.getState().markNetworkOffline();
+    };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         triggerCatchUp(3_000);
@@ -364,6 +368,7 @@ export const App: React.FC = () => {
 
     window.addEventListener("focus", onFocus);
     window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     const timer = window.setInterval(() => {
@@ -375,6 +380,7 @@ export const App: React.FC = () => {
     return () => {
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.clearInterval(timer);
     };

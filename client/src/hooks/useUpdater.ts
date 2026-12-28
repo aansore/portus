@@ -29,9 +29,6 @@ export function useUpdater(): UpdaterController {
   const autoCheckUpdates = usePortusStore(
     (s) => s.settings.autoCheckUpdates
   );
-  const customUpdaterUrl = usePortusStore(
-    (s) => s.settings.customUpdaterUrl
-  );
   const unlocked = usePortusStore((s) => s.vaultStatus.unlocked);
   const settingsLoaded = usePortusStore((s) => s.settingsLoaded);
   const pushToast = usePortusStore((s) => s.pushToast);
@@ -86,8 +83,7 @@ export function useUpdater(): UpdaterController {
           return;
         }
 
-        const serverUrl = customUpdaterUrl.trim() || null;
-        const result = await updaterCheck(serverUrl);
+        const result = await updaterCheck(null);
         setUpdateInfo(result);
 
         if (!result.supported) {
@@ -133,7 +129,7 @@ export function useUpdater(): UpdaterController {
         setChecking(false);
       }
     },
-    [customUpdaterUrl, pushToast]
+    [pushToast]
   );
 
   useEffect(() => {
@@ -169,8 +165,7 @@ export function useUpdater(): UpdaterController {
       error: null,
     });
     try {
-      const serverUrl = customUpdaterUrl.trim() || null;
-      await updaterDownloadAndInstall(serverUrl);
+      await updaterDownloadAndInstall(null);
       setProgress((prev) => ({
         downloaded: prev?.downloaded ?? 0,
         total: prev?.total ?? null,
@@ -189,7 +184,7 @@ export function useUpdater(): UpdaterController {
         error: msg,
       });
     }
-  }, [customUpdaterUrl]);
+  }, []);
 
   const restartNow = useCallback(async () => {
     try {

@@ -124,7 +124,6 @@ export interface AppSettings {
   copyOnSelect: boolean;
   scrollback: number;
   customServerUrl: string;
-  customUpdaterUrl: string;
   autoCheckUpdates: boolean;
   virtualKeyboardKeys: string[];
   language: AppLanguage;
@@ -209,6 +208,9 @@ export interface SyncStatus {
   syncing: boolean;
   wsConnected: boolean;
   lastError?: string | null;
+  offline?: boolean;
+  offlineReason?: "unreachable" | "timeout" | "auth_failed" | "network_offline" | null;
+  pendingChanges?: number;
 }
 
 export interface KdfParams {

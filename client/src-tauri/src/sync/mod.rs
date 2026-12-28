@@ -30,6 +30,8 @@ struct SyncRuntime {
     syncing: bool,
     ws_connected: bool,
     last_error: Option<String>,
+    offline: bool,
+    offline_reason: Option<String>,
     ws_shutdown: Option<watch::Sender<bool>>,
     auto_sync_running: bool,
     auto_sync_pending: bool,
@@ -76,6 +78,9 @@ impl SyncManager {
                 role: None,
                 display_name: None,
                 must_change_password: false,
+                offline: rt.offline,
+                offline_reason: rt.offline_reason.clone(),
+                pending_changes: 0,
             });
         }
 
@@ -86,6 +91,7 @@ impl SyncManager {
             .server_url
             .filter(|s| !s.is_empty())
             .or_else(|| self.storage.saved_server_url());
+        let pending_changes = self.storage.count_dirty_items().unwrap_or(0);
 
         Ok(SyncStatus {
             configured,
@@ -102,6 +108,9 @@ impl SyncManager {
             role: creds.role,
             display_name: creds.display_name,
             must_change_password: creds.must_change_password,
+            offline: rt.offline,
+            offline_reason: rt.offline_reason.clone(),
+            pending_changes,
         })
     }
 
@@ -353,8 +362,18 @@ impl SyncManager {
         {
             let mut rt = self.runtime.write().await;
             rt.syncing = false;
-            if let Err(ref e) = res {
-                rt.last_error = Some(e.to_string());
+            match &res {
+                Ok(_) => {
+                    rt.offline = false;
+                    rt.offline_reason = None;
+                    rt.last_error = None;
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    rt.offline = true;
+                    rt.offline_reason = Some(classify_sync_offline_reason(&msg).to_string());
+                    rt.last_error = Some(msg);
+                }
             }
         }
         self.emit_status(&app).await;
@@ -410,7 +429,7 @@ impl SyncManager {
                 match manager.sync_now(app.clone()).await {
                     Ok(_) => {}
                     Err(PortusError::SessionRevoked(reason)) => {
-                        manager.handle_session_revoked(&app, reason).await;
+                        manager.enter_offline_auth_degraded(&app, reason).await;
                         let mut rt = manager.runtime.write().await;
                         rt.auto_sync_pending = false;
                         rt.auto_sync_running = false;
@@ -446,9 +465,12 @@ impl SyncManager {
         let mut conflicts_resolved = 0usize;
         let mut server_cursor = creds.server_cursor;
 
-        // 1. Push dirty local items
-        let dirty_items = self.storage.get_dirty_items()?;
-        if !dirty_items.is_empty() {
+        // 1. Push dirty local items (with at most 1 bounded follow-up pass if a conflict kept local edit)
+        for pass in 0..2 {
+            let dirty_items = self.storage.get_dirty_items()?;
+            if dirty_items.is_empty() {
+                break;
+            }
             let mut push_items = Vec::with_capacity(dirty_items.len());
             let mut pushed_meta = Vec::with_capacity(dirty_items.len());
             for rec in dirty_items {
@@ -476,10 +498,12 @@ impl SyncManager {
                 )
                 .await?;
 
-            pushed_count = push_resp.accepted.len();
+            let pass_pushed = push_resp.accepted.len();
+            pushed_count += pass_pushed;
             self.storage
                 .mark_synced(&pushed_meta, &push_resp.accepted)?;
 
+            let mut kept_local_dirty = false;
             for conflict in &push_resp.conflicts {
                 let aad = format!("{}:{}", conflict.item_type, conflict.id);
                 let plaintext = if conflict.ciphertext.is_empty() {
@@ -495,15 +519,18 @@ impl SyncManager {
                         PortusError::Sync(format!("Invalid UTF-8 in conflict item: {e}"))
                     })?)
                 };
-                if self.storage.apply_remote_item(
+                if self.storage.apply_remote_item_with_mode(
                     &conflict.item_type,
                     &conflict.id,
                     plaintext.as_deref(),
                     conflict.version,
                     conflict.deleted,
                     &conflict.updated_at,
+                    true,
                 )? {
                     conflicts_resolved += 1;
+                } else {
+                    kept_local_dirty = true;
                 }
             }
 
@@ -512,9 +539,13 @@ impl SyncManager {
             // Otherwise, Step 2 pulls from the previous cursor so interleaved remote
             // changes from other devices are never skipped.
             if push_resp.conflicts.is_empty()
-                && push_resp.server_cursor == server_cursor + (pushed_count as i64)
+                && push_resp.server_cursor == server_cursor + (pass_pushed as i64)
             {
                 server_cursor = push_resp.server_cursor;
+            }
+
+            if !kept_local_dirty || pass == 1 {
+                break;
             }
         }
 
@@ -970,7 +1001,7 @@ impl SyncManager {
                                 catchup_mgr.sync_now(catchup_app.clone()).await
                             {
                                 catchup_mgr
-                                    .handle_session_revoked(&catchup_app, reason)
+                                    .enter_offline_auth_degraded(&catchup_app, reason)
                                     .await;
                             }
                         });
@@ -1002,7 +1033,7 @@ impl SyncManager {
                                                     } else {
                                                         format!("Session revoked ({reason}). Please sign in again.")
                                                     };
-                                                    manager.handle_session_revoked(&app, human).await;
+                                                    manager.enter_offline_auth_degraded(&app, human).await;
                                                     session_revoked = true;
                                                     break;
                                                 }
@@ -1012,7 +1043,7 @@ impl SyncManager {
                                                     if let Err(PortusError::SessionRevoked(reason)) =
                                                         manager.sync_now(app.clone()).await
                                                     {
-                                                        manager.handle_session_revoked(&app, reason).await;
+                                                        manager.enter_offline_auth_degraded(&app, reason).await;
                                                         session_revoked = true;
                                                         break;
                                                     }
@@ -1026,7 +1057,7 @@ impl SyncManager {
                                                 } else {
                                                     format!("Session revoked ({}). Please sign in again.", cf.reason)
                                                 };
-                                                manager.handle_session_revoked(&app, reason).await;
+                                                manager.enter_offline_auth_degraded(&app, reason).await;
                                                 session_revoked = true;
                                             }
                                             break;
@@ -1050,6 +1081,14 @@ impl SyncManager {
                         {
                             let mut rt = manager.runtime.write().await;
                             rt.ws_connected = false;
+                            rt.offline = true;
+                            if resp.status() == StatusCode::UNAUTHORIZED
+                                || resp.status() == StatusCode::FORBIDDEN
+                            {
+                                rt.offline_reason = Some("auth_failed".to_string());
+                            } else {
+                                rt.offline_reason = Some("unreachable".to_string());
+                            }
                         }
                         manager.emit_status(&app).await;
                         if resp.status() == StatusCode::UNAUTHORIZED {
@@ -1059,14 +1098,14 @@ impl SyncManager {
                                     continue;
                                 }
                                 Err(PortusError::SessionRevoked(reason)) => {
-                                    manager.handle_session_revoked(&app, reason).await;
+                                    manager.enter_offline_auth_degraded(&app, reason).await;
                                     break;
                                 }
                                 Err(_) => {}
                             }
                         } else if resp.status() == StatusCode::FORBIDDEN {
                             manager
-                                .handle_session_revoked(
+                                .enter_offline_auth_degraded(
                                     &app,
                                     "Your account or device access was revoked. Please sign in again.".to_string(),
                                 )
@@ -1078,6 +1117,10 @@ impl SyncManager {
                         {
                             let mut rt = manager.runtime.write().await;
                             rt.ws_connected = false;
+                            rt.offline = true;
+                            if rt.offline_reason.is_none() {
+                                rt.offline_reason = Some("unreachable".to_string());
+                            }
                         }
                         manager.emit_status(&app).await;
                     }
@@ -1150,6 +1193,25 @@ impl SyncManager {
         Ok(())
     }
 
+    pub async fn enter_offline_auth_degraded(&self, app: &AppHandle, reason: String) {
+        self.stop_ws_listener().await;
+        if self.storage.is_unlocked() {
+            // Drop expired/revoked tokens while preserving local cached vault, server_url, email, and dirty edits.
+            let _ = self.storage.save_sync_kv("access_token", None);
+            let _ = self.storage.save_sync_kv("refresh_token", None);
+        }
+        {
+            let mut rt = self.runtime.write().await;
+            rt.syncing = false;
+            rt.ws_connected = false;
+            rt.offline = true;
+            rt.offline_reason = Some("auth_failed".to_string());
+            rt.last_error = Some(reason);
+        }
+        self.emit_status(app).await;
+    }
+
+    #[allow(dead_code)]
     pub async fn handle_session_revoked(&self, app: &AppHandle, reason: String) {
         self.stop_ws_listener().await;
         if self.storage.is_unlocked() {
@@ -1159,7 +1221,12 @@ impl SyncManager {
             .storage
             .set_relogin_required(true, Some(reason.clone()));
         let _ = self.storage.lock_vault();
-        self.set_last_error(Some(reason.clone())).await;
+        {
+            let mut rt = self.runtime.write().await;
+            rt.offline = true;
+            rt.offline_reason = Some("auth_failed".to_string());
+            rt.last_error = Some(reason.clone());
+        }
         let _ = app.emit("auth:revoked", serde_json::json!({ "reason": reason }));
     }
 
@@ -1331,8 +1398,44 @@ impl SyncManager {
     }
 
     async fn set_last_error(&self, err: Option<String>) {
-        self.runtime.write().await.last_error = err;
+        let mut rt = self.runtime.write().await;
+        match err {
+            None => {
+                rt.offline = false;
+                rt.offline_reason = None;
+                rt.last_error = None;
+            }
+            Some(msg) => {
+                rt.offline = true;
+                rt.offline_reason = Some(classify_sync_offline_reason(&msg).to_string());
+                rt.last_error = Some(msg);
+            }
+        }
     }
+}
+
+fn classify_sync_offline_reason(message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("deadline exceeded")
+        || lower.contains("abort")
+    {
+        return "timeout";
+    }
+    if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+        || lower.contains("forbidden")
+        || lower.contains("revoked")
+        || lower.contains("session expired")
+        || lower.contains("token expired")
+        || lower.contains("authentication failed")
+        || lower.contains("account is disabled")
+    {
+        return "auth_failed";
+    }
+    "unreachable"
 }
 
 fn format_reqwest_error(context: &str, url: &str, err: reqwest::Error) -> PortusError {
@@ -1821,6 +1924,9 @@ mod tests {
             role: Some("admin".to_string()),
             display_name: Some("Admin".to_string()),
             must_change_password: true,
+            offline: false,
+            offline_reason: None,
+            pending_changes: 0,
         };
         let serialized = serde_json::to_value(&status).unwrap();
         assert_eq!(serialized["role"], "admin");

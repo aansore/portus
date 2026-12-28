@@ -1,0 +1,156 @@
+name: Cleanup Old GHCR Images
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_version:
+        description: 'Version tag to keep alongside latest (e.g. 0.3.4)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  cleanup-ghcr:
+    name: Delete GHCR versions older than kept release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Verify latest points to kept version and delete historical GHCR versions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: portus-server
+          KEEP_VERSION: ${{ inputs.keep_version }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${OWNER}/${PACKAGE}"
+
+          echo "Inspecting ${IMAGE}:${KEEP_VERSION} and ${IMAGE}:latest ..."
+          KEEP_RAW=$(docker buildx imagetools inspect --raw "${IMAGE}:${KEEP_VERSION}")
+          LATEST_RAW=$(docker buildx imagetools inspect --raw "${IMAGE}:latest")
+
+          KEEP_DIGEST="sha256:$(printf '%s' "$KEEP_RAW" | sha256sum | awk '{print $1}')"
+          LATEST_DIGEST="sha256:$(printf '%s' "$LATEST_RAW" | sha256sum | awk '{print $1}')"
+
+          echo "keep_version (${KEEP_VERSION}) digest: ${KEEP_DIGEST}"
+          echo "latest digest:                        ${LATEST_DIGEST}"
+
+          if [ "$KEEP_DIGEST" != "$LATEST_DIGEST" ]; then
+            echo "ERROR: ${IMAGE}:latest (${LATEST_DIGEST}) does not match ${IMAGE}:${KEEP_VERSION} (${KEEP_DIGEST}). Aborting cleanup." >&2
+            exit 1
+          fi
+
+          # Collect protected digests: manifest list digest + all child platform/attestation manifest digests
+          PROTECTED_JSON=$(python3 - "$KEEP_DIGEST" "$KEEP_RAW" <<'PY'
+          import json, sys
+          root_digest = sys.argv[1]
+          manifest = json.loads(sys.argv[2])
+          protected = {root_digest}
+          for entry in manifest.get("manifests", []):
+              d = entry.get("digest")
+              if d:
+                  protected.add(d)
+          print(json.dumps(sorted(protected)))
+          PY
+          )
+          echo "Protected digests: ${PROTECTED_JSON}"
+
+          # Determine API endpoint (/users/<owner> for personal accounts)
+          API_BASE="/users/${OWNER}/packages/container/${PACKAGE}/versions"
+          VERSIONS_JSON=$(gh api --paginate --slurp "${API_BASE}?per_page=100" 2>/dev/null || true)
+          if [ -z "$VERSIONS_JSON" ] || ! printf '%s' "$VERSIONS_JSON" | jq -e 'type == "array"' >/dev/null 2>&1; then
+            API_BASE="/user/packages/container/${PACKAGE}/versions"
+            VERSIONS_JSON=$(gh api --paginate --slurp "${API_BASE}?per_page=100")
+          fi
+
+          DELETE_PLAN=$(python3 - "$PROTECTED_JSON" "$VERSIONS_JSON" <<'PY'
+          import json, sys
+          protected = set(json.loads(sys.argv[1]))
+          pages = json.loads(sys.argv[2])
+          items = []
+          for page in pages:
+              if isinstance(page, list):
+                  items.extend(page)
+              elif isinstance(page, dict):
+                  items.append(page)
+          to_delete = []
+          kept = []
+          for v in items:
+              digest = v.get("name", "")
+              tags = (v.get("metadata") or {}).get("container", {}).get("tags", []) or []
+              rec = {
+                  "id": v.get("id"),
+                  "digest": digest,
+                  "tags": tags,
+                  "created_at": v.get("created_at"),
+              }
+              if digest in protected:
+                  kept.append(rec)
+              else:
+                  to_delete.append(rec)
+          print(json.dumps({"kept": kept, "to_delete": to_delete}))
+          PY
+          )
+
+          echo "Kept versions:"
+          printf '%s' "$DELETE_PLAN" | jq -r '.kept[] | "  KEEP id=\(.id) digest=\(.digest) tags=\(.tags | join(",")) created=\(.created_at)"'
+
+          DELETED_COUNT=0
+          FAILED_COUNT=0
+          {
+            echo "## GHCR Cleanup Report (${IMAGE})"
+            echo ""
+            echo "- Verified \`${IMAGE}:latest\` == \`${IMAGE}:${KEEP_VERSION}\` (\`${KEEP_DIGEST}\`)"
+            echo "- Protected versions kept: $(printf '%s' "$DELETE_PLAN" | jq '.kept | length')"
+            echo ""
+            echo "### Deleted Historical Versions"
+            echo ""
+            echo "| Version ID | Digest | Tags | Created At |"
+            echo "| :--- | :--- | :--- | :--- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          while IFS= read -r row; do
+            VID=$(printf '%s' "$row" | jq -r '.id')
+            VDIGEST=$(printf '%s' "$row" | jq -r '.digest')
+            VTAGS=$(printf '%s' "$row" | jq -r '.tags | if length == 0 then "(untagged)" else join(", ") end')
+            VCREATED=$(printf '%s' "$row" | jq -r '.created_at')
+            echo "DELETE id=${VID} digest=${VDIGEST} tags=[${VTAGS}] created=${VCREATED}"
+            if gh api -X DELETE "${API_BASE}/${VID}" >/dev/null 2>&1; then
+              DELETED_COUNT=$((DELETED_COUNT + 1))
+              echo "| \`${VID}\` | \`${VDIGEST}\` | ${VTAGS} | ${VCREATED} |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "WARNING: failed to delete version id=${VID} (${VDIGEST})" >&2
+              FAILED_COUNT=$((FAILED_COUNT + 1))
+            fi
+          done < <(printf '%s' "$DELETE_PLAN" | jq -c '.to_delete[]')
+
+          echo "Deleted ${DELETED_COUNT} historical GHCR versions (failed: ${FAILED_COUNT})."
+          if [ "$FAILED_COUNT" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Re-verify latest and kept version remain pullable after cleanup
+        shell: bash
+        env:
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: portus-server
+          KEEP_VERSION: ${{ inputs.keep_version }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${OWNER}/${PACKAGE}"
+          KEEP_RAW=$(docker buildx imagetools inspect --raw "${IMAGE}:${KEEP_VERSION}")
+          LATEST_RAW=$(docker buildx imagetools inspect --raw "${IMAGE}:latest")
+          KEEP_DIGEST="sha256:$(printf '%s' "$KEEP_RAW" | sha256sum | awk '{print $1}')"
+          LATEST_DIGEST="sha256:$(printf '%s' "$LATEST_RAW" | sha256sum | awk '{print $1}')"
+          echo "Post-cleanup verify: ${KEEP_VERSION}=${KEEP_DIGEST}, latest=${LATEST_DIGEST}"
+          test "$KEEP_DIGEST" = "$LATEST_DIGEST"

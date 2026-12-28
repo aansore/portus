@@ -1218,6 +1218,26 @@ impl VaultStorage {
         })
     }
 
+    pub fn count_dirty_items(&self) -> Result<usize> {
+        self.with_conn(|conn| {
+            let tables = [
+                "hosts",
+                "host_groups",
+                "ssh_keys",
+                "snippets",
+                "port_forward_rules",
+                "connection_history",
+            ];
+            let mut total: usize = 0;
+            for table in tables {
+                let sql = format!("SELECT COUNT(*) FROM {table} WHERE dirty = 1");
+                let count: i64 = conn.query_row(&sql, [], |r| r.get(0))?;
+                total += count.max(0) as usize;
+            }
+            Ok(total)
+        })
+    }
+
     pub fn apply_remote_item(
         &self,
         item_type: &str,
@@ -1226,6 +1246,28 @@ impl VaultStorage {
         remote_version: i64,
         deleted: bool,
         remote_updated_at: &str,
+    ) -> Result<bool> {
+        self.apply_remote_item_with_mode(
+            item_type,
+            id,
+            plaintext_json,
+            remote_version,
+            deleted,
+            remote_updated_at,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_remote_item_with_mode(
+        &self,
+        item_type: &str,
+        id: &str,
+        plaintext_json: Option<&str>,
+        remote_version: i64,
+        deleted: bool,
+        remote_updated_at: &str,
+        from_push_conflict: bool,
     ) -> Result<bool> {
         // Per-device settings are strictly local and never overwritten by sync.
         if item_type == "setting" {
@@ -1261,15 +1303,32 @@ impl VaultStorage {
                 .optional()?;
 
             if let Some((local_ver, local_updated, local_deleted, local_dirty)) = local_meta {
-                if !remote_wins(remote_version, remote_updated_at, local_ver, &local_updated) {
-                    return Ok(false);
-                }
-                if !local_dirty
-                    && local_ver == remote_version
-                    && local_deleted == deleted
-                    && timestamps_equal(remote_updated_at, &local_updated)
-                {
-                    return Ok(false);
+                if local_dirty {
+                    let keep_local = if !from_push_conflict {
+                        // Never overwrite unsynced local changes during an incremental pull.
+                        true
+                    } else {
+                        // On push_conflict, preserve newer/concurrent local edits and re-push.
+                        local_timestamp_at_least_remote(&local_updated, remote_updated_at)
+                    };
+                    if keep_local {
+                        let bumped_ver = local_ver.max(remote_version) + 1;
+                        let sql = format!(
+                            "UPDATE {table} SET version = ?2, dirty = 1 WHERE id = ?1"
+                        );
+                        conn.execute(&sql, params![id, bumped_ver])?;
+                        return Ok(false);
+                    }
+                } else {
+                    if !remote_wins(remote_version, remote_updated_at, local_ver, &local_updated) {
+                        return Ok(false);
+                    }
+                    if local_ver == remote_version
+                        && local_deleted == deleted
+                        && timestamps_equal(remote_updated_at, &local_updated)
+                    {
+                        return Ok(false);
+                    }
                 }
             }
 
@@ -1497,6 +1556,15 @@ fn remote_wins(
     match (remote_ts, local_ts) {
         (Some(r), Some(l)) => r >= l,
         _ => remote_updated_at >= local_updated_at,
+    }
+}
+
+fn local_timestamp_at_least_remote(local_updated_at: &str, remote_updated_at: &str) -> bool {
+    let local_ts = DateTime::parse_from_rfc3339(local_updated_at).ok();
+    let remote_ts = DateTime::parse_from_rfc3339(remote_updated_at).ok();
+    match (local_ts, remote_ts) {
+        (Some(l), Some(r)) => l >= r,
+        _ => local_updated_at >= remote_updated_at,
     }
 }
 
@@ -3031,6 +3099,96 @@ mod tests {
             .unwrap();
         assert!(applied_delete);
         assert!(storage.host_list().unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offline_pull_preserves_dirty_local_edits_and_auto_check_updates_is_local_only() {
+        let dir = temp_vault_dir("offline_conflict_safe");
+        let storage = VaultStorage::new(dir.clone()).unwrap();
+        storage.setup_vault("test-master-password").unwrap();
+
+        assert_eq!(storage.count_dirty_items().unwrap(), 0);
+
+        // Changing auto_check_updates creates zero dirty sync records
+        let mut settings = storage.settings_get().unwrap();
+        settings.auto_check_updates = false;
+        storage.settings_save(settings).unwrap();
+        assert_eq!(storage.count_dirty_items().unwrap(), 0);
+        assert!(!storage.settings_get().unwrap().auto_check_updates);
+
+        // Remote setting payload must never overwrite local auto_check_updates
+        let remote_setting_json = serde_json::json!({
+            "theme": "dracula",
+            "fontFamily": "monospace",
+            "fontSize": 18,
+            "copyOnSelect": true,
+            "scrollback": 5000,
+            "customServerUrl": "",
+            "autoCheckUpdates": true,
+            "virtualKeyboardKeys": ["Esc"]
+        })
+        .to_string();
+        assert!(!storage
+            .apply_remote_item(
+                "setting",
+                "global",
+                Some(&remote_setting_json),
+                99,
+                false,
+                &Utc::now().to_rfc3339(),
+            )
+            .unwrap());
+        assert!(!storage.settings_get().unwrap().auto_check_updates);
+
+        // Create a dirty local host
+        let host = storage
+            .host_save(Host {
+                id: String::new(),
+                name: "local-edited".to_string(),
+                hostname: "10.0.0.99".to_string(),
+                port: 22,
+                username: "ops".to_string(),
+                group_id: None,
+                tags: vec!["offline".to_string()],
+                pinned: true,
+                protocol: "ssh".to_string(),
+                auth_type: "password".to_string(),
+                password: Some("pw".to_string()),
+                key_id: None,
+                certificate: None,
+                jump_host_id: None,
+                proxy_type: "none".to_string(),
+                proxy_host: None,
+                proxy_port: None,
+                proxy_username: None,
+                proxy_password: None,
+                agent_forwarding: false,
+                keepalive_interval_secs: 30,
+                auto_reconnect: true,
+                notes: None,
+                created_at: String::new(),
+                updated_at: String::new(),
+                icon: None,
+            })
+            .unwrap();
+        assert_eq!(storage.count_dirty_items().unwrap(), 1);
+
+        // Incoming pull with higher version MUST NOT clobber dirty local record, and bumps local version.
+        let mut remote_host = host.clone();
+        remote_host.name = "remote-older-overwrite".to_string();
+        let remote_json = serde_json::to_string(&remote_host).unwrap();
+        let future_ts = (Utc::now() + chrono::Duration::minutes(5)).to_rfc3339();
+        let applied = storage
+            .apply_remote_item("host", &host.id, Some(&remote_json), 5, false, &future_ts)
+            .unwrap();
+        assert!(!applied);
+        assert_eq!(storage.host_get(&host.id).unwrap().name, "local-edited");
+        assert_eq!(storage.count_dirty_items().unwrap(), 1);
+        let dirty = storage.get_dirty_items().unwrap();
+        assert_eq!(dirty.len(), 1);
+        assert_eq!(dirty[0].version, 6);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -154,7 +154,6 @@ const defaults = {
   copyOnSelect: true,
   scrollback: 5000,
   customServerUrl: "",
-  customUpdaterUrl: "",
   autoCheckUpdates: true,
   virtualKeyboardKeys: ["Esc", "Tab", "Ctrl", "Alt"],
   language: "en",

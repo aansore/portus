@@ -87,12 +87,25 @@ try {
   }
   assert.match(manifestOnce, /tools:ignore="ScopedStorage"/);
 
-  // Adaptive icon background assertion (#FFFFFF for transparent shield mark per v0.3.3)
+  // Adaptive icon background assertion (#FFFFFF full-bleed square per v0.3.4)
   assert.match(icBgOnce, /<color name="ic_launcher_background">#FFFFFF<\/color>/);
   assert.doesNotMatch(icBgOnce, /#0E1628/);
   assert.doesNotMatch(icBgOnce, /#F0F5FC/);
 
-  // Basic XML well-formedness check via python3
+  // Adaptive icon XML & safe-zone mipmap assets verification
+  const resDir = path.join(mainDir, "res");
+  const adaptiveXmlPath = path.join(resDir, "mipmap-anydpi-v26", "ic_launcher.xml");
+  const adaptiveRoundXmlPath = path.join(resDir, "mipmap-anydpi-v26", "ic_launcher_round.xml");
+  assert.equal(fs.existsSync(adaptiveXmlPath), true, "Expected mipmap-anydpi-v26/ic_launcher.xml");
+  assert.equal(fs.existsSync(adaptiveRoundXmlPath), true, "Expected mipmap-anydpi-v26/ic_launcher_round.xml");
+  for (const density of ["mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"]) {
+    for (const fileName of ["ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"]) {
+      const iconPath = path.join(resDir, density, fileName);
+      assert.equal(fs.existsSync(iconPath), true, `Expected ${iconPath}`);
+    }
+  }
+
+  // XML well-formedness & safe-zone icon verification via python3
   execFileSync(
     "python3",
     [
@@ -100,7 +113,14 @@ try {
       "import sys, xml.etree.ElementTree as ET; [ET.parse(p) for p in sys.argv[1:]]",
       manifestPath,
       icBgPath,
+      adaptiveXmlPath,
+      adaptiveRoundXmlPath,
     ],
+    { stdio: "inherit" }
+  );
+  execFileSync(
+    "python3",
+    [path.join(__dirname, "verify-icons.py"), "--android-res", resDir],
     { stdio: "inherit" }
   );
 

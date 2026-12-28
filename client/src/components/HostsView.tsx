@@ -31,6 +31,7 @@ import type { ConnectionHistory, Host, HostGroup } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { HostIconBadge } from "./HostIconBadge";
 import { HostModal } from "./HostModal";
+import { OfflineStatusBanner } from "./OfflineStatusBanner";
 import { PortusLogo } from "./PortusLogo";
 import { SshConfigModal } from "./SshConfigModal";
 
@@ -782,7 +783,7 @@ export const HostsView: React.FC = () => {
 
       {!filtersCollapsed && (
         <div className="mt-3 space-y-2.5">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap">
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap">
             <button
               type="button"
               onClick={() => setSelectedGroupFilter("ALL")}
@@ -840,7 +841,7 @@ export const HostsView: React.FC = () => {
           </div>
 
           {allTags.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto border-t border-line pt-2.5 md:flex-wrap">
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-line pt-2.5 md:flex-wrap">
               <span className="inline-flex shrink-0 items-center gap-1 pr-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                 <Tag className="h-3 w-3" />
                 {t("hosts.tags")}
@@ -938,6 +939,8 @@ export const HostsView: React.FC = () => {
         </header>
 
         <div className="mx-auto w-full max-w-7xl space-y-6 p-6">
+          <OfflineStatusBanner />
+
           {/* Horizontal Filter Card */}
           {filterCard}
 
@@ -1107,8 +1110,12 @@ export const HostsView: React.FC = () => {
                 Portus
               </div>
               <div className="truncate text-[11px] text-ink-muted">
-                {syncStatus.loggedIn ? t("nav.e2eeSynced") : t("nav.localOnly")}{" "}
-                · v{platform?.appVersion ?? "0.3.3"}
+                {syncStatus.offline
+                  ? t("nav.offlineMode")
+                  : syncStatus.loggedIn
+                    ? t("nav.e2eeSynced")
+                    : t("nav.localOnly")}{" "}
+                · v{platform?.appVersion ?? "0.3.4"}
               </div>
             </div>
           </div>
@@ -1191,6 +1198,8 @@ export const HostsView: React.FC = () => {
             )}
           </div>
         </div>
+
+        <OfflineStatusBanner compact />
 
         {/* Horizontal Filter Card */}
         {filterCard}

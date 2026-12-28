@@ -121,7 +121,7 @@ export const Sidebar: React.FC = () => {
                 Portus
               </div>
               <div className="truncate font-mono text-[10px] font-medium text-ink-muted">
-                v{platform?.appVersion ?? "0.3.3"}
+                v{platform?.appVersion ?? "0.3.4"}
               </div>
             </div>
           </div>
@@ -214,16 +214,20 @@ export const Sidebar: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            if (syncStatus.loggedIn) {
+            if (syncStatus.offline && syncStatus.offlineReason === "auth_failed") {
+              setActiveSection("settings");
+            } else if (syncStatus.loggedIn || syncStatus.configured) {
               void triggerSyncNow();
             } else {
               setActiveSection("settings");
             }
           }}
           title={
-            syncStatus.loggedIn
-              ? t("nav.syncTooltip")
-              : t("nav.configureSyncTooltip")
+            syncStatus.offline
+              ? t("offline.retrySyncBtn")
+              : syncStatus.loggedIn
+                ? t("nav.syncTooltip")
+                : t("nav.configureSyncTooltip")
           }
           className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition hover:bg-surface-hover ${
             collapsed ? "justify-center px-0" : "justify-between"
@@ -232,27 +236,41 @@ export const Sidebar: React.FC = () => {
           <span className="flex items-center gap-2.5">
             {syncStatus.syncing ? (
               <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin text-brand" />
+            ) : syncStatus.offline ? (
+              <CloudOff className="h-3.5 w-3.5 shrink-0 text-amber-500" />
             ) : syncStatus.loggedIn ? (
               <Cloud className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
             ) : (
               <CloudOff className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
             )}
             {!collapsed && (
-              <span className="truncate text-ink-secondary">
+              <span
+                className={`truncate ${
+                  syncStatus.offline
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-ink-secondary"
+                }`}
+              >
                 {syncStatus.syncing
                   ? t("nav.syncing")
-                  : syncStatus.loggedIn
-                    ? t("nav.e2eeSynced")
-                    : t("nav.localOnly")}
+                  : syncStatus.offline
+                    ? t("nav.offlineMode")
+                    : syncStatus.loggedIn
+                      ? t("nav.e2eeSynced")
+                      : t("nav.localOnly")}
               </span>
             )}
           </span>
-          {!collapsed && syncStatus.wsConnected && (
+          {!collapsed && syncStatus.offline && (syncStatus.pendingChanges ?? 0) > 0 ? (
+            <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-amber-700 dark:text-amber-300">
+              {syncStatus.pendingChanges}
+            </span>
+          ) : !collapsed && syncStatus.wsConnected ? (
             <span
               className="h-2 w-2 rounded-full bg-emerald-500"
               title={t("nav.liveWsConnected")}
             />
-          )}
+          ) : null}
         </button>
 
         <button

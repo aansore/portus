@@ -457,18 +457,79 @@ console.log(
   `Patched ${mainActivityPath} (${pkgLine}) with WindowInsets IME/cutout listener, AndroidSystemBridge, back handler, and AndroidStorageBridge`
 );
 
-// 3. Patch Android adaptive icon background color idempotently to contrast with transparent Portus shield icon
-const icBgPath = path.join(androidMainDir, "res", "values", "ic_launcher_background.xml");
+// 3. Patch Android adaptive icon background color and install safe-zone mipmap assets idempotently
+const resDir = path.join(androidMainDir, "res");
+const valuesDir = path.join(resDir, "values");
+fs.mkdirSync(valuesDir, { recursive: true });
+const icBgPath = path.join(valuesDir, "ic_launcher_background.xml");
+const desiredBgXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+</resources>
+`;
 if (fs.existsSync(icBgPath)) {
   const originalBg = fs.readFileSync(icBgPath, "utf8");
-  const patchedBg = originalBg.replace(
-    /<color\s+name="ic_launcher_background">[^<]*<\/color>/,
-    '<color name="ic_launcher_background">#FFFFFF</color>'
-  );
+  const patchedBg = /<color\s+name="ic_launcher_background">[^<]*<\/color>/.test(originalBg)
+    ? originalBg.replace(
+        /<color\s+name="ic_launcher_background">[^<]*<\/color>/,
+        '<color name="ic_launcher_background">#FFFFFF</color>'
+      )
+    : desiredBgXml;
   if (patchedBg !== originalBg) {
     fs.writeFileSync(icBgPath, patchedBg, "utf8");
     console.log(`Patched ${icBgPath} ic_launcher_background -> #FFFFFF`);
   } else {
-    console.log(`Verified ${icBgPath} ic_launcher_background already #FFFFFF (or unchanged)`);
+    console.log(`Verified ${icBgPath} ic_launcher_background already #FFFFFF`);
+  }
+} else {
+  fs.writeFileSync(icBgPath, desiredBgXml, "utf8");
+  console.log(`Created ${icBgPath} with ic_launcher_background #FFFFFF`);
+}
+
+const androidIconsSrcRoot = path.resolve(
+  process.env.PORTUS_ANDROID_ICONS_DIR ||
+    path.join(path.dirname(new URL(import.meta.url).pathname), "..", "src-tauri", "icons", "android")
+);
+const mipmapDensities = [
+  "mipmap-mdpi",
+  "mipmap-hdpi",
+  "mipmap-xhdpi",
+  "mipmap-xxhdpi",
+  "mipmap-xxxhdpi",
+];
+if (fs.existsSync(androidIconsSrcRoot)) {
+  let copiedCount = 0;
+  for (const density of mipmapDensities) {
+    const srcDensityDir = path.join(androidIconsSrcRoot, density);
+    if (!fs.existsSync(srcDensityDir)) continue;
+    const dstDensityDir = path.join(resDir, density);
+    fs.mkdirSync(dstDensityDir, { recursive: true });
+    for (const fileName of fs.readdirSync(srcDensityDir)) {
+      if (!fileName.endsWith(".png")) continue;
+      fs.copyFileSync(path.join(srcDensityDir, fileName), path.join(dstDensityDir, fileName));
+      copiedCount += 1;
+    }
+  }
+  console.log(
+    `Installed ${copiedCount} safe-zone Android mipmap icon files from ${androidIconsSrcRoot}`
+  );
+} else {
+  console.log(`Skipped Android mipmap copy (not found: ${androidIconsSrcRoot})`);
+}
+
+const anyDpiDir = path.join(resDir, "mipmap-anydpi-v26");
+fs.mkdirSync(anyDpiDir, { recursive: true });
+const adaptiveIconXml = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>
+`;
+for (const xmlName of ["ic_launcher.xml", "ic_launcher_round.xml"]) {
+  const xmlPath = path.join(anyDpiDir, xmlName);
+  const prev = fs.existsSync(xmlPath) ? fs.readFileSync(xmlPath, "utf8") : null;
+  if (prev !== adaptiveIconXml) {
+    fs.writeFileSync(xmlPath, adaptiveIconXml, "utf8");
+    console.log(`Wrote ${xmlPath}`);
   }
 }

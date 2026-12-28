@@ -378,9 +378,11 @@ jobs:
         working-directory: client
         run: npx tauri icon --ios-color "#ffffff" src-tauri/icons/app-icon.png
 
-      - name: Patch Android IME, WindowInsets & Storage Permissions
+      - name: Patch Android IME, WindowInsets, Safe-Zone Icons & Storage Permissions
         working-directory: client
-        run: node scripts/patch-android-ime.mjs
+        run: |
+          node scripts/patch-android-ime.mjs
+          python3 scripts/verify-icons.py --android-res src-tauri/gen/android/app/src/main/res
 
       - name: Build Android APK and AAB
         working-directory: client

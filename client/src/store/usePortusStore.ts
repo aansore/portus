@@ -87,6 +87,7 @@ import {
   writeCachedUiThemeMode,
 } from "../lib/theme";
 import { randomUuid } from "../lib/webCrypto";
+import { classifyOfflineReason } from "../lib/offlineSync";
 import { terminalStreamHub } from "../lib/terminalStreamHub";
 import {
   collectPaneIds,
@@ -155,7 +156,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   copyOnSelect: false,
   scrollback: 5000,
   customServerUrl: "",
-  customUpdaterUrl: "",
   autoCheckUpdates: true,
   virtualKeyboardKeys: [
     "Esc",
@@ -277,6 +277,7 @@ interface PortusStore {
   triggerSyncNow: () => Promise<void>;
   backgroundSync: () => Promise<void>;
   refreshSyncState: () => Promise<void>;
+  markNetworkOffline: () => void;
 
   // Terminal & split-pane actions
   connectHostTerminal: (
@@ -444,6 +445,8 @@ export const usePortusStore = create<PortusStore>((set, get) => {
           serverCursor: res.serverCursor,
           syncing: false,
           lastError: null,
+          offline: false,
+          offlineReason: null,
         },
       }));
       if (res.pulled > 0 || res.conflictsResolved > 0) {
@@ -1313,6 +1316,14 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       try {
         const res = await syncNow();
         await get().refreshAllData();
+        set((state) => ({
+          syncStatus: {
+            ...state.syncStatus,
+            offline: false,
+            offlineReason: null,
+            lastError: null,
+          },
+        }));
         get().pushToast({
           kind: "success",
           title: tStore("toast.vaultSynced"),
@@ -1324,8 +1335,19 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        const online =
+          typeof navigator === "undefined" || typeof navigator.onLine !== "boolean"
+            ? true
+            : navigator.onLine;
+        const offlineReason = classifyOfflineReason(msg, null, online);
         set((state) => ({
-          syncStatus: { ...state.syncStatus, syncing: false, lastError: msg },
+          syncStatus: {
+            ...state.syncStatus,
+            syncing: false,
+            offline: true,
+            offlineReason,
+            lastError: msg,
+          },
         }));
         get().pushToast({
           kind: "error",
@@ -1337,13 +1359,18 @@ export const usePortusStore = create<PortusStore>((set, get) => {
 
     backgroundSync: async () => {
       const { vaultStatus, syncStatus } = get();
-      if (!vaultStatus.unlocked || !syncStatus.loggedIn || syncStatus.syncing) {
+      const canRetry =
+        syncStatus.loggedIn ||
+        (syncStatus.configured &&
+          syncStatus.offline &&
+          syncStatus.offlineReason !== "auth_failed");
+      if (!vaultStatus.unlocked || !canRetry || syncStatus.syncing) {
         return;
       }
       try {
         await syncNow();
       } catch {
-        // Silent catch: errors remain visible in syncStatus.lastError via sync:status
+        // Silent catch: offline/error status remains visible in syncStatus via sync:status
       }
     },
 
@@ -1357,6 +1384,20 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         devices = await syncListDevices().catch(() => []);
       }
       set({ syncStatus: sStatus, devices });
+    },
+
+    markNetworkOffline: () => {
+      const { syncStatus } = get();
+      if (!syncStatus.configured && !syncStatus.loggedIn) return;
+      set((state) => ({
+        syncStatus: {
+          ...state.syncStatus,
+          offline: true,
+          offlineReason: "network_offline",
+          wsConnected: false,
+          lastError: state.syncStatus.lastError ?? tStore("offline.reasonNetworkOffline"),
+        },
+      }));
     },
 
     connectHostTerminal: async (host, options) => {

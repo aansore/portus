@@ -111,62 +111,17 @@ assert.deepEqual(getActiveGroupSummary("missing-id", groups, hosts), {
   count: 6,
 });
 
-// 3. Verify web/desktop brand assets exist with valid headers & dimensions
+// 3. Verify web/desktop/android brand assets via verify-icons.py + manifest/HTML/Dockerfile checks
+execFileSync("python3", [path.join(__dirname, "verify-icons.py")], { stdio: "inherit" });
+
 const pyCheck = `
-import json, struct, sys
+import json, sys
 from pathlib import Path
-from PIL import Image
 
 client = Path(sys.argv[1])
 repo = Path(sys.argv[2])
 
 assert (client / "assets/brand-icon-source.png").is_file(), "Missing client/assets/brand-icon-source.png"
-
-expected_pngs = [
-    (client / "src-tauri/icons/app-icon.png", (1024, 1024), "RGBA"),
-    (client / "src-tauri/icons/app-icon-dark.png", (1024, 1024), "RGBA"),
-    (client / "src-tauri/icons/app-icon-light.png", (1024, 1024), "RGBA"),
-    (client / "src-tauri/icons/icon.png", (512, 512), "RGBA"),
-    (client / "src-tauri/icons/128x128@2x.png", (256, 256), "RGBA"),
-    (client / "src-tauri/icons/128x128.png", (128, 128), "RGBA"),
-    (client / "src-tauri/icons/32x32.png", (32, 32), "RGBA"),
-    (client / "public/favicon-16x16.png", (16, 16), "RGBA"),
-    (client / "public/favicon-32x32.png", (32, 32), "RGBA"),
-    (client / "public/icon-192.png", (192, 192), "RGBA"),
-    (client / "public/icon-512.png", (512, 512), "RGBA"),
-    (client / "public/icon-192-dark.png", (192, 192), "RGBA"),
-    (client / "public/icon-512-dark.png", (512, 512), "RGBA"),
-    (client / "public/icon-192-light.png", (192, 192), "RGBA"),
-    (client / "public/icon-512-light.png", (512, 512), "RGBA"),
-    (client / "src/assets/portus-logo.png", (512, 512), "RGBA"),
-    (client / "public/apple-touch-icon.png", (180, 180), "RGB"),
-]
-for p, size, mode in expected_pngs:
-    assert p.is_file(), f"Missing {p}"
-    with Image.open(p) as im:
-        assert im.size == size, f"{p}: expected {size}, got {im.size}"
-        assert im.mode == mode, f"{p}: expected mode {mode}, got {im.mode}"
-        if mode == "RGBA":
-            corner = im.getpixel((0, 0))
-            center = im.getpixel((im.width // 2, im.height // 2))
-            assert corner[3] == 0, f"{p}: expected transparent corner, got {corner}"
-            assert center[3] > 200, f"{p}: expected opaque center, got {center}"
-
-# Opaque RGB apple-touch-icon must use white background so dark shield border stays crisp
-with Image.open(client / "public/apple-touch-icon.png") as im:
-    assert im.getpixel((0, 0)) == (255, 255, 255), f"Expected white apple-touch-icon corner, got {im.getpixel((0, 0))}"
-
-for ico in [client / "src-tauri/icons/icon.ico", client / "public/favicon.ico"]:
-    assert ico.is_file(), f"Missing {ico}"
-    raw = ico.read_bytes()
-    assert len(raw) > 22
-    reserved, img_type, count = struct.unpack("<HHH", raw[:6])
-    assert (reserved, img_type) == (0, 1) and count >= 1, f"Bad ICO header in {ico}"
-
-icns = client / "src-tauri/icons/icon.icns"
-assert icns.is_file(), f"Missing {icns}"
-raw_icns = icns.read_bytes()
-assert raw_icns[:4] == b"icns" and struct.unpack(">I", raw_icns[4:8])[0] == len(raw_icns)
 
 for svg_name in ["favicon.svg", "favicon-light.svg", "favicon-dark.svg"]:
     svg = (client / "public" / svg_name).read_text(encoding="utf-8")
@@ -184,7 +139,7 @@ for token in ["/favicon.svg", "/favicon-32x32.png", "/favicon-16x16.png", "/favi
 dockerfile = (repo / "server/Dockerfile").read_text(encoding="utf-8")
 assert "COPY client/public ./public" in dockerfile, "server/Dockerfile must copy client/public"
 
-print("Unified transparent brand icons, SVG wrappers, manifest, index.html, and Dockerfile checks passed.")
+print("SVG wrappers, manifest, index.html, and Dockerfile checks passed.")
 `;
 
 execFileSync("python3", ["-c", pyCheck, clientDir, repoDir], { stdio: "inherit" });

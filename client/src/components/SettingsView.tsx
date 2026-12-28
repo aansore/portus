@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import type { UpdaterController } from "../hooks/useUpdater";
 import { useI18n } from "../i18n";
+import { OfflineStatusBanner } from "./OfflineStatusBanner";
 import { PortusLogo } from "./PortusLogo";
 import {
   appSaveServerUrl,
@@ -1083,9 +1084,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             )}
           </div>
 
+          <OfflineStatusBanner compact />
+
           {syncStatus.loggedIn ? (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 rounded-xl border border-line bg-surface-muted/60 p-3.5 text-xs sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 rounded-xl border border-line bg-surface-muted/60 p-3.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <span className="text-ink-muted">{t("settings.account")}</span>
                   <div className="mt-0.5 flex items-center gap-2 font-semibold text-ink">
@@ -1124,6 +1127,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                         ? t("settings.wsConnected")
                         : t("settings.polling")}
                     </span>
+                  </div>
+                </div>
+                <div>
+                  <span className="text-ink-muted">{t("settings.lastSyncedLabel")}</span>
+                  <div className="mt-0.5 font-mono text-ink-secondary">
+                    {syncStatus.lastSyncedAt
+                      ? new Date(syncStatus.lastSyncedAt).toLocaleString()
+                      : t("offline.neverSynced")}
+                    {(syncStatus.pendingChanges ?? 0) > 0 && (
+                      <span className="ml-1.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                        {t("offline.pendingChanges", {
+                          count: syncStatus.pendingChanges ?? 0,
+                        })}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1220,7 +1238,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 </span>
               </div>
               <div className="rounded-full border border-line bg-surface-muted px-3 py-1 font-mono text-[11px] font-medium text-ink-secondary">
-                v{platform?.appVersion ?? "0.3.3"} •{" "}
+                v{platform?.appVersion ?? "0.3.4"} •{" "}
                 {platform?.os ?? (isTauri ? "desktop" : "web")} (
                 {platform?.arch ?? (isTauri ? "x86_64" : "browser")})
               </div>
@@ -1228,39 +1246,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
 
             {isTauri ? (
               <>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-ink-secondary">
-                      {t("settings.customUpdaterLabel")}
-                    </label>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
                     <input
-                      type="url"
-                      value={settings.customUpdaterUrl}
+                      type="checkbox"
+                      checked={settings.autoCheckUpdates}
                       onChange={(e) =>
                         void handleAppearanceSave({
-                          customUpdaterUrl: e.target.value,
+                          autoCheckUpdates: e.target.checked,
                         })
                       }
-                      placeholder="https://updates.example.com"
-                      className="w-full rounded-xl border border-line bg-surface-muted px-3 py-2 font-mono text-xs text-ink outline-none focus:border-brand"
+                      className="accent-blue-600"
                     />
-                  </div>
-
-                  <div className="flex items-end justify-between gap-3">
-                    <label className="flex items-center gap-2 pb-2 text-xs font-medium text-ink-secondary">
-                      <input
-                        type="checkbox"
-                        checked={settings.autoCheckUpdates}
-                        onChange={(e) =>
-                          void handleAppearanceSave({
-                            autoCheckUpdates: e.target.checked,
-                          })
-                        }
-                        className="accent-blue-600"
-                      />
-                      <span>{t("settings.autoCheckUpdates")}</span>
-                    </label>
-                  </div>
+                    <span>{t("settings.autoCheckUpdates")}</span>
+                  </label>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
