@@ -474,15 +474,20 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/portus-release.keystore" "${RUNNER_TEMP}"/aligned-*.apk
 
       - name: Upload Android artifacts to GitHub Release
-        uses: softprops/action-gh-release@v2
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ needs.prepare-release.outputs.tag }}
-          name: Portus ${{ needs.prepare-release.outputs.tag }}
-          prerelease: ${{ needs.prepare-release.outputs.prerelease == 'true' }}
-          files: dist-android/*
-          fail_on_unmatched_files: true
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" dist-android/* --clobber; then
+              exit 0
+            fi
+            echo "Upload attempt ${attempt} failed; retrying in 5s..." >&2
+            sleep 5
+          done
+          exit 1
 
   build-ios:
     name: iOS (.ipa)
@@ -743,15 +748,20 @@ jobs:
           unzip -l "$IPA_OUT" | grep -E 'Payload/[^/]+\.app/Info\.plist'
 
       - name: Upload iOS IPA to GitHub Release
-        uses: softprops/action-gh-release@v2
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ needs.prepare-release.outputs.tag }}
-          name: Portus ${{ needs.prepare-release.outputs.tag }}
-          prerelease: ${{ needs.prepare-release.outputs.prerelease == 'true' }}
-          files: dist-ios/*.ipa
-          fail_on_unmatched_files: true
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" dist-ios/*.ipa --clobber; then
+              exit 0
+            fi
+            echo "Upload attempt ${attempt} failed; retrying in 5s..." >&2
+            sleep 5
+          done
+          exit 1
 
       - name: Clean up temporary Apple signing keychain and profile
         if: always() && steps.apple_signing.outputs.enabled == 'true'
