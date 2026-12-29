@@ -131,7 +131,8 @@ jobs:
           tags: ${{ steps.docker_meta.outputs.tags }}
           labels: ${{ steps.docker_meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Only export BuildKit cache from main; tag builds reuse it read-only.
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
 
   build-desktop:
     name: Desktop (${{ matrix.label }})
@@ -215,6 +216,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
+          # Tag builds only restore (falls back to main's cache); saving per tag
+          # created ~3 GB of caches no other ref could reuse.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install frontend dependencies
         working-directory: client
@@ -356,6 +360,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
+          # Tag builds only restore (falls back to main's cache); saving per tag
+          # created ~3 GB of caches no other ref could reuse.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install frontend dependencies and build frontend
         working-directory: client
@@ -537,6 +544,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
+          # Tag builds only restore (falls back to main's cache); saving per tag
+          # created ~3 GB of caches no other ref could reuse.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install frontend dependencies and build frontend
         working-directory: client
