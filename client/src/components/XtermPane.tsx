@@ -4,6 +4,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
+import { LigaturesAddon } from "@xterm/addon-ligatures";
 import "@xterm/xterm/css/xterm.css";
 import {
   ChevronDown,
@@ -32,6 +34,10 @@ import {
 import { normalizeCursorStyle } from "../lib/theme";
 import { useI18n } from "../i18n";
 import { getTerminalTheme } from "../themes/terminalThemes";
+import {
+  buildTerminalFontFamily,
+  NERD_FONT_FAMILY,
+} from "../themes/terminalFonts";
 
 interface XtermPaneProps {
   tabId: string;
@@ -45,6 +51,19 @@ interface XtermPaneProps {
   onSplitRight: () => void;
   onSplitDown: () => void;
   onClose: () => void;
+}
+
+const NERD_FONT_PRELOAD_SAMPLE = "\ue712\uf113\uf07c\uf17c\uf303";
+
+async function loadTerminalFonts(
+  fontSize: number,
+  resolvedFontFamily: string
+): Promise<void> {
+  if (typeof document === "undefined" || !("fonts" in document)) return;
+  await Promise.allSettled([
+    document.fonts.load(`${fontSize}px ${resolvedFontFamily}`, "M0O1lI"),
+    document.fonts.load(`${fontSize}px ${NERD_FONT_FAMILY}`, NERD_FONT_PRELOAD_SAMPLE),
+  ]);
 }
 
 function applyTerminalModifiers(
@@ -152,12 +171,16 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     ).theme;
     const initialSettings = usePortusStore.getState().settings;
 
+    const resolvedFontFamily = buildTerminalFontFamily(
+      initialSettings.fontFamily
+    );
     const term = new Terminal({
       cursorBlink: true,
       cursorStyle: normalizeCursorStyle(initialSettings.cursorStyle),
       allowProposedApi: true,
+      customGlyphs: true,
       scrollback: initialSettings.scrollback,
-      fontFamily: initialSettings.fontFamily,
+      fontFamily: resolvedFontFamily,
       fontSize: initialSettings.fontSize,
       theme: initialTheme,
       convertEol: false,
@@ -167,11 +190,22 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     const fitAddon = new FitAddon();
     const searchAddon = new SearchAddon();
     const webLinksAddon = new WebLinksAddon();
+    const unicodeGraphemesAddon = new UnicodeGraphemesAddon();
 
     term.loadAddon(fitAddon);
     term.loadAddon(searchAddon);
     term.loadAddon(webLinksAddon);
+    term.loadAddon(unicodeGraphemesAddon);
+    term.unicode.activeVersion = "15-graphemes";
     term.open(el);
+
+    // Load LigaturesAddon before WebglAddon so fontFeatureSettings applies to the WebGL texture atlas
+    try {
+      const ligaturesAddon = new LigaturesAddon();
+      term.loadAddon(ligaturesAddon);
+    } catch {
+      // Non-fatal: continue without ligatures if unsupported by runtime/WebView
+    }
 
     const keyRepeat = new TerminalKeyRepeatController({
       canContinue: () =>
@@ -251,16 +285,13 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     scheduleFitRef.current = scheduleFit;
 
     scheduleFit(0);
-    if (typeof document !== "undefined" && "fonts" in document) {
-      document.fonts
-        .load(`${initialSettings.fontSize}px ${initialSettings.fontFamily}`)
-        .then(() => {
-          if (termRef.current !== term) return;
-          term.clearTextureAtlas();
-          scheduleFit(0);
-        })
-        .catch(() => {});
-    }
+    void loadTerminalFonts(initialSettings.fontSize, resolvedFontFamily).then(
+      () => {
+        if (termRef.current !== term) return;
+        term.clearTextureAtlas();
+        scheduleFit(0);
+      }
+    );
 
     const dataDisp = term.onData((raw) => {
       const { ctrl, alt } = modifiersRef.current;
@@ -510,20 +541,16 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
-    if (term.options.fontFamily === settings.fontFamily) return;
+    const resolvedFontFamily = buildTerminalFontFamily(settings.fontFamily);
+    if (term.options.fontFamily === resolvedFontFamily) return;
     let active = true;
-    term.options.fontFamily = settings.fontFamily;
+    term.options.fontFamily = resolvedFontFamily;
     scheduleFitRef.current(80);
-    if (typeof document !== "undefined" && "fonts" in document) {
-      document.fonts
-        .load(`${fontSizeRef.current}px ${settings.fontFamily}`)
-        .then(() => {
-          if (!active || termRef.current !== term) return;
-          term.clearTextureAtlas();
-          scheduleFitRef.current(80);
-        })
-        .catch(() => {});
-    }
+    void loadTerminalFonts(fontSizeRef.current, resolvedFontFamily).then(() => {
+      if (!active || termRef.current !== term) return;
+      term.clearTextureAtlas();
+      scheduleFitRef.current(80);
+    });
     return () => {
       active = false;
     };

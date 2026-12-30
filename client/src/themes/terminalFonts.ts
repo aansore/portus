@@ -11,6 +11,14 @@ import "@fontsource/fira-code/700.css";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "@fontsource/ibm-plex-mono/700.css";
+import "@azurity/pure-nerd-font/pure-nerd-font.css";
+
+export {
+  DEFAULT_FONT_FAMILY,
+  NERD_FONT_FAMILY,
+  EMOJI_FONT_FALLBACKS,
+  buildTerminalFontFamily,
+} from "../lib/terminalFontFamily";
 
 export interface TerminalFontPreset {
   id: string;
@@ -19,8 +27,6 @@ export interface TerminalFontPreset {
   family: string;
   primaryName: string;
 }
-
-export const DEFAULT_FONT_FAMILY = '"JetBrains Mono", monospace';
 
 export const TERMINAL_FONT_PRESETS: TerminalFontPreset[] = [
   {
