@@ -34,6 +34,7 @@ import {
   syncLogout,
   syncRevokeDevice,
 } from "../lib/tauri";
+import { sanitizeUserError } from "../lib/errorFormat";
 import { getSyncButtonClasses, getSyncButtonState } from "../lib/syncUi";
 import { normalizeCursorStyle, normalizeUiThemeMode } from "../lib/theme";
 import {
@@ -244,7 +245,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
     } catch (err) {
       setConnStatus({
         ok: false,
-        text: err instanceof Error ? err.message : String(err),
+        text: sanitizeUserError(err),
       });
     } finally {
       setTestingConn(false);
@@ -1281,7 +1282,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
                 </span>
               </div>
               <div className="rounded-full border border-line bg-surface-muted px-3 py-1 font-mono text-[11px] font-medium text-ink-secondary">
-                v{platform?.appVersion ?? "0.3.5"} •{" "}
+                v{platform?.appVersion ?? "0.3.6"} •{" "}
                 {platform?.os ?? (isTauri ? "desktop" : "web")} (
                 {platform?.arch ?? (isTauri ? "x86_64" : "browser")})
               </div>

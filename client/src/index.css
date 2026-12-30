@@ -194,6 +194,12 @@
   height: 0;
 }
 
+.portus-momentum-x {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scroll-behavior: auto;
+}
+
 /* Ensure xterm container fills available split-pane area cleanly (no backdrop-filter for 60fps) */
 .portus-xterm-host .xterm {
   height: 100%;
@@ -204,6 +210,47 @@
 .portus-xterm-host .xterm-viewport {
   overflow-y: auto !important;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.portus-xterm-host.is-scrolling .xterm-viewport {
+  scrollbar-color: rgba(148, 163, 184, 0.5) transparent;
+}
+
+:root:not(.dark) .portus-xterm-host.is-scrolling .xterm-viewport {
+  scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
+}
+
+.portus-xterm-host .xterm-viewport::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.portus-xterm-host .xterm-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.portus-xterm-host .xterm-viewport::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 9999px;
+  transition: background-color 220ms ease;
+}
+
+.portus-xterm-host.is-scrolling .xterm-viewport::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.5);
+}
+
+:root:not(.dark) .portus-xterm-host.is-scrolling .xterm-viewport::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.45);
+}
+
+.portus-selection-handle {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 /* Safe area padding helpers for mobile notches / status bars / home indicator */

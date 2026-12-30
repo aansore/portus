@@ -60,7 +60,7 @@ import type {
   VaultStatus,
 } from "../types";
 
-const APP_VERSION = "0.3.5";
+const APP_VERSION = "0.3.6";
 export const MAX_CONNECTION_HISTORY_ITEMS = 15;
 const FETCH_TIMEOUT_MS = 10_000;
 

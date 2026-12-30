@@ -87,6 +87,7 @@ import {
   writeCachedUiThemeMode,
 } from "../lib/theme";
 import { randomUuid } from "../lib/webCrypto";
+import { sanitizeUserError } from "../lib/errorFormat";
 import { classifyOfflineReason } from "../lib/offlineSync";
 import { shouldDeferBackgroundSyncRetry } from "../lib/syncUi";
 import { terminalStreamHub } from "../lib/terminalStreamHub";
@@ -95,6 +96,7 @@ import {
   collectSessionIds,
   removePaneFromTree,
   removeSessionFromWorkspaceState,
+  renameTabInList,
   splitLeafInTree,
   updateRatioInTree,
 } from "../lib/terminalTabs";
@@ -296,6 +298,7 @@ interface PortusStore {
     splitDirection?: SplitDirection;
   }) => Promise<void>;
   setActiveTab: (tabId: string) => void;
+  renameTab: (tabId: string, title: string) => void;
   focusPane: (tabId: string, paneId: string) => void;
   updateSplitRatio: (tabId: string, splitId: string, ratio: number) => void;
   closePane: (tabId: string, paneId: string) => Promise<void>;
@@ -861,7 +864,9 @@ export const usePortusStore = create<PortusStore>((set, get) => {
       get().pushToast({
         kind: "warning",
         title: tStore("toast.sessionRevoked"),
-        message: reason || tStore("auth.reauthDefault"),
+        message: reason
+          ? sanitizeUserError(reason, { fallback: tStore("auth.reauthDefault") })
+          : tStore("auth.reauthDefault"),
       });
     },
 
@@ -911,8 +916,12 @@ export const usePortusStore = create<PortusStore>((set, get) => {
 
     pushToast: (toast) => {
       const id = genId("toast");
+      const normalizedToast =
+        toast.kind === "error" && toast.message
+          ? { ...toast, message: sanitizeUserError(toast.message) }
+          : toast;
       set((state) => ({
-        toasts: [...state.toasts.slice(-3), { ...toast, id }],
+        toasts: [...state.toasts.slice(-3), { ...normalizedToast, id }],
       }));
       setTimeout(() => {
         get().dismissToast(id);
@@ -1366,25 +1375,26 @@ export const usePortusStore = create<PortusStore>((set, get) => {
         });
       } catch (err) {
         lastSyncFailureAtMs = Date.now();
-        const msg = err instanceof Error ? err.message : String(err);
+        const rawMsg = err instanceof Error ? err.message : String(err);
         const online =
           typeof navigator === "undefined" || typeof navigator.onLine !== "boolean"
             ? true
             : navigator.onLine;
-        const offlineReason = classifyOfflineReason(msg, null, online);
+        const offlineReason = classifyOfflineReason(rawMsg, null, online);
+        const friendlyMsg = sanitizeUserError(rawMsg);
         set((state) => ({
           syncStatus: {
             ...state.syncStatus,
             syncing: false,
             offline: true,
             offlineReason,
-            lastError: msg,
+            lastError: friendlyMsg,
           },
         }));
         get().pushToast({
           kind: "error",
           title: tStore("toast.syncFailed"),
-          message: msg,
+          message: friendlyMsg,
         });
       }
     },
@@ -1473,6 +1483,11 @@ export const usePortusStore = create<PortusStore>((set, get) => {
     },
 
     setActiveTab: (tabId) => set({ activeTabId: tabId }),
+
+    renameTab: (tabId, title) =>
+      set((state) => ({
+        tabs: renameTabInList(state.tabs, tabId, title),
+      })),
 
     focusPane: (tabId, paneId) =>
       set((state) => ({

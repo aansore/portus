@@ -1,5 +1,5 @@
 import React, { useRef } from "react";
-import type { SplitDirection, SplitPaneNode } from "../types";
+import type { SplitPaneNode } from "../types";
 import { XtermPane } from "./XtermPane";
 
 interface SplitPaneTreeProps {
@@ -10,7 +10,6 @@ interface SplitPaneTreeProps {
   stickyAlt: boolean;
   onConsumeModifiers: () => void;
   onFocusPane: (paneId: string) => void;
-  onSplitPane: (paneId: string, direction: SplitDirection) => void;
   onClosePane: (paneId: string) => void;
   onUpdateRatio: (splitId: string, ratio: number) => void;
 }
@@ -23,7 +22,6 @@ export const SplitPaneTree: React.FC<SplitPaneTreeProps> = ({
   stickyAlt,
   onConsumeModifiers,
   onFocusPane,
-  onSplitPane,
   onClosePane,
   onUpdateRatio,
 }) => {
@@ -40,8 +38,6 @@ export const SplitPaneTree: React.FC<SplitPaneTreeProps> = ({
         stickyAlt={stickyAlt}
         onConsumeModifiers={onConsumeModifiers}
         onFocus={() => onFocusPane(node.paneId)}
-        onSplitRight={() => onSplitPane(node.paneId, "horizontal")}
-        onSplitDown={() => onSplitPane(node.paneId, "vertical")}
         onClose={() => onClosePane(node.paneId)}
       />
     );
@@ -94,7 +90,6 @@ export const SplitPaneTree: React.FC<SplitPaneTreeProps> = ({
           stickyAlt={stickyAlt}
           onConsumeModifiers={onConsumeModifiers}
           onFocusPane={onFocusPane}
-          onSplitPane={onSplitPane}
           onClosePane={onClosePane}
           onUpdateRatio={onUpdateRatio}
         />
@@ -126,7 +121,6 @@ export const SplitPaneTree: React.FC<SplitPaneTreeProps> = ({
           stickyAlt={stickyAlt}
           onConsumeModifiers={onConsumeModifiers}
           onFocusPane={onFocusPane}
-          onSplitPane={onSplitPane}
           onClosePane={onClosePane}
           onUpdateRatio={onUpdateRatio}
         />

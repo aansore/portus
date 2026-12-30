@@ -57,6 +57,35 @@ pub fn run() {
             let tunnels = Arc::new(TunnelManager::new());
             let sync = Arc::new(SyncManager::new(storage.clone()));
 
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                use tauri::{window::Color, Theme};
+                if let Some(win) = app.get_webview_window("main") {
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                    {
+                        let _ = win.set_decorations(false);
+                    }
+                    let initial_theme = storage
+                        .settings_get()
+                        .map(|s| s.ui_theme)
+                        .unwrap_or_else(|_| "system".to_string());
+                    match initial_theme.as_str() {
+                        "light" => {
+                            let _ = win.set_theme(Some(Theme::Light));
+                            let _ = win.set_background_color(Some(Color(242, 244, 248, 255)));
+                        }
+                        "dark" => {
+                            let _ = win.set_theme(Some(Theme::Dark));
+                            let _ = win.set_background_color(Some(Color(9, 11, 16, 255)));
+                        }
+                        _ => {
+                            let _ = win.set_theme(None);
+                            let _ = win.set_background_color(Some(Color(9, 11, 16, 255)));
+                        }
+                    }
+                }
+            }
+
             app.manage(AppState {
                 storage,
                 terminals,
@@ -151,6 +180,7 @@ pub fn run() {
             commands::updater_check,
             commands::updater_download_and_install,
             commands::app_platform_info,
+            commands::window_set_theme,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Portus application");

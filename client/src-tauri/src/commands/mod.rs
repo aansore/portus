@@ -922,3 +922,26 @@ pub async fn app_platform_info(app: AppHandle) -> Result<PlatformInfo> {
         app_version: app.package_info().version.to_string(),
     })
 }
+
+#[tauri::command]
+pub async fn window_set_theme(app: AppHandle, is_dark: bool) -> Result<()> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri::{window::Color, Manager, Theme};
+        if let Some(win) = app.get_webview_window("main") {
+            let theme = if is_dark { Theme::Dark } else { Theme::Light };
+            let bg = if is_dark {
+                Color(9, 11, 16, 255)
+            } else {
+                Color(242, 244, 248, 255)
+            };
+            let _ = win.set_theme(Some(theme));
+            let _ = win.set_background_color(Some(bg));
+        }
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, is_dark);
+    }
+    Ok(())
+}

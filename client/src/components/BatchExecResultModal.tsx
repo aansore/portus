@@ -18,6 +18,7 @@ import {
   type BatchHostExecStatus,
   type BatchJobOverallStatus,
 } from "../lib/batchExec";
+import { sanitizeUserError } from "../lib/errorFormat";
 import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { usePortusStore } from "../store/usePortusStore";
 import { HostIconBadge } from "./HostIconBadge";
@@ -261,7 +262,7 @@ export const BatchExecResultModal: React.FC = () => {
           <div className="flex items-start gap-2 border-b border-line bg-rose-500/10 px-5 py-2.5 text-xs text-rose-700 dark:text-rose-200">
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <div className="portus-selectable min-w-0 break-words">
-              {job.globalError}
+              {sanitizeUserError(job.globalError)}
             </div>
           </div>
         )}

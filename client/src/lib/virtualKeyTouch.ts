@@ -183,6 +183,10 @@ export class VirtualKeyTouchController {
     return true;
   }
 
+  isDragging(): boolean {
+    return Boolean(this.active?.isDragging);
+  }
+
   cancel(): void {
     const state = this.active;
     if (!state) return;
@@ -194,4 +198,24 @@ export class VirtualKeyTouchController {
   dispose(): void {
     this.cancel();
   }
+}
+
+export function reorderVirtualKeys(
+  keys: string[],
+  fromIndex: number,
+  toIndex: number
+): string[] {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= keys.length ||
+    toIndex >= keys.length ||
+    fromIndex === toIndex
+  ) {
+    return keys;
+  }
+  const next = keys.slice();
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
 }

@@ -1,17 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
   ChevronDown,
+  GripVertical,
+  RotateCcw,
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
+import {
+  createMomentumScroller,
+  type MomentumScroller,
+  VelocityTracker,
+} from "../lib/scrollInertia";
 import { terminalWrite } from "../lib/tauri";
 import {
   getArrowDirection,
   getVirtualKeyAriaLabel,
+  reorderVirtualKeys,
   VIRTUAL_KEY_SEQUENCES,
   VirtualKeyTouchController,
 } from "../lib/virtualKeyTouch";
@@ -31,7 +40,23 @@ interface VirtualKeyboardBarProps {
   onDismissKeyboard?: () => void;
 }
 
-const PINNED_IME_KEYS = ["Esc", "Tab", "Ctrl", "Alt"] as const;
+const DEFAULT_VIRTUAL_KEYS = [
+  "Esc",
+  "Tab",
+  "Ctrl",
+  "Alt",
+  "Up",
+  "Down",
+  "Left",
+  "Right",
+  "|",
+  "/",
+  "~",
+  "-",
+  "_",
+  "Home",
+  "End",
+];
 
 const NON_REPEATABLE_KEYS = new Set<string>([
   "Ctrl",
@@ -78,6 +103,15 @@ interface HoldRepeatState {
   intervalTimer: number | null;
 }
 
+interface ReorderDragState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  currentIndex: number;
+  active: boolean;
+  longPressTimer: number | null;
+}
+
 function renderKeyContent(label: string): React.ReactNode {
   switch (getArrowDirection(label)) {
     case "up":
@@ -112,8 +146,20 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   const [editorOpen, setEditorOpen] = useState(false);
   const [customInput, setCustomInput] = useState("");
   const [pressedKey, setPressedKey] = useState<string | null>(null);
+  const [draftKeys, setDraftKeys] = useState<string[] | null>(null);
+  const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
 
   const keysStripRef = useRef<HTMLDivElement>(null);
+  const velocityTrackerRef = useRef(new VelocityTracker(100, 3.8));
+  const momentumRef = useRef<MomentumScroller | null>(null);
+
+  const draftKeysRef = useRef<string[] | null>(null);
+  draftKeysRef.current = draftKeys;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const saveSettingsRef = useRef(saveSettings);
+  saveSettingsRef.current = saveSettings;
+  const reorderStateRef = useRef<ReorderDragState | null>(null);
 
   const latestRef = useRef({
     activeSessionId,
@@ -141,6 +187,12 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
     null
   );
   const touchCtrlRef = useRef<VirtualKeyTouchController | null>(null);
+
+  useEffect(() => {
+    if (!editorOpen) return;
+    const id = pushBackOverlay(() => setEditorOpen(false));
+    return () => popBackOverlay(id);
+  }, [editorOpen]);
 
   const maybeRefocusTerminal = useCallback((source: "touch" | "pointer") => {
     const ctx = latestRef.current;
@@ -238,6 +290,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
     const onBlur = () => {
       clearHold(true);
       ctrl.cancel();
+      momentumRef.current?.stop();
     };
     window.addEventListener("blur", onBlur);
     return () => {
@@ -245,21 +298,40 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       clearHold(false);
       ctrl.dispose();
       touchCtrlRef.current = null;
+      momentumRef.current?.stop();
+      momentumRef.current = null;
     };
   }, [clearHold, sendVirtualKey, triggerKeyPress]);
 
   // Register non-passive touch listeners so mobile WebViews never blur the xterm textarea
-  // or trigger long-press selection/IME dismissal while tapping or holding virtual keys.
+  // or trigger long-press selection/IME dismissal while tapping, holding, or flinging keys.
   useEffect(() => {
     if (!visible) {
       clearHold(false);
       touchCtrlRef.current?.cancel();
+      momentumRef.current?.stop();
       return;
     }
     const stripEl = keysStripRef.current;
     if (!stripEl) return;
 
+    const momentum = createMomentumScroller({
+      getScroll: () => stripEl.scrollLeft,
+      setScroll: (next) => {
+        stripEl.scrollLeft = next;
+      },
+      getMaxScroll: () =>
+        Math.max(0, stripEl.scrollWidth - stripEl.clientWidth),
+      timeConstantMs: 240,
+      minVelocity: 0.04,
+    });
+    momentumRef.current = momentum;
+    const tracker = velocityTrackerRef.current;
+
     const handleTouchStart = (e: TouchEvent) => {
+      momentum.stop();
+      tracker.reset();
+
       const target = e.target as HTMLElement | null;
       const btn = target?.closest<HTMLElement>("[data-vkey]");
       if (!btn) return;
@@ -274,6 +346,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
         label,
         untilMs: Date.now() + 600,
       };
+      tracker.addSample(-touch.clientX, performance.now());
       touchCtrlRef.current?.handleTouchStart({
         identifier: touch.identifier,
         label,
@@ -299,6 +372,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
         if (res) {
           e.preventDefault();
           stripEl.scrollLeft = res.scrollLeft;
+          tracker.addSample(-touch.clientX, performance.now());
           break;
         }
       }
@@ -308,13 +382,26 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       const ctrl = touchCtrlRef.current;
       if (!ctrl) return;
       const cancelled = e.type === "touchcancel";
+      const wasDragging = !cancelled && ctrl.isDragging();
+      let ended = false;
       for (let i = 0; i < e.changedTouches.length; i++) {
         const touch = e.changedTouches[i];
-        ctrl.handleTouchEnd({
-          identifier: touch.identifier,
-          cancelled,
-        });
+        if (
+          ctrl.handleTouchEnd({
+            identifier: touch.identifier,
+            cancelled,
+          })
+        ) {
+          ended = true;
+        }
       }
+      if (ended && wasDragging) {
+        const vel = tracker.computeVelocity();
+        if (Math.abs(vel) >= 0.08) {
+          momentum.start(vel);
+        }
+      }
+      tracker.reset();
     };
 
     stripEl.addEventListener("touchstart", handleTouchStart, { passive: false });
@@ -332,15 +419,91 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       stripEl.removeEventListener("touchend", handleTouchEndOrCancel);
       stripEl.removeEventListener("touchcancel", handleTouchEndOrCancel);
       touchCtrlRef.current?.cancel();
+      momentum.stop();
+      momentumRef.current = null;
     };
   }, [visible, clearHold]);
 
+  // Window pointer listeners for long-press drag-to-reorder in the customize modal
+  useEffect(() => {
+    if (!editorOpen) {
+      if (reorderStateRef.current?.longPressTimer !== null && reorderStateRef.current) {
+        window.clearTimeout(reorderStateRef.current.longPressTimer);
+      }
+      reorderStateRef.current = null;
+      setDraftKeys(null);
+      setDraggingIndex(null);
+      return;
+    }
+
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = reorderStateRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+
+      if (!drag.active) {
+        if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 10) {
+          if (drag.longPressTimer !== null) {
+            window.clearTimeout(drag.longPressTimer);
+            drag.longPressTimer = null;
+          }
+          reorderStateRef.current = null;
+        }
+        return;
+      }
+
+      e.preventDefault();
+      const hitEl = document.elementFromPoint(e.clientX, e.clientY);
+      const pill = hitEl?.closest<HTMLElement>("[data-vkb-order-index]");
+      if (!pill) return;
+      const targetIdx = Number(pill.getAttribute("data-vkb-order-index"));
+      if (!Number.isInteger(targetIdx) || targetIdx === drag.currentIndex) return;
+
+      const base = draftKeysRef.current ?? settingsRef.current.virtualKeyboardKeys;
+      const reordered = reorderVirtualKeys(base, drag.currentIndex, targetIdx);
+      if (reordered !== base) {
+        drag.currentIndex = targetIdx;
+        draftKeysRef.current = reordered;
+        setDraftKeys(reordered);
+        setDraggingIndex(targetIdx);
+      }
+    };
+
+    const finishDrag = (e: PointerEvent) => {
+      const drag = reorderStateRef.current;
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      if (drag.longPressTimer !== null) {
+        window.clearTimeout(drag.longPressTimer);
+        drag.longPressTimer = null;
+      }
+      const wasActive = drag.active;
+      const finalKeys = draftKeysRef.current;
+      reorderStateRef.current = null;
+      setDraggingIndex(null);
+      setDraftKeys(null);
+      draftKeysRef.current = null;
+
+      if (wasActive && finalKeys && finalKeys.length > 0) {
+        void saveSettingsRef.current({
+          ...settingsRef.current,
+          virtualKeyboardKeys: finalKeys,
+        });
+      }
+    };
+
+    window.addEventListener("pointermove", onPointerMove, { passive: false });
+    window.addEventListener("pointerup", finishDrag);
+    window.addEventListener("pointercancel", finishDrag);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", finishDrag);
+      window.removeEventListener("pointercancel", finishDrag);
+    };
+  }, [editorOpen]);
+
   const keys = settings.virtualKeyboardKeys;
-  const displayKeys = useMemo(() => {
-    if (!keyboardOpen) return keys;
-    const pinnedSet = new Set<string>(PINNED_IME_KEYS);
-    return [...PINNED_IME_KEYS, ...keys.filter((k) => !pinnedSet.has(k))];
-  }, [keyboardOpen, keys]);
+  // Strictly honor the user's customized key order whether or not the soft keyboard is open.
+  const displayKeys = keys;
+  const activeOrderedKeys = draftKeys ?? keys;
 
   if (!visible) return null;
 
@@ -403,12 +566,66 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
     triggerKeyPress(label, "pointer");
   };
 
+  const handleOrderPillPointerDown = (
+    idx: number,
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("[data-vkb-remove]")) return;
+
+    if (reorderStateRef.current?.longPressTimer != null) {
+      window.clearTimeout(reorderStateRef.current.longPressTimer);
+    }
+
+    const drag: ReorderDragState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      currentIndex: idx,
+      active: false,
+      longPressTimer: null,
+    };
+    reorderStateRef.current = drag;
+
+    drag.longPressTimer = window.setTimeout(() => {
+      drag.longPressTimer = null;
+      if (reorderStateRef.current !== drag) return;
+      drag.active = true;
+      const snapshot = settingsRef.current.virtualKeyboardKeys.slice();
+      draftKeysRef.current = snapshot;
+      setDraftKeys(snapshot);
+      setDraggingIndex(drag.currentIndex);
+      try {
+        navigator.vibrate?.(10);
+      } catch {
+        // Ignore unsupported vibrate API
+      }
+    }, 220);
+  };
+
   const togglePoolKey = async (keyLabel: string) => {
     const exists = keys.includes(keyLabel);
+    if (exists && keys.length <= 1) return;
     const next = exists
       ? keys.filter((k) => k !== keyLabel)
       : [...keys, keyLabel];
     await saveSettings({ ...settings, virtualKeyboardKeys: next });
+  };
+
+  const handleRemoveOrderedKey = async (keyLabel: string) => {
+    if (keys.length <= 1) return;
+    await saveSettings({
+      ...settings,
+      virtualKeyboardKeys: keys.filter((k) => k !== keyLabel),
+    });
+  };
+
+  const handleResetDefaults = async () => {
+    await saveSettings({
+      ...settings,
+      virtualKeyboardKeys: [...DEFAULT_VIRTUAL_KEYS],
+    });
   };
 
   const handleAddCustomKey = async (e: React.FormEvent) => {
@@ -433,7 +650,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       >
         <div
           ref={keysStripRef}
-          className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
+          className="no-scrollbar portus-momentum-x flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto"
         >
           {displayKeys.map((k) => {
             const isCtrlActive = k === "Ctrl" && stickyCtrl;
@@ -505,8 +722,14 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       </div>
 
       {editorOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65">
-          <div className="liquid-glass-modal w-full max-w-md rounded-3xl p-5">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65"
+          onClick={() => setEditorOpen(false)}
+        >
+          <div
+            className="liquid-glass-modal max-h-[85dvh] w-full max-w-md overflow-y-auto rounded-3xl p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-line pb-3">
               <h3 className="text-sm font-semibold text-ink">
                 {t("vkb.customize")}
@@ -520,9 +743,79 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
               </button>
             </div>
 
+            {/* Active ordered keys (long-press drag to reorder) */}
+            <div className="mt-4">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-secondary">
+                  {t("vkb.activeOrderLabel")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleResetDefaults()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line bg-surface-muted px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>{t("vkb.resetDefaults")}</span>
+                </button>
+              </div>
+              <div
+                className={`flex flex-wrap gap-1.5 rounded-2xl border border-line bg-surface-muted/50 p-2.5 ${
+                  draggingIndex !== null ? "touch-none select-none" : ""
+                }`}
+              >
+                {activeOrderedKeys.map((k, idx) => {
+                  const isDragged = draggingIndex === idx;
+                  const ariaLabel = getVirtualKeyAriaLabel(k);
+                  return (
+                    <div
+                      key={k}
+                      data-vkb-order-index={idx}
+                      onContextMenu={(e) => e.preventDefault()}
+                      onPointerDown={(e) => handleOrderPillPointerDown(idx, e)}
+                      aria-label={ariaLabel}
+                      title={ariaLabel}
+                      className={`portus-vkb-key inline-flex h-8 cursor-grab items-center gap-1 rounded-full border pl-2 pr-1 font-mono text-xs font-medium transition active:cursor-grabbing ${
+                        isDragged
+                          ? "z-10 scale-105 border-brand bg-brand text-white shadow-lg ring-2 ring-brand/40"
+                          : "border-brand/45 bg-brand-soft text-brand-text"
+                      }`}
+                    >
+                      <GripVertical
+                        className={`h-3 w-3 shrink-0 ${
+                          isDragged ? "text-white/80" : "text-brand-text/60"
+                        }`}
+                      />
+                      <span className="inline-flex items-center">
+                        {renderKeyContent(k)}
+                      </span>
+                      <button
+                        type="button"
+                        data-vkb-remove="1"
+                        disabled={keys.length <= 1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleRemoveOrderedKey(k);
+                        }}
+                        aria-label={t("vkb.removeKey", { key: k })}
+                        title={t("vkb.removeKey", { key: k })}
+                        className={`ml-0.5 rounded-full p-0.5 transition disabled:opacity-30 ${
+                          isDragged
+                            ? "hover:bg-white/20"
+                            : "hover:bg-brand/15"
+                        }`}
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Available keys pool */}
             <div className="mt-4">
               <div className="mb-2 text-xs text-ink-secondary">
-                {t("vkb.addKey")}:
+                {t("vkb.availableKeysLabel")}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {Array.from(new Set([...PRESET_POOL, ...keys])).map((k) => {

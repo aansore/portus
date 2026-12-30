@@ -12,6 +12,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { sanitizeUserError } from "../lib/errorFormat";
 import { isTauriRuntime, vaultExportSaveFile, vaultImportAtomic } from "../lib/tauri";
 import {
   buildEncryptedExportEnvelope,
@@ -106,7 +107,7 @@ export const DataPortabilitySection: React.FC = () => {
   }> => {
     const input = {
       vault: buildSnapshot(),
-      appVersion: platform?.appVersion ?? "0.3.5",
+      appVersion: platform?.appVersion ?? "0.3.6",
       includeSnippets,
       includeTunnels,
       includeSettings,
@@ -157,7 +158,7 @@ export const DataPortabilitySection: React.FC = () => {
         });
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = sanitizeUserError(err);
       setExportError(msg);
       pushToast({
         kind: "error",
@@ -180,7 +181,7 @@ export const DataPortabilitySection: React.FC = () => {
         title: t("data.exportCopied"),
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = sanitizeUserError(err);
       setExportError(msg);
       pushToast({
         kind: "error",
@@ -231,7 +232,7 @@ export const DataPortabilitySection: React.FC = () => {
       setPreflight(report);
       setApplySettings(report.hasSettings);
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : String(err));
+      setImportError(sanitizeUserError(err));
     }
   };
 
@@ -247,7 +248,7 @@ export const DataPortabilitySection: React.FC = () => {
       const text = await file.text();
       inspectRawText(text, file.size);
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : String(err));
+      setImportError(sanitizeUserError(err));
     }
   };
 
@@ -270,7 +271,7 @@ export const DataPortabilitySection: React.FC = () => {
       setPreflight(report);
       setApplySettings(report.hasSettings);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = sanitizeUserError(err);
       setImportError(msg);
       pushToast({
         kind: "error",
@@ -305,7 +306,7 @@ export const DataPortabilitySection: React.FC = () => {
       });
       resetImportState();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = sanitizeUserError(err);
       setImportError(`${t("data.importFailedRollback")}: ${msg}`);
       pushToast({
         kind: "error",

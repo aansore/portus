@@ -139,6 +139,24 @@ export function applyUiThemeToDocument(resolved: "light" | "dark"): void {
   } catch {
     // Ignore bridge unavailability
   }
+
+  try {
+    const tauriInternals =
+      typeof window !== "undefined"
+        ? (
+            window as unknown as {
+              __TAURI_INTERNALS__?: {
+                invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+              };
+            }
+          ).__TAURI_INTERNALS__
+        : undefined;
+    if (typeof tauriInternals?.invoke === "function") {
+      void tauriInternals.invoke("window_set_theme", { isDark }).catch(() => {});
+    }
+  } catch {
+    // Ignore non-Tauri environments
+  }
 }
 
 export function useResolvedUiTheme(): "light" | "dark" {

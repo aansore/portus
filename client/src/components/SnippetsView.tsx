@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { extractSnippetVariables } from "../lib/batchExec";
 import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { terminalWrite } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
@@ -21,12 +22,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { HostIconBadge } from "./HostIconBadge";
 
 function extractVariables(command: string): string[] {
-  const matches = command.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g);
-  const set = new Set<string>();
-  for (const m of matches) {
-    set.add(m[1]);
-  }
-  return Array.from(set);
+  return extractSnippetVariables(command);
 }
 
 function findSessionIdForPane(

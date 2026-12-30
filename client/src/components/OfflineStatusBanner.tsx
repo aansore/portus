@@ -1,6 +1,7 @@
 import React from "react";
 import { CloudOff, KeyRound, RefreshCw, WifiOff } from "lucide-react";
 import { useI18n } from "../i18n";
+import { sanitizeUserError } from "../lib/errorFormat";
 import { shouldDegradeToOffline } from "../lib/offlineSync";
 import { getSyncButtonClasses, getSyncButtonState } from "../lib/syncUi";
 import { usePortusStore } from "../store/usePortusStore";
@@ -30,7 +31,9 @@ export const OfflineStatusBanner: React.FC<OfflineStatusBannerProps> = ({
   const isAuthFailed = reason === "auth_failed";
   const pendingChanges = syncStatus.pendingChanges ?? 0;
   const btnState = getSyncButtonState(syncStatus);
-  const errorDetail = syncStatus.lastError?.trim();
+  const errorDetail = syncStatus.lastError?.trim()
+    ? sanitizeUserError(syncStatus.lastError)
+    : "";
 
   const reasonText =
     reason === "timeout"
@@ -90,7 +93,7 @@ export const OfflineStatusBanner: React.FC<OfflineStatusBannerProps> = ({
             <p className="text-[11px] leading-snug text-red-900/90 dark:text-red-200/90">
               {reasonText} · {lastSyncLabel}
             </p>
-            {errorDetail && (
+            {errorDetail && errorDetail !== reasonText && (
               <p className="break-words text-[10px] leading-snug text-red-800/85 dark:text-red-200/80">
                 {t("offline.failureDetail", { reason: errorDetail })}
               </p>

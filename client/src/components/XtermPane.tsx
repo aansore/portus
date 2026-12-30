@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -11,19 +11,34 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
+  Code2,
   Copy,
   Search,
-  SplitSquareHorizontal,
-  SplitSquareVertical,
+  TextSelect,
   X,
 } from "lucide-react";
 import { terminalResize, terminalWrite } from "../lib/tauri";
 import { TerminalKeyRepeatController } from "../lib/keyRepeat";
 import {
+  createMomentumScroller,
+  shouldApplyTerminalScrollInertia,
+  VelocityTracker,
+} from "../lib/scrollInertia";
+import {
   extractWordBounds,
   flattenMultilinePaste,
   sanitizeTerminalPaste,
 } from "../lib/terminalClipboard";
+import {
+  computeHandlePositions,
+  detectDoubleTap,
+  selectionRangeToXtermArgs,
+  type HandleKind,
+  type HandleScreenPosition,
+  type SelectionRange,
+  type TapRecord,
+  updateSelectionHandle,
+} from "../lib/terminalSelection";
 import { terminalStreamHub } from "../lib/terminalStreamHub";
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
@@ -38,6 +53,7 @@ import {
   buildTerminalFontFamily,
   NERD_FONT_FAMILY,
 } from "../themes/terminalFonts";
+import { PaneSnippetModal } from "./PaneSnippetModal";
 
 interface XtermPaneProps {
   tabId: string;
@@ -48,8 +64,6 @@ interface XtermPaneProps {
   stickyAlt: boolean;
   onConsumeModifiers: () => void;
   onFocus: () => void;
-  onSplitRight: () => void;
-  onSplitDown: () => void;
   onClose: () => void;
 }
 
@@ -94,8 +108,6 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   stickyAlt,
   onConsumeModifiers,
   onFocus,
-  onSplitRight,
-  onSplitDown,
   onClose,
 }) => {
   const { t } = useI18n();
@@ -105,6 +117,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   const session = usePortusStore((s) => s.sessions[sessionId]);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const hostWrapperRef = useRef<HTMLDivElement>(null);
   const paneRootRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -131,9 +144,11 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   const [regexSearch, setRegexSearch] = useState(false);
   const [rendererKind, setRendererKind] = useState<"webgl" | "canvas">("webgl");
   const [hasSelection, setHasSelection] = useState(false);
+  const [snippetModalOpen, setSnippetModalOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
+    cell: { col: number; bufferRow: number } | null;
   } | null>(null);
   const [multilinePaste, setMultilinePaste] = useState<{
     cleaned: string;
@@ -142,6 +157,26 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   } | null>(null);
   const [manualPasteOpen, setManualPasteOpen] = useState(false);
   const [manualPasteText, setManualPasteText] = useState("");
+
+  // Mobile selection handles state
+  const [selectionRange, setSelectionRange] = useState<SelectionRange | null>(
+    null
+  );
+  const [showSelectionHandles, setShowSelectionHandles] = useState(false);
+  const [handleCoords, setHandleCoords] = useState<{
+    start: HandleScreenPosition;
+    end: HandleScreenPosition;
+  } | null>(null);
+
+  const selectionRangeRef = useRef<SelectionRange | null>(null);
+  selectionRangeRef.current = selectionRange;
+  const showSelectionHandlesRef = useRef(false);
+  showSelectionHandlesRef.current = showSelectionHandles;
+  const activeHandleDragRef = useRef<{
+    pointerId: number;
+    handle: HandleKind;
+  } | null>(null);
+  const lastTapRef = useRef<TapRecord | null>(null);
 
   const fontSizeRef = useRef(settings.fontSize);
   fontSizeRef.current = settings.fontSize;
@@ -154,12 +189,82 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     startY: number;
     lastX: number;
     lastY: number;
-    active: boolean;
-    anchorCol: number;
-    anchorRow: number;
+    moved: boolean;
+    triggered: boolean;
+    cell: { col: number; bufferRow: number } | null;
   } | null>(null);
 
   const themePreset = getTerminalTheme(settings.theme);
+
+  const syncHandlePositions = useCallback((range: SelectionRange | null) => {
+    const term = termRef.current;
+    const hostEl = containerRef.current;
+    const wrapperEl = hostWrapperRef.current;
+    if (!term || !hostEl || !wrapperEl || !range) {
+      setHandleCoords(null);
+      return;
+    }
+    const screen = hostEl.querySelector(".xterm-screen") as HTMLElement | null;
+    if (!screen) {
+      setHandleCoords(null);
+      return;
+    }
+    const screenRect = screen.getBoundingClientRect();
+    const wrapperRect = wrapperEl.getBoundingClientRect();
+    if (screenRect.width <= 0 || screenRect.height <= 0) {
+      setHandleCoords(null);
+      return;
+    }
+    const raw = computeHandlePositions(
+      range,
+      term.buffer.active.viewportY,
+      term.cols,
+      term.rows,
+      screenRect.width,
+      screenRect.height
+    );
+    const offsetX = screenRect.left - wrapperRect.left;
+    const offsetY = screenRect.top - wrapperRect.top;
+    setHandleCoords({
+      start: {
+        x: raw.start.x + offsetX,
+        y: raw.start.y + offsetY,
+        visible: raw.start.visible,
+      },
+      end: {
+        x: raw.end.x + offsetX,
+        y: raw.end.y + offsetY,
+        visible: raw.end.visible,
+      },
+    });
+  }, []);
+  const syncHandlePositionsRef = useRef(syncHandlePositions);
+  syncHandlePositionsRef.current = syncHandlePositions;
+
+  const clearSelectionHandles = useCallback(() => {
+    setShowSelectionHandles(false);
+    setSelectionRange(null);
+    setHandleCoords(null);
+    selectionRangeRef.current = null;
+    showSelectionHandlesRef.current = false;
+  }, []);
+
+  const applySelectionRange = useCallback(
+    (range: SelectionRange, enableHandles: boolean) => {
+      const term = termRef.current;
+      if (!term) return;
+      const args = selectionRangeToXtermArgs(range, term.cols);
+      term.select(args.col, args.row, args.length);
+      selectionRangeRef.current = range;
+      setSelectionRange(range);
+      if (enableHandles) {
+        showSelectionHandlesRef.current = true;
+        setShowSelectionHandles(true);
+        syncHandlePositions(range);
+      }
+    },
+    [syncHandlePositions]
+  );
 
   // Initialize xterm instance once per pane/session
   useEffect(() => {
@@ -206,6 +311,220 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     } catch {
       // Non-fatal: continue without ligatures if unsupported by runtime/WebView
     }
+
+    const viewportEl = el.querySelector(".xterm-viewport") as HTMLElement | null;
+    let hideScrollbarTimer: number | null = null;
+
+    const bumpScrollbarVisible = () => {
+      if (
+        term.buffer.active.type !== "normal" ||
+        !viewportEl ||
+        viewportEl.scrollHeight <= viewportEl.clientHeight + 1
+      ) {
+        el.classList.remove("is-scrolling");
+        return;
+      }
+      el.classList.add("is-scrolling");
+      if (hideScrollbarTimer !== null) {
+        window.clearTimeout(hideScrollbarTimer);
+      }
+      hideScrollbarTimer = window.setTimeout(() => {
+        hideScrollbarTimer = null;
+        el.classList.remove("is-scrolling");
+      }, 900);
+    };
+
+    const verticalTracker = new VelocityTracker(100, 3.8);
+    const verticalMomentum = createMomentumScroller({
+      getScroll: () => viewportEl?.scrollTop ?? 0,
+      setScroll: (next) => {
+        if (!viewportEl || term.buffer.active.type !== "normal") return;
+        viewportEl.scrollTop = next;
+      },
+      getMaxScroll: () =>
+        viewportEl
+          ? Math.max(0, viewportEl.scrollHeight - viewportEl.clientHeight)
+          : 0,
+      onFrame: () => {
+        bumpScrollbarVisible();
+        if (showSelectionHandlesRef.current && selectionRangeRef.current) {
+          syncHandlePositionsRef.current(selectionRangeRef.current);
+        }
+      },
+      timeConstantMs: 260,
+      minVelocity: 0.04,
+    });
+
+    // Smooth discrete desktop mouse-wheel scrolling in normal buffer only
+    let wheelTargetTop: number | null = null;
+    let wheelRafId: number | null = null;
+    const cancelWheelSmoothing = () => {
+      if (wheelRafId !== null) {
+        window.cancelAnimationFrame(wheelRafId);
+        wheelRafId = null;
+      }
+      wheelTargetTop = null;
+    };
+    const stepWheelSmoothing = () => {
+      wheelRafId = null;
+      if (
+        !viewportEl ||
+        wheelTargetTop === null ||
+        term.buffer.active.type !== "normal"
+      ) {
+        wheelTargetTop = null;
+        return;
+      }
+      const diff = wheelTargetTop - viewportEl.scrollTop;
+      if (Math.abs(diff) < 0.8) {
+        viewportEl.scrollTop = wheelTargetTop;
+        wheelTargetTop = null;
+        bumpScrollbarVisible();
+        return;
+      }
+      viewportEl.scrollTop += diff * 0.28;
+      bumpScrollbarVisible();
+      wheelRafId = window.requestAnimationFrame(stepWheelSmoothing);
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      // Never intercept zoomed wheel or fullscreen alternate-buffer TUI apps (vim/htop/tmux/less)
+      if (e.ctrlKey || e.metaKey || term.buffer.active.type !== "normal" || !viewportEl) {
+        cancelWheelSmoothing();
+        return;
+      }
+      bumpScrollbarVisible();
+      const maxScroll = Math.max(0, viewportEl.scrollHeight - viewportEl.clientHeight);
+      if (maxScroll <= 0) return;
+
+      const isLineMode = e.deltaMode === 1;
+      const isDiscreteMouseNotch =
+        isLineMode || (Math.abs(e.deltaY) >= 48 && Number.isInteger(e.deltaY));
+      if (!isDiscreteMouseNotch) {
+        // Trackpad high-res scroll passes straight through
+        cancelWheelSmoothing();
+        return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+      verticalMomentum.stop();
+      const deltaPx = isLineMode
+        ? e.deltaY * Math.max(16, fontSizeRef.current * 1.35)
+        : e.deltaY;
+      const baseTop = wheelTargetTop ?? viewportEl.scrollTop;
+      wheelTargetTop = Math.max(0, Math.min(maxScroll, baseTop + deltaPx));
+      if (wheelRafId === null) {
+        wheelRafId = window.requestAnimationFrame(stepWheelSmoothing);
+      }
+    };
+
+    // Native touch vertical scroll + smooth inertia for normal buffer only (bypassed in TUI alternate buffer)
+    let touchScrollState: {
+      identifier: number;
+      startX: number;
+      startY: number;
+      lastY: number;
+      locked: boolean;
+    } | null = null;
+
+    const onNativeTouchStart = (e: TouchEvent) => {
+      verticalMomentum.stop();
+      cancelWheelSmoothing();
+      verticalTracker.reset();
+      if (e.touches.length !== 1) {
+        touchScrollState = null;
+        return;
+      }
+      const touch = e.touches[0];
+      touchScrollState = {
+        identifier: touch.identifier,
+        startX: touch.clientX,
+        startY: touch.clientY,
+        lastY: touch.clientY,
+        locked: false,
+      };
+      verticalTracker.addSample(-touch.clientY, performance.now());
+    };
+
+    const onNativeTouchMove = (e: TouchEvent) => {
+      if (!touchScrollState || !viewportEl || e.touches.length !== 1) return;
+      const allowed = shouldApplyTerminalScrollInertia({
+        isAlternateBuffer: term.buffer.active.type === "alternate",
+        hasSelectionHandles: showSelectionHandlesRef.current,
+        isPinching: Boolean(pinchStartRef.current),
+        isLongPressActive: Boolean(activeHandleDragRef.current),
+      });
+      if (!allowed) {
+        touchScrollState = null;
+        return;
+      }
+
+      const touch = e.touches[0];
+      if (touch.identifier !== touchScrollState.identifier) return;
+
+      const totalDx = touch.clientX - touchScrollState.startX;
+      const totalDy = touch.clientY - touchScrollState.startY;
+      if (!touchScrollState.locked) {
+        if (Math.abs(totalDy) > 8 && Math.abs(totalDy) >= Math.abs(totalDx)) {
+          touchScrollState.locked = true;
+          if (longPressTimerRef.current !== null) {
+            window.clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+          }
+          if (longPressRef.current) {
+            longPressRef.current.moved = true;
+          }
+        } else {
+          return;
+        }
+      }
+
+      const maxScroll = Math.max(0, viewportEl.scrollHeight - viewportEl.clientHeight);
+      if (maxScroll <= 0) return;
+
+      e.preventDefault();
+      const stepDy = touch.clientY - touchScrollState.lastY;
+      touchScrollState.lastY = touch.clientY;
+      viewportEl.scrollTop = Math.max(
+        0,
+        Math.min(maxScroll, viewportEl.scrollTop - stepDy)
+      );
+      bumpScrollbarVisible();
+      verticalTracker.addSample(-touch.clientY, performance.now());
+    };
+
+    const onNativeTouchEnd = (e: TouchEvent) => {
+      const state = touchScrollState;
+      touchScrollState = null;
+      if (!state || !state.locked || e.type === "touchcancel") {
+        verticalTracker.reset();
+        return;
+      }
+      if (term.buffer.active.type !== "normal") {
+        verticalTracker.reset();
+        return;
+      }
+      const vel = verticalTracker.computeVelocity();
+      verticalTracker.reset();
+      if (Math.abs(vel) >= 0.06) {
+        verticalMomentum.start(vel);
+      }
+    };
+
+    viewportEl?.addEventListener("scroll", bumpScrollbarVisible, { passive: true });
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    el.addEventListener("touchstart", onNativeTouchStart, { passive: true });
+    el.addEventListener("touchmove", onNativeTouchMove, { passive: false });
+    el.addEventListener("touchend", onNativeTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onNativeTouchEnd, { passive: true });
+
+    const scrollDisp = term.onScroll(() => {
+      bumpScrollbarVisible();
+      if (showSelectionHandlesRef.current && selectionRangeRef.current) {
+        syncHandlePositionsRef.current(selectionRangeRef.current);
+      }
+    });
 
     const keyRepeat = new TerminalKeyRepeatController({
       canContinue: () =>
@@ -262,8 +581,10 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         try {
           fitAddon.fit();
         } catch {
-          // ignore layout fit race during unmount
           return;
+        }
+        if (showSelectionHandlesRef.current && selectionRangeRef.current) {
+          syncHandlePositionsRef.current(selectionRangeRef.current);
         }
         if (debounceResizeMs > 0) {
           if (resizeSendTimerRef.current !== null) {
@@ -461,6 +782,20 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     window.addEventListener("portus:focus-terminal", handleFocusTerminal);
 
     return () => {
+      verticalMomentum.stop();
+      cancelWheelSmoothing();
+      if (hideScrollbarTimer !== null) {
+        window.clearTimeout(hideScrollbarTimer);
+        hideScrollbarTimer = null;
+      }
+      el.classList.remove("is-scrolling");
+      viewportEl?.removeEventListener("scroll", bumpScrollbarVisible);
+      el.removeEventListener("wheel", handleWheel);
+      el.removeEventListener("touchstart", onNativeTouchStart);
+      el.removeEventListener("touchmove", onNativeTouchMove);
+      el.removeEventListener("touchend", onNativeTouchEnd);
+      el.removeEventListener("touchcancel", onNativeTouchEnd);
+      scrollDisp.dispose();
       if (fitRafRef.current !== null) {
         window.cancelAnimationFrame(fitRafRef.current);
         fitRafRef.current = null;
@@ -507,7 +842,6 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     };
   }, [sessionId, paneId]);
 
-  // Split reactive option updates so font-size tweaks never rebuild texture atlas or reload fonts
   useEffect(() => {
     const term = termRef.current;
     if (!term) return;
@@ -659,18 +993,46 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     return { col, bufferRow };
   };
 
-  const openMenuAt = (clientX: number, clientY: number) => {
+  const selectWordAtCell = (
+    cell: { col: number; bufferRow: number },
+    enableHandles: boolean
+  ) => {
+    const term = termRef.current;
+    if (!term) return;
+    const line = term.buffer.active.getLine(cell.bufferRow);
+    const lineText = line ? line.translateToString(true) : "";
+    const bounds = extractWordBounds(lineText, cell.col);
+    const range: SelectionRange = bounds
+      ? {
+          start: { col: bounds.start, row: cell.bufferRow },
+          end: {
+            col: Math.min(term.cols - 1, bounds.start + bounds.length - 1),
+            row: cell.bufferRow,
+          },
+        }
+      : {
+          start: { col: cell.col, row: cell.bufferRow },
+          end: { col: cell.col, row: cell.bufferRow },
+        };
+    applySelectionRange(range, enableHandles);
+  };
+
+  const openMenuAt = (
+    clientX: number,
+    clientY: number,
+    cell: { col: number; bufferRow: number } | null
+  ) => {
     const root = paneRootRef.current;
     if (!root) {
-      setContextMenu({ x: 16, y: 40 });
+      setContextMenu({ x: 16, y: 40, cell });
       return;
     }
     const rect = root.getBoundingClientRect();
-    const menuW = 168;
-    const menuH = 196;
+    const menuW = 176;
+    const menuH = 236;
     const x = Math.max(8, Math.min(rect.width - menuW - 8, clientX - rect.left));
     const y = Math.max(36, Math.min(rect.height - menuH - 8, clientY - rect.top));
-    setContextMenu({ x, y });
+    setContextMenu({ x, y, cell });
   };
 
   const clearLongPressTimer = () => {
@@ -678,26 +1040,6 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
-  };
-
-  const selectRangeFromAnchor = (
-    anchorCol: number,
-    anchorRow: number,
-    curCol: number,
-    curRow: number
-  ) => {
-    const term = termRef.current;
-    if (!term) return;
-    let sRow = anchorRow;
-    let sCol = anchorCol;
-    let eRow = curRow;
-    let eCol = curCol;
-    if (eRow < sRow || (eRow === sRow && eCol < sCol)) {
-      [sRow, eRow] = [eRow, sRow];
-      [sCol, eCol] = [eCol, sCol];
-    }
-    const length = Math.max(1, (eRow - sRow) * term.cols + (eCol - sCol) + 1);
-    term.select(sCol, sRow, length);
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -717,38 +1059,28 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       setContextMenu(null);
       const touch = e.touches[0];
       const cell = pointToTermCell(touch.clientX, touch.clientY);
-      if (!cell) return;
       longPressRef.current = {
         startX: touch.clientX,
         startY: touch.clientY,
         lastX: touch.clientX,
         lastY: touch.clientY,
-        active: false,
-        anchorCol: cell.col,
-        anchorRow: cell.bufferRow,
+        moved: false,
+        triggered: false,
+        cell,
       };
       clearLongPressTimer();
       longPressTimerRef.current = window.setTimeout(() => {
         longPressTimerRef.current = null;
         const lp = longPressRef.current;
-        const term = termRef.current;
-        if (!lp || !term) return;
-        lp.active = true;
-        const line = term.buffer.active.getLine(lp.anchorRow);
-        const lineText = line ? line.translateToString(true) : "";
-        const bounds = extractWordBounds(lineText, lp.anchorCol);
-        if (bounds) {
-          lp.anchorCol = bounds.start;
-          term.select(bounds.start, lp.anchorRow, bounds.length);
-        } else {
-          term.selectLines(lp.anchorRow, lp.anchorRow);
-        }
+        if (!lp || lp.moved) return;
+        lp.triggered = true;
         try {
           navigator.vibrate?.(12);
         } catch {
           // Ignore unsupported vibrate API
         }
-      }, 480);
+        openMenuAt(lp.lastX, lp.lastY, lp.cell);
+      }, 450);
     }
   };
 
@@ -778,23 +1110,12 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       const touch = e.touches[0];
       lp.lastX = touch.clientX;
       lp.lastY = touch.clientY;
-      if (!lp.active) {
-        if (
-          Math.hypot(touch.clientX - lp.startX, touch.clientY - lp.startY) > 10
-        ) {
-          clearLongPressTimer();
-          longPressRef.current = null;
-        }
-      } else {
-        const cell = pointToTermCell(touch.clientX, touch.clientY);
-        if (cell) {
-          selectRangeFromAnchor(
-            lp.anchorCol,
-            lp.anchorRow,
-            cell.col,
-            cell.bufferRow
-          );
-        }
+      if (
+        !lp.moved &&
+        Math.hypot(touch.clientX - lp.startX, touch.clientY - lp.startY) > 10
+      ) {
+        lp.moved = true;
+        clearLongPressTimer();
       }
     }
   };
@@ -804,15 +1125,78 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     clearLongPressTimer();
     const lp = longPressRef.current;
     longPressRef.current = null;
-    if (lp?.active) {
-      openMenuAt(lp.lastX, lp.lastY);
+    if (!lp || lp.moved || lp.triggered) return;
+
+    const now = Date.now();
+    if (detectDoubleTap(lastTapRef.current, now, lp.lastX, lp.lastY)) {
+      lastTapRef.current = null;
+      const cell = lp.cell ?? pointToTermCell(lp.lastX, lp.lastY);
+      if (cell) {
+        selectWordAtCell(cell, true);
+        try {
+          navigator.vibrate?.(10);
+        } catch {
+          // Ignore unsupported vibrate API
+        }
+      }
+      return;
+    }
+
+    lastTapRef.current = {
+      timeMs: now,
+      clientX: lp.lastX,
+      clientY: lp.lastY,
+    };
+
+    if (showSelectionHandlesRef.current) {
+      termRef.current?.clearSelection();
+      clearSelectionHandles();
     }
   };
 
   const handleTerminalContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    openMenuAt(e.clientX, e.clientY);
+    const cell = pointToTermCell(e.clientX, e.clientY);
+    openMenuAt(e.clientX, e.clientY, cell);
+  };
+
+  const handleSelectionHandlePointerDown = (
+    handle: HandleKind,
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    activeHandleDragRef.current = { pointerId: e.pointerId, handle };
+  };
+
+  const handleSelectionHandlePointerMove = (
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    const drag = activeHandleDragRef.current;
+    const range = selectionRangeRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !range) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // Slight upward offset keeps the selected character visible above the finger
+    const cell = pointToTermCell(e.clientX, e.clientY - 18);
+    if (!cell) return;
+    const updated = updateSelectionHandle(range, drag.handle, {
+      col: cell.col,
+      row: cell.bufferRow,
+    });
+    drag.handle = updated.activeHandle;
+    applySelectionRange(updated.range, true);
+  };
+
+  const handleSelectionHandlePointerUp = (
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    if (activeHandleDragRef.current?.pointerId === e.pointerId) {
+      activeHandleDragRef.current = null;
+    }
+    e.stopPropagation();
   };
 
   const runSearch = (direction: "next" | "prev") => {
@@ -929,6 +1313,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               setSearchOpen((v) => !v);
             }}
             title={t("terminal.searchPlaceholder")}
+            aria-label={t("terminal.searchPlaceholder")}
             className={`rounded-md p-1 transition ${
               isLightCanvas
                 ? "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
@@ -941,31 +1326,17 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onSplitRight();
+              setSnippetModalOpen(true);
             }}
-            title={t("terminal.splitRight")}
+            title={t("terminal.runSnippet")}
+            aria-label={t("terminal.runSnippet")}
             className={`rounded-md p-1 transition ${
               isLightCanvas
                 ? "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
                 : "text-slate-400 hover:bg-white/10 hover:text-slate-100"
             }`}
           >
-            <SplitSquareHorizontal className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onSplitDown();
-            }}
-            title={t("terminal.splitDown")}
-            className={`rounded-md p-1 transition ${
-              isLightCanvas
-                ? "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
-                : "text-slate-400 hover:bg-white/10 hover:text-slate-100"
-            }`}
-          >
-            <SplitSquareVertical className="h-3.5 w-3.5" />
+            <Code2 className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -974,6 +1345,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               onClose();
             }}
             title={t("terminal.closePane")}
+            aria-label={t("terminal.closePane")}
             className={`rounded-md p-1 transition ${
               isLightCanvas
                 ? "text-slate-500 hover:bg-rose-500/15 hover:text-rose-600"
@@ -1079,10 +1451,34 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         >
           <button
             type="button"
+            onClick={() => {
+              const term = termRef.current;
+              const targetCell =
+                contextMenu.cell ??
+                (term
+                  ? {
+                      col: term.buffer.active.cursorX,
+                      bufferRow:
+                        term.buffer.active.cursorY + term.buffer.active.viewportY,
+                    }
+                  : null);
+              setContextMenu(null);
+              if (targetCell) {
+                selectWordAtCell(targetCell, true);
+              }
+            }}
+            className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-medium text-ink transition hover:bg-surface-hover"
+          >
+            <TextSelect className="h-3.5 w-3.5 text-brand-text" />
+            <span>{t("terminal.select")}</span>
+          </button>
+          <button
+            type="button"
             disabled={!hasSelection}
             onClick={() => {
               handleCopySelection();
               setContextMenu(null);
+              clearSelectionHandles();
             }}
             className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left font-medium text-ink transition hover:bg-surface-hover disabled:opacity-40"
           >
@@ -1105,8 +1501,16 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
             onClick={() => {
               const term = termRef.current;
               if (term) {
-                const row = term.buffer.active.cursorY + term.buffer.active.viewportY;
-                term.selectLines(row, row);
+                const row =
+                  contextMenu.cell?.bufferRow ??
+                  term.buffer.active.cursorY + term.buffer.active.viewportY;
+                applySelectionRange(
+                  {
+                    start: { col: 0, row },
+                    end: { col: Math.max(0, term.cols - 1), row },
+                  },
+                  true
+                );
               }
               setContextMenu(null);
             }}
@@ -1118,6 +1522,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
             type="button"
             onClick={() => {
               termRef.current?.selectAll();
+              clearSelectionHandles();
               setContextMenu(null);
             }}
             className="flex w-full items-center rounded-xl px-3 py-2 text-left font-medium text-ink transition hover:bg-surface-hover"
@@ -1129,6 +1534,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
               type="button"
               onClick={() => {
                 termRef.current?.clearSelection();
+                clearSelectionHandles();
                 setContextMenu(null);
               }}
               className="flex w-full items-center rounded-xl px-3 py-2 text-left font-medium text-ink-secondary transition hover:bg-surface-hover"
@@ -1238,15 +1644,113 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         </div>
       )}
 
-      {/* Terminal Canvas Host */}
-      <div
-        ref={containerRef}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
-        onContextMenu={handleTerminalContextMenu}
-        className="portus-xterm-host min-h-0 flex-1 overflow-hidden"
+      {/* Terminal Canvas Host + Selection Handle Overlay */}
+      <div ref={hostWrapperRef} className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={containerRef}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
+          onContextMenu={handleTerminalContextMenu}
+          className="portus-xterm-host h-full w-full overflow-hidden"
+        />
+
+        {/* Floating Selection Action Bar */}
+        {showSelectionHandles && hasSelection && (
+          <div
+            className="liquid-glass-pill absolute left-1/2 top-2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full px-2 py-1 text-xs"
+            onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                handleCopySelection();
+                clearSelectionHandles();
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-brand px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-brand-hover"
+            >
+              <Copy className="h-3 w-3" />
+              <span>{t("terminal.copySelection")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                termRef.current?.selectAll();
+                clearSelectionHandles();
+              }}
+              className="rounded-full px-2.5 py-1 text-[11px] font-medium text-ink transition hover:bg-surface-hover"
+            >
+              {t("terminal.selectAll")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                termRef.current?.clearSelection();
+                clearSelectionHandles();
+              }}
+              className="rounded-full p-1 text-ink-muted transition hover:bg-surface-hover hover:text-ink"
+              aria-label={t("terminal.clearSelection")}
+              title={t("terminal.clearSelection")}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Draggable Selection Start & End Handles */}
+        {showSelectionHandles && handleCoords && (
+          <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+            {handleCoords.start.visible && (
+              <div
+                data-selection-handle="start"
+                onPointerDown={(e) => handleSelectionHandlePointerDown("start", e)}
+                onPointerMove={handleSelectionHandlePointerMove}
+                onPointerUp={handleSelectionHandlePointerUp}
+                onPointerCancel={handleSelectionHandlePointerUp}
+                onTouchStart={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+                onTouchEnd={(e) => e.stopPropagation()}
+                style={{
+                  left: `${handleCoords.start.x}px`,
+                  top: `${handleCoords.start.y}px`,
+                }}
+                className="portus-selection-handle pointer-events-auto absolute flex h-9 w-9 -translate-x-1/2 -translate-y-1 cursor-grab items-start justify-center active:cursor-grabbing"
+              >
+                <span className="h-4 w-4 rounded-full rounded-tr-sm border-2 border-white bg-brand shadow-md" />
+              </div>
+            )}
+            {handleCoords.end.visible && (
+              <div
+                data-selection-handle="end"
+                onPointerDown={(e) => handleSelectionHandlePointerDown("end", e)}
+                onPointerMove={handleSelectionHandlePointerMove}
+                onPointerUp={handleSelectionHandlePointerUp}
+                onPointerCancel={handleSelectionHandlePointerUp}
+                onTouchStart={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+                onTouchEnd={(e) => e.stopPropagation()}
+                style={{
+                  left: `${handleCoords.end.x}px`,
+                  top: `${handleCoords.end.y}px`,
+                }}
+                className="portus-selection-handle pointer-events-auto absolute flex h-9 w-9 -translate-x-1/2 -translate-y-1 cursor-grab items-start justify-center active:cursor-grabbing"
+              >
+                <span className="h-4 w-4 rounded-full rounded-tl-sm border-2 border-white bg-brand shadow-md" />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* In-Pane Snippet Picker & Runner */}
+      <PaneSnippetModal
+        open={snippetModalOpen}
+        sessionId={sessionId}
+        paneTitle={session?.title || "Terminal"}
+        onClose={() => setSnippetModalOpen(false)}
+        onExecuted={() => termRef.current?.focus()}
       />
     </div>
   );

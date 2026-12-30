@@ -151,6 +151,17 @@ export const zh: Record<TranslationKey, string> = {
   "terminal.pasteManualPlaceholder": "在此粘贴命令或文本（将自动清理末尾换行符）...",
   "terminal.pasteManualAction": "插入光标处",
   "terminal.clipboardDenied": "无法直接读取剪贴板，请手动粘贴。",
+  "terminal.select": "选择",
+  "terminal.runSnippet": "运行代码片段",
+  "terminal.snippetPickerTitle": "在当前终端运行代码片段",
+  "terminal.snippetSearchPlaceholder": "搜索代码片段...",
+  "terminal.noSnippets": "暂无已保存的代码片段。",
+  "terminal.snippetFillVars": "执行前请填写变量",
+  "terminal.snippetRunNow": "立即执行",
+  "terminal.snippetSentToast": "已发送代码片段：{name}",
+  "terminal.renameTabTitle": "重命名标签",
+  "terminal.renameTabPlaceholder": "输入标签名称...",
+  "terminal.renameTabHint": "双击重命名",
 
   // Broadcast Bar
   "broadcast.label": "广播 ({active}/{total})",
@@ -169,6 +180,14 @@ export const zh: Record<TranslationKey, string> = {
   "vkb.resetDefaults": "恢复默认",
   "vkb.done": "完成",
   "vkb.removeKey": "移除 {key}",
+  "vkb.activeOrderLabel": "按键顺序（长按拖动可调整顺序）",
+  "vkb.availableKeysLabel": "点击按键添加或移除",
+
+  // Window controls
+  "window.minimize": "最小化",
+  "window.maximize": "最大化",
+  "window.restore": "还原",
+  "window.close": "关闭",
 
   // SFTP
   "sftp.title": "SFTP 文件管理器",

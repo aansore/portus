@@ -374,18 +374,19 @@ assert.equal(rustStorageSrc.includes("unchecked_transaction"), true);
 assert.equal(rustLibSrc.includes("commands::vault_import_atomic"), true);
 assert.equal(rustLibSrc.includes("commands::vault_export_save_file"), true);
 
-// 7. Version 0.3.5 consistency across manifests & UI fallbacks
+// 7. Version >= 0.3.5 consistency across manifests & UI fallbacks
 const pkg = JSON.parse(fs.readFileSync(path.join(clientDir, "package.json"), "utf8"));
 const tauriConf = JSON.parse(fs.readFileSync(path.join(clientDir, "src-tauri/tauri.conf.json"), "utf8"));
 const cargoToml = fs.readFileSync(path.join(clientDir, "src-tauri/Cargo.toml"), "utf8");
-assert.equal(pkg.version, "0.3.5");
-assert.equal(tauriConf.version, "0.3.5");
-assert.equal(cargoToml.includes('version = "0.3.5"'), true);
-assert.equal(webBackendSrc.includes('const APP_VERSION = "0.3.5";'), true);
-assert.equal(sidebarSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
-assert.equal(hostsSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
-assert.equal(settingsSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
-assert.equal(mobileMoreSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
+const [maj, min, pat] = pkg.version.split(".").map(Number);
+assert.equal(maj > 0 || min > 3 || (min === 3 && pat >= 5), true, `Expected version >= 0.3.5, got ${pkg.version}`);
+assert.equal(tauriConf.version, pkg.version);
+assert.equal(cargoToml.includes(`version = "${pkg.version}"`), true);
+assert.equal(webBackendSrc.includes(`const APP_VERSION = "${pkg.version}";`), true);
+assert.equal(sidebarSrc.includes(`platform?.appVersion ?? "${pkg.version}"`), true);
+assert.equal(hostsSrc.includes(`platform?.appVersion ?? "${pkg.version}"`), true);
+assert.equal(settingsSrc.includes(`platform?.appVersion ?? "${pkg.version}"`), true);
+assert.equal(mobileMoreSrc.includes(`platform?.appVersion ?? "${pkg.version}"`), true);
 
 // 8. Terminal Nerd Font fallback, Unicode 15 grapheme clusters (ZWJ Emoji), and ligatures
 const resolvedDefault = buildTerminalFontFamily(DEFAULT_FONT_FAMILY);
@@ -433,4 +434,4 @@ assert.ok(pkg.dependencies["@azurity/pure-nerd-font"]);
 assert.ok(pkg.dependencies["@xterm/addon-unicode-graphemes"]);
 assert.ok(pkg.dependencies["@xterm/addon-ligatures"]);
 
-console.log("v0.3.5 Android reopen crash fix, offline-first startup, More E2EE Sync status, red sync error buttons, data import/export & rollback, terminal Nerd Font/Emoji/ligatures, and version consistency checks passed.");
+console.log(`v0.3.5 Android reopen crash fix, offline-first startup, More E2EE Sync status, red sync error buttons, data import/export & rollback, terminal Nerd Font/Emoji/ligatures, and version (${pkg.version}) consistency checks passed.`);

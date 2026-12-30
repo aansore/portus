@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
-  Code2,
   FolderSync,
   Keyboard,
   Plus,
@@ -14,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
+import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { isTauriRuntime } from "../lib/tauri";
 import { normalizeCursorStyle } from "../lib/theme";
 import {
@@ -22,7 +22,12 @@ import {
   MIN_TERMINAL_FONT_SIZE,
   usePortusStore,
 } from "../store/usePortusStore";
-import type { SplitDirection, SplitPaneNode, TerminalCursorStyle } from "../types";
+import type {
+  SplitDirection,
+  SplitPaneNode,
+  TerminalCursorStyle,
+  TerminalTab,
+} from "../types";
 import { BroadcastBar } from "./BroadcastBar";
 import { HostIconBadge } from "./HostIconBadge";
 import { SplitPaneTree } from "./SplitPaneTree";
@@ -71,6 +76,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   const broadcastEnabled = usePortusStore((s) => s.broadcastEnabled);
   const setBroadcastEnabled = usePortusStore((s) => s.setBroadcastEnabled);
   const setActiveTab = usePortusStore((s) => s.setActiveTab);
+  const renameTab = usePortusStore((s) => s.renameTab);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
   const openHostInSftp = usePortusStore((s) => s.openHostInSftp);
   const focusPane = usePortusStore((s) => s.focusPane);
@@ -92,8 +98,44 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   const [showVkbOverride, setShowVkbOverride] = useState<boolean | null>(null);
   const [stickyCtrl, setStickyCtrl] = useState(false);
   const [stickyAlt, setStickyAlt] = useState(false);
+  const [editingTabId, setEditingTabId] = useState<string | null>(null);
+  const [inlineRenameValue, setInlineRenameValue] = useState("");
+  const [renameModalTab, setRenameModalTab] = useState<TerminalTab | null>(null);
+  const [modalRenameValue, setModalRenameValue] = useState("");
+
   const fontControlsRef = useRef<HTMLDivElement>(null);
+  const tabBarRef = useRef<HTMLDivElement>(null);
   const suppressedFontClickUntilRef = useRef(0);
+  const tabLongPressTimerRef = useRef<number | null>(null);
+  const tabLongPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressTabClickUntilRef = useRef(0);
+
+  useEffect(() => {
+    if (!renameModalTab) return;
+    const id = pushBackOverlay(() => setRenameModalTab(null));
+    return () => popBackOverlay(id);
+  }, [renameModalTab]);
+
+  useEffect(() => {
+    return () => {
+      if (tabLongPressTimerRef.current !== null) {
+        window.clearTimeout(tabLongPressTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearTabLongPress = () => {
+    if (tabLongPressTimerRef.current !== null) {
+      window.clearTimeout(tabLongPressTimerRef.current);
+      tabLongPressTimerRef.current = null;
+    }
+    tabLongPressOriginRef.current = null;
+  };
+
+  const commitInlineRename = (tabId: string) => {
+    renameTab(tabId, inlineRenameValue);
+    setEditingTabId(null);
+  };
 
   const applyFontAction = (action: string | null) => {
     const cur = usePortusStore.getState().settings.fontSize;
@@ -284,12 +326,20 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setActiveSection("snippets")}
-              title={t("nav.snippets")}
-              aria-label={t("nav.snippets")}
-              className="rounded-full p-1.5 text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
+              disabled={!activeTab}
+              onClick={() => {
+                if (!activeTab) return;
+                handleOpenSplitPicker(
+                  activeTab.id,
+                  activeTab.focusedPaneId,
+                  "horizontal"
+                );
+              }}
+              title={t("terminal.splitRight")}
+              aria-label={t("terminal.splitRight")}
+              className="rounded-full p-1.5 text-ink-secondary transition hover:bg-surface-hover hover:text-ink disabled:opacity-35"
             >
-              <Code2 className="h-3.5 w-3.5" />
+              <SplitSquareHorizontal className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -297,9 +347,20 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
 
       {/* Pill Tab Bar & Controls */}
       <div className="liquid-glass flex h-11 shrink-0 items-center justify-between rounded-none border-x-0 border-t-0 px-2.5 shadow-none">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-2">
+        <div
+          ref={tabBarRef}
+          onWheel={(e) => {
+            const el = tabBarRef.current;
+            if (!el || el.scrollWidth <= el.clientWidth) return;
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              el.scrollLeft += e.deltaY;
+            }
+          }}
+          className="no-scrollbar portus-momentum-x flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-2"
+        >
           {tabs.map((tab) => {
             const active = tab.id === activeTab?.id;
+            const isEditing = editingTabId === tab.id;
             const tabSessionId = findSessionIdForPane(
               tab.root,
               tab.focusedPaneId
@@ -317,7 +378,56 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
             return (
               <div
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => {
+                  if (Date.now() < suppressTabClickUntilRef.current) return;
+                  setActiveTab(tab.id);
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setEditingTabId(tab.id);
+                  setInlineRenameValue(tab.title);
+                }}
+                onTouchStart={(e) => {
+                  if (e.touches.length !== 1) return;
+                  const target = e.target as HTMLElement | null;
+                  if (target?.closest("button")) return;
+                  const touch = e.touches[0];
+                  tabLongPressOriginRef.current = {
+                    x: touch.clientX,
+                    y: touch.clientY,
+                  };
+                  if (tabLongPressTimerRef.current !== null) {
+                    window.clearTimeout(tabLongPressTimerRef.current);
+                  }
+                  tabLongPressTimerRef.current = window.setTimeout(() => {
+                    tabLongPressTimerRef.current = null;
+                    tabLongPressOriginRef.current = null;
+                    suppressTabClickUntilRef.current = Date.now() + 600;
+                    setModalRenameValue(tab.title);
+                    setRenameModalTab(tab);
+                    try {
+                      navigator.vibrate?.(12);
+                    } catch {
+                      // Ignore unsupported vibrate API
+                    }
+                  }, 450);
+                }}
+                onTouchMove={(e) => {
+                  const origin = tabLongPressOriginRef.current;
+                  if (!origin || e.touches.length !== 1) {
+                    clearTabLongPress();
+                    return;
+                  }
+                  const touch = e.touches[0];
+                  if (
+                    Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 8
+                  ) {
+                    clearTabLongPress();
+                  }
+                }}
+                onTouchEnd={clearTabLongPress}
+                onTouchCancel={clearTabLongPress}
+                title={t("terminal.renameTabHint")}
                 className={`group flex h-8 max-w-[190px] shrink-0 cursor-pointer items-center gap-2 rounded-full border px-3 text-xs transition ${
                   active
                     ? "border-brand/40 bg-brand-soft text-brand-text shadow-sm"
@@ -325,7 +435,30 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                 }`}
               >
                 <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
-                <span className="truncate font-semibold">{tab.title}</span>
+                {isEditing ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    value={inlineRenameValue}
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => setInlineRenameValue(e.target.value)}
+                    onBlur={() => commitInlineRename(tab.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitInlineRename(tab.id);
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        setEditingTabId(null);
+                      }
+                    }}
+                    className="w-24 rounded bg-surface px-1 py-0.5 text-xs font-semibold text-ink outline-none ring-1 ring-brand"
+                  />
+                ) : (
+                  <span className="truncate font-semibold">{tab.title}</span>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -548,9 +681,6 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                   setStickyAlt(false);
                 }}
                 onFocusPane={(paneId) => focusPane(tab.id, paneId)}
-                onSplitPane={(paneId, dir) =>
-                  handleOpenSplitPicker(tab.id, paneId, dir)
-                }
                 onClosePane={(paneId) => void closePane(tab.id, paneId)}
                 onUpdateRatio={(splitId, ratio) =>
                   updateSplitRatio(tab.id, splitId, ratio)
@@ -586,6 +716,53 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
           }
         }}
       />
+
+      {/* Mobile Long-Press Tab Rename Modal */}
+      {renameModalTab && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md dark:bg-black/65"
+          onClick={() => setRenameModalTab(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              renameTab(renameModalTab.id, modalRenameValue);
+              setRenameModalTab(null);
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="liquid-glass-modal w-full max-w-sm rounded-3xl p-5"
+          >
+            <h3 className="text-sm font-semibold text-ink">
+              {t("terminal.renameTabTitle")}
+            </h3>
+            <input
+              type="text"
+              autoFocus
+              value={modalRenameValue}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setModalRenameValue(e.target.value)}
+              placeholder={t("terminal.renameTabPlaceholder")}
+              className="mt-3 w-full rounded-xl border border-line bg-surface-muted px-3 py-2 text-sm text-ink outline-none focus:border-brand"
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenameModalTab(null)}
+                className="rounded-full border border-line bg-surface-muted px-4 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-surface-hover"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="submit"
+                disabled={!modalRenameValue.trim()}
+                className="rounded-full bg-brand px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-brand-hover disabled:opacity-50"
+              >
+                {t("common.save")}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Quick Host / Local Shell Picker Modal for New Tab or Split */}
       {hostPickerOpen && (

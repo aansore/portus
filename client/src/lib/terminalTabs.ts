@@ -203,3 +203,19 @@ export function removeSessionFromWorkspaceState(
     broadcastSessionIds: nextBroadcastIds,
   };
 }
+
+export function renameTabInList(
+  tabs: TerminalTab[],
+  tabId: string,
+  rawTitle: string
+): TerminalTab[] {
+  const trimmed = rawTitle.trim();
+  if (!trimmed) return tabs;
+  let changed = false;
+  const next = tabs.map((tab) => {
+    if (tab.id !== tabId || tab.title === trimmed) return tab;
+    changed = true;
+    return { ...tab, title: trimmed };
+  });
+  return changed ? next : tabs;
+}

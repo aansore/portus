@@ -1011,6 +1011,10 @@ export function appPlatformInfo(): Promise<PlatformInfo> {
   return invokeCmd("app_platform_info", undefined, () => webPlatformInfo());
 }
 
+export function windowSetTheme(isDark: boolean): Promise<void> {
+  return invokeCmd("window_set_theme", { isDark }, () => undefined);
+}
+
 export async function appRelaunch(): Promise<void> {
   if (isTauriRuntime()) {
     await tauriRelaunch();

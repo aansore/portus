@@ -9,6 +9,7 @@ import {
 import { AdminUsersView } from "./components/AdminUsersView";
 import { BatchExecResultModal } from "./components/BatchExecResultModal";
 import { CommandPalette } from "./components/CommandPalette";
+import { DesktopTitleBar } from "./components/DesktopTitleBar";
 import { HostsView } from "./components/HostsView";
 import { KeychainView } from "./components/KeychainView";
 import { MobileMoreView } from "./components/MobileMoreView";
@@ -60,6 +61,7 @@ import { usePortusStore } from "./store/usePortusStore";
 export const App: React.FC = () => {
   const { t } = useI18n();
   const bootstrapped = usePortusStore((s) => s.bootstrapped);
+  const platform = usePortusStore((s) => s.platform);
   const vaultStatus = usePortusStore((s) => s.vaultStatus);
   const isSyncLoggedIn = usePortusStore((s) => s.syncStatus.loggedIn);
   const isAdmin = usePortusStore((s) => s.syncStatus.role === "admin");
@@ -413,11 +415,18 @@ export const App: React.FC = () => {
         }
       : undefined;
 
+  const isFramelessDesktop =
+    isTauriRuntime() && Boolean(platform?.isDesktop) && platform?.os !== "macos";
+
   return (
     <div
       style={rootViewportStyle}
-      className="portus-canvas relative h-[100dvh] w-screen overflow-hidden text-ink transition-colors duration-150"
+      className={`portus-canvas relative flex h-[100dvh] w-screen flex-col overflow-hidden text-ink transition-colors duration-150 ${
+        isFramelessDesktop ? "ring-1 ring-inset ring-line" : ""
+      }`}
     >
+      <DesktopTitleBar />
+      <div className="relative min-h-0 flex-1 overflow-hidden">
       {!bootstrapped ? (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3">
           <PortusLogo className="h-12 w-12 animate-pulse" />
@@ -546,6 +555,7 @@ export const App: React.FC = () => {
           })}
         </div>
       )}
+      </div>
     </div>
   );
 };

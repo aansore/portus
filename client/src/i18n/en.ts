@@ -149,6 +149,17 @@ export const en = {
   "terminal.pasteManualPlaceholder": "Paste command or text here (trailing newlines will be stripped)...",
   "terminal.pasteManualAction": "Insert at Cursor",
   "terminal.clipboardDenied": "Clipboard access denied. Use manual paste.",
+  "terminal.select": "Select",
+  "terminal.runSnippet": "Run Snippet",
+  "terminal.snippetPickerTitle": "Run Snippet in This Terminal",
+  "terminal.snippetSearchPlaceholder": "Search snippets...",
+  "terminal.noSnippets": "No saved snippets yet.",
+  "terminal.snippetFillVars": "Fill variables before running",
+  "terminal.snippetRunNow": "Run in Terminal",
+  "terminal.snippetSentToast": "Snippet sent: {name}",
+  "terminal.renameTabTitle": "Rename Tab",
+  "terminal.renameTabPlaceholder": "Enter tab name...",
+  "terminal.renameTabHint": "Double-click to rename",
 
   // Broadcast Bar
   "broadcast.label": "Broadcast ({active}/{total})",
@@ -167,6 +178,14 @@ export const en = {
   "vkb.resetDefaults": "Reset Defaults",
   "vkb.done": "Done",
   "vkb.removeKey": "Remove {key}",
+  "vkb.activeOrderLabel": "Key order (long-press and drag to reorder)",
+  "vkb.availableKeysLabel": "Tap keys to add or remove",
+
+  // Window controls
+  "window.minimize": "Minimize",
+  "window.maximize": "Maximize",
+  "window.restore": "Restore",
+  "window.close": "Close",
 
   // SFTP
   "sftp.title": "SFTP File Manager",

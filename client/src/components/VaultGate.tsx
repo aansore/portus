@@ -23,6 +23,7 @@ import {
   syncLogin,
   syncLogout,
 } from "../lib/tauri";
+import { sanitizeUserError } from "../lib/errorFormat";
 import { normalizeUiThemeMode } from "../lib/theme";
 import { usePortusStore } from "../store/usePortusStore";
 import type { UiThemeMode } from "../types";
@@ -144,7 +145,7 @@ export const VaultGate: React.FC = () => {
       setMasterPassword("");
       setConfirmPassword("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(sanitizeUserError(err));
     } finally {
       setBusy(false);
     }
@@ -158,7 +159,7 @@ export const VaultGate: React.FC = () => {
       setMasterPassword("");
       await refreshVaultStatus();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(sanitizeUserError(err));
     } finally {
       setBusy(false);
     }
@@ -187,7 +188,7 @@ export const VaultGate: React.FC = () => {
     } catch (err) {
       setConnStatus({
         ok: false,
-        text: err instanceof Error ? err.message : String(err),
+        text: sanitizeUserError(err),
       });
     } finally {
       setTestingConn(false);
@@ -233,7 +234,7 @@ export const VaultGate: React.FC = () => {
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(sanitizeUserError(err));
     } finally {
       setBusy(false);
     }

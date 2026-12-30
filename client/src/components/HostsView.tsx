@@ -1112,7 +1112,7 @@ export const HostsView: React.FC = () => {
                 Portus
               </div>
               <div className="truncate text-[11px] text-ink-muted">
-                v{platform?.appVersion ?? "0.3.5"}
+                v{platform?.appVersion ?? "0.3.6"}
               </div>
             </div>
           </div>

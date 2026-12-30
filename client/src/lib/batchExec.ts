@@ -45,6 +45,15 @@ export interface BatchExecJob {
 
 const TIMEOUT_ERROR_RE = /timeout|timed out|deadline exceeded/i;
 
+export function extractSnippetVariables(command: string): string[] {
+  const matches = command.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g);
+  const set = new Set<string>();
+  for (const m of matches) {
+    set.add(m[1]);
+  }
+  return Array.from(set);
+}
+
 export function renderSnippetCommand(
   template: string,
   variables: Record<string, string>
