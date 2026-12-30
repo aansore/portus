@@ -21,6 +21,12 @@ import {
   inspectRawImportText,
   preflightImportPayload,
 } from "../src/lib/vaultPortability.ts";
+import {
+  DEFAULT_FONT_FAMILY,
+  EMOJI_FONT_FALLBACKS,
+  NERD_FONT_FAMILY,
+  buildTerminalFontFamily,
+} from "../src/lib/terminalFontFamily.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const clientDir = path.resolve(__dirname, "..");
@@ -381,4 +387,50 @@ assert.equal(hostsSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
 assert.equal(settingsSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
 assert.equal(mobileMoreSrc.includes('platform?.appVersion ?? "0.3.5"'), true);
 
-console.log("v0.3.5 Android reopen crash fix, offline-first startup, More E2EE Sync status, red sync error buttons, data import/export & rollback, and version consistency checks passed.");
+// 8. Terminal Nerd Font fallback, Unicode 15 grapheme clusters (ZWJ Emoji), and ligatures
+const resolvedDefault = buildTerminalFontFamily(DEFAULT_FONT_FAMILY);
+assert.equal(
+  resolvedDefault,
+  `"JetBrains Mono", ${NERD_FONT_FAMILY}, ${EMOJI_FONT_FALLBACKS.join(", ")}, monospace`
+);
+const resolvedCustom = buildTerminalFontFamily('"Maple Mono"');
+assert.equal(
+  resolvedCustom,
+  `"Maple Mono", ${NERD_FONT_FAMILY}, ${EMOJI_FONT_FALLBACKS.join(", ")}, monospace`
+);
+const resolvedBareMono = buildTerminalFontFamily("monospace");
+assert.equal(
+  resolvedBareMono,
+  `${NERD_FONT_FAMILY}, ${EMOJI_FONT_FALLBACKS.join(", ")}, monospace`
+);
+const resolvedDedup = buildTerminalFontFamily(
+  `"JetBrains Mono", ${NERD_FONT_FAMILY}, "Apple Color Emoji", monospace`
+);
+assert.equal(resolvedDedup.split(NERD_FONT_FAMILY).length - 1, 1);
+assert.equal(resolvedDedup.split('"Apple Color Emoji"').length - 1, 1);
+assert.equal(resolvedDedup.endsWith(", monospace"), true);
+
+const terminalFontsSrc = fs.readFileSync(path.join(srcDir, "themes/terminalFonts.ts"), "utf8");
+assert.equal(terminalFontsSrc.includes('@azurity/pure-nerd-font/pure-nerd-font.css'), true);
+
+const xtermPaneSrc = fs.readFileSync(path.join(srcDir, "components/XtermPane.tsx"), "utf8");
+assert.equal(xtermPaneSrc.includes("UnicodeGraphemesAddon"), true);
+assert.equal(xtermPaneSrc.includes('term.unicode.activeVersion = "15-graphemes"'), true);
+assert.equal(xtermPaneSrc.includes("customGlyphs: true"), true);
+assert.equal(xtermPaneSrc.includes("LigaturesAddon"), true);
+assert.equal(xtermPaneSrc.includes("buildTerminalFontFamily("), true);
+assert.equal(xtermPaneSrc.includes("loadTerminalFonts("), true);
+assert.equal(xtermPaneSrc.includes("NERD_FONT_PRELOAD_SAMPLE"), true);
+assert.equal(xtermPaneSrc.includes("term.clearTextureAtlas()"), true);
+const ligaturesIdx = xtermPaneSrc.indexOf("new LigaturesAddon()");
+const webglIdx = xtermPaneSrc.indexOf("new WebglAddon()");
+assert.ok(
+  ligaturesIdx > 0 && webglIdx > ligaturesIdx,
+  "LigaturesAddon must be loaded before WebglAddon"
+);
+assert.equal(settingsSrc.includes("buildTerminalFontFamily(settings.fontFamily)"), true);
+assert.ok(pkg.dependencies["@azurity/pure-nerd-font"]);
+assert.ok(pkg.dependencies["@xterm/addon-unicode-graphemes"]);
+assert.ok(pkg.dependencies["@xterm/addon-ligatures"]);
+
+console.log("v0.3.5 Android reopen crash fix, offline-first startup, More E2EE Sync status, red sync error buttons, data import/export & rollback, terminal Nerd Font/Emoji/ligatures, and version consistency checks passed.");
