@@ -42,6 +42,7 @@ import {
   usePortusStore,
 } from "../store/usePortusStore";
 import {
+  buildTerminalFontFamily,
   matchFontPreset,
   TERMINAL_FONT_PRESETS,
 } from "../themes/terminalFonts";
@@ -727,7 +728,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ updater }) => {
             <div
               className="flex items-center truncate"
               style={{
-                fontFamily: settings.fontFamily,
+                fontFamily: buildTerminalFontFamily(settings.fontFamily),
                 fontSize: `${settings.fontSize}px`,
               }}
             >
