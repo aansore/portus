@@ -241,3 +241,79 @@ export function computeFlipDeltas(
   }
   return deltas;
 }
+
+export interface DragSlotRect {
+  index: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface ResolveDragTargetParams {
+  slots: DragSlotRect[];
+  pointerX: number;
+  pointerY: number;
+  currentIndex: number;
+  lastSwappedFromIndex: number | null;
+  lastSwapTimeMs: number;
+  nowMs: number;
+  reverseCooldownMs?: number;
+}
+
+export function resolveDragTargetIndex(
+  params: ResolveDragTargetParams
+): number | null {
+  const {
+    slots,
+    pointerX,
+    pointerY,
+    currentIndex,
+    lastSwappedFromIndex,
+    lastSwapTimeMs,
+    nowMs,
+    reverseCooldownMs = 200,
+  } = params;
+
+  const currentSlot = slots.find((s) => s.index === currentIndex);
+  if (!currentSlot) return null;
+
+  const tol = 3;
+  const hit = slots.find(
+    (s) =>
+      pointerX >= s.left - tol &&
+      pointerX <= s.left + s.width + tol &&
+      pointerY >= s.top - tol &&
+      pointerY <= s.top + s.height + tol
+  );
+
+  if (!hit || hit.index === currentIndex) return null;
+
+  if (
+    lastSwappedFromIndex !== null &&
+    hit.index === lastSwappedFromIndex &&
+    nowMs - lastSwapTimeMs < reverseCooldownMs
+  ) {
+    return null;
+  }
+
+  const sameRow =
+    Math.abs(hit.top - currentSlot.top) <
+    Math.min(hit.height, currentSlot.height) * 0.5;
+
+  if (sameRow) {
+    const centerX = hit.left + hit.width * 0.5;
+    if (hit.index > currentIndex) {
+      if (pointerX < centerX) return null;
+    } else if (pointerX > centerX) {
+      return null;
+    }
+  } else if (hit.top > currentSlot.top) {
+    if (pointerY < hit.top + hit.height * 0.25) return null;
+  } else if (pointerY > hit.top + hit.height * 0.75) {
+    return null;
+  }
+
+  return hit.index;
+}
+

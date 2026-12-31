@@ -19,9 +19,11 @@ import {
 import { terminalWrite } from "../lib/tauri";
 import {
   computeFlipDeltas,
+  type DragSlotRect,
   getArrowDirection,
   getVirtualKeyAriaLabel,
   reorderVirtualKeys,
+  resolveDragTargetIndex,
   VIRTUAL_KEY_SEQUENCES,
   VirtualKeyTouchController,
 } from "../lib/virtualKeyTouch";
@@ -109,6 +111,8 @@ interface ReorderDragState {
   startX: number;
   startY: number;
   currentIndex: number;
+  lastSwappedFromIndex: number | null;
+  lastSwapTimeMs: number;
   active: boolean;
   longPressTimer: number | null;
 }
@@ -151,11 +155,12 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null);
 
   const keysStripRef = useRef<HTMLDivElement>(null);
+  const orderContainerRef = useRef<HTMLDivElement>(null);
   const velocityTrackerRef = useRef(new VelocityTracker(100, 3.8));
   const momentumRef = useRef<MomentumScroller | null>(null);
   const pillRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
-  const flipCleanupTimersRef = useRef<Map<string, number>>(new Map());
+  const flipAnimationsRef = useRef<Map<string, Animation>>(new Map());
 
   const capturePillRects = useCallback(() => {
     const next = new Map<string, DOMRect>();
@@ -466,20 +471,54 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       }
 
       e.preventDefault();
-      const hitEl = document.elementFromPoint(e.clientX, e.clientY);
-      const pill = hitEl?.closest<HTMLElement>("[data-vkb-order-index]");
-      if (!pill) return;
-      const targetIdx = Number(pill.getAttribute("data-vkb-order-index"));
-      if (!Number.isInteger(targetIdx) || targetIdx === drag.currentIndex) return;
+      const container = orderContainerRef.current;
+      if (!container) return;
+      const containerRect = container.getBoundingClientRect();
+      const pointerX = e.clientX - containerRect.left;
+      const pointerY = e.clientY - containerRect.top;
 
       const base = draftKeysRef.current ?? settingsRef.current.virtualKeyboardKeys;
+      const slots: DragSlotRect[] = [];
+      for (let i = 0; i < base.length; i++) {
+        const el = pillRefs.current.get(base[i]);
+        if (!el) continue;
+        slots.push({
+          index: i,
+          left: el.offsetLeft,
+          top: el.offsetTop,
+          width: el.offsetWidth,
+          height: el.offsetHeight,
+        });
+      }
+
+      const nowMs = performance.now();
+      const targetIdx = resolveDragTargetIndex({
+        slots,
+        pointerX,
+        pointerY,
+        currentIndex: drag.currentIndex,
+        lastSwappedFromIndex: drag.lastSwappedFromIndex,
+        lastSwapTimeMs: drag.lastSwapTimeMs,
+        nowMs,
+        reverseCooldownMs: 200,
+      });
+      if (targetIdx === null) return;
+
       const reordered = reorderVirtualKeys(base, drag.currentIndex, targetIdx);
       if (reordered !== base) {
         capturePillRects();
+        drag.lastSwappedFromIndex = drag.currentIndex;
+        drag.lastSwapTimeMs = nowMs;
         drag.currentIndex = targetIdx;
         draftKeysRef.current = reordered;
         setDraftKeys(reordered);
         setDraggingIndex(targetIdx);
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (reorderStateRef.current?.active) {
+        e.preventDefault();
       }
     };
 
@@ -506,10 +545,12 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
     };
 
     window.addEventListener("pointermove", onPointerMove, { passive: false });
+    window.addEventListener("touchmove", onTouchMove, { passive: false });
     window.addEventListener("pointerup", finishDrag);
     window.addEventListener("pointercancel", finishDrag);
     return () => {
       window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("touchmove", onTouchMove);
       window.removeEventListener("pointerup", finishDrag);
       window.removeEventListener("pointercancel", finishDrag);
     };
@@ -520,10 +561,17 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   const displayKeys = keys;
   const activeOrderedKeys = draftKeys ?? keys;
 
-  // FLIP animation when active virtual keys are reordered, removed, or reset
+  // FLIP animation via WAAPI when active virtual keys are reordered, removed, or reset
   useLayoutEffect(() => {
     const prev = prevRectsRef.current;
     if (!editorOpen || prev.size === 0) return;
+
+    // Cancel active FLIP animations BEFORE measuring resting layout rects.
+    const animations = flipAnimationsRef.current;
+    for (const anim of animations.values()) {
+      anim.cancel();
+    }
+    animations.clear();
 
     const next = new Map<string, DOMRect>();
     for (const [k, el] of pillRefs.current.entries()) {
@@ -534,37 +582,37 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
     const deltas = computeFlipDeltas(prev, next);
     prevRectsRef.current = new Map();
 
-    const timers = flipCleanupTimersRef.current;
     for (const [k, { dx, dy }] of deltas.entries()) {
       const el = pillRefs.current.get(k);
-      if (!el) continue;
-      const existingTimer = timers.get(k);
-      if (existingTimer !== undefined) {
-        window.clearTimeout(existingTimer);
-      }
-      el.style.transition = "none";
-      el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
-      // Force layout reflow so the browser commits the starting transform before animating back.
-      void el.offsetWidth;
-      el.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
-      el.style.transform = "";
-      const timer = window.setTimeout(() => {
-        timers.delete(k);
-        if (el.isConnected) {
-          el.style.transition = "";
+      if (!el || typeof el.animate !== "function") continue;
+      const anim = el.animate(
+        [
+          { transform: `translate3d(${dx}px, ${dy}px, 0)` },
+          { transform: "translate3d(0, 0, 0)" },
+        ],
+        {
+          duration: 200,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
         }
-      }, 240);
-      timers.set(k, timer);
+      );
+      animations.set(k, anim);
+      const cleanup = () => {
+        if (animations.get(k) === anim) {
+          animations.delete(k);
+        }
+      };
+      anim.onfinish = cleanup;
+      anim.oncancel = cleanup;
     }
   }, [activeOrderedKeys, editorOpen]);
 
   useEffect(() => {
-    const timers = flipCleanupTimersRef.current;
+    const animations = flipAnimationsRef.current;
     return () => {
-      for (const id of timers.values()) {
-        window.clearTimeout(id);
+      for (const anim of animations.values()) {
+        anim.cancel();
       }
-      timers.clear();
+      animations.clear();
     };
   }, []);
 
@@ -646,6 +694,8 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       startX: e.clientX,
       startY: e.clientY,
       currentIndex: idx,
+      lastSwappedFromIndex: null,
+      lastSwapTimeMs: 0,
       active: false,
       longPressTimer: null,
     };
@@ -824,7 +874,8 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
                 </button>
               </div>
               <div
-                className={`flex flex-wrap gap-1.5 rounded-2xl border border-line bg-surface-muted/50 p-2.5 ${
+                ref={orderContainerRef}
+                className={`relative flex flex-wrap gap-1.5 rounded-2xl border border-line bg-surface-muted/50 p-2.5 ${
                   draggingIndex !== null ? "touch-none select-none" : ""
                 }`}
               >
@@ -844,40 +895,46 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
                       data-vkb-order-index={idx}
                       onContextMenu={(e) => e.preventDefault()}
                       onPointerDown={(e) => handleOrderPillPointerDown(idx, e)}
-                      aria-label={ariaLabel}
-                      title={ariaLabel}
-                      className={`portus-vkb-key inline-flex h-8 cursor-grab items-center gap-1 rounded-full border pl-2 pr-1 font-mono text-xs font-medium transition-[box-shadow,background-color,border-color,opacity] duration-150 will-change-transform active:cursor-grabbing ${
-                        isDragged
-                          ? "z-10 scale-105 border-brand bg-brand text-white shadow-xl ring-2 ring-brand/50"
-                          : "border-brand/45 bg-brand-soft text-brand-text"
+                      className={`relative touch-none select-none will-change-transform ${
+                        isDragged ? "z-10" : ""
                       }`}
                     >
-                      <GripVertical
-                        className={`h-3 w-3 shrink-0 ${
-                          isDragged ? "text-white/80" : "text-brand-text/60"
-                        }`}
-                      />
-                      <span className="inline-flex items-center">
-                        {renderKeyContent(k)}
-                      </span>
-                      <button
-                        type="button"
-                        data-vkb-remove="1"
-                        disabled={keys.length <= 1}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleRemoveOrderedKey(k);
-                        }}
-                        aria-label={t("vkb.removeKey", { key: k })}
-                        title={t("vkb.removeKey", { key: k })}
-                        className={`ml-0.5 rounded-full p-0.5 transition disabled:opacity-30 ${
+                      <div
+                        aria-label={ariaLabel}
+                        title={ariaLabel}
+                        className={`portus-vkb-key inline-flex h-8 cursor-grab items-center gap-1 rounded-full border pl-2 pr-1 font-mono text-xs font-medium transition-[transform,box-shadow,background-color,border-color] duration-150 active:cursor-grabbing ${
                           isDragged
-                            ? "hover:bg-white/20"
-                            : "hover:bg-brand/15"
+                            ? "scale-105 border-brand bg-brand text-white shadow-xl ring-2 ring-brand/50"
+                            : "border-brand/45 bg-brand-soft text-brand-text"
                         }`}
                       >
-                        <X className="h-2.5 w-2.5" />
-                      </button>
+                        <GripVertical
+                          className={`h-3 w-3 shrink-0 ${
+                            isDragged ? "text-white/80" : "text-brand-text/60"
+                          }`}
+                        />
+                        <span className="inline-flex items-center">
+                          {renderKeyContent(k)}
+                        </span>
+                        <button
+                          type="button"
+                          data-vkb-remove="1"
+                          disabled={keys.length <= 1}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleRemoveOrderedKey(k);
+                          }}
+                          aria-label={t("vkb.removeKey", { key: k })}
+                          title={t("vkb.removeKey", { key: k })}
+                          className={`ml-0.5 rounded-full p-0.5 transition disabled:opacity-30 ${
+                            isDragged
+                              ? "hover:bg-white/20"
+                              : "hover:bg-brand/15"
+                          }`}
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}

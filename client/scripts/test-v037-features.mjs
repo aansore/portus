@@ -13,7 +13,7 @@ import {
   groupSftpHosts,
   resolveSftpHostSelection,
 } from "../src/lib/sftpHostPicker.ts";
-import { computeFlipDeltas } from "../src/lib/virtualKeyTouch.ts";
+import { computeFlipDeltas, resolveDragTargetIndex } from "../src/lib/virtualKeyTouch.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const clientDir = path.resolve(__dirname, "..");
@@ -101,7 +101,7 @@ assert.equal(
   "Negative duration must not open keyboard"
 );
 
-// 4. FLIP reorder deltas
+// 4. FLIP reorder deltas & drag hysteresis hit-testing
 const prevRects = new Map([
   ["Esc", { left: 10, top: 20 }],
   ["Tab", { left: 70, top: 20 }],
@@ -120,6 +120,123 @@ assert.deepEqual(deltas.get("Tab"), { dx: -60, dy: 0 });
 assert.deepEqual(deltas.get("Ctrl"), { dx: 60, dy: 0 });
 assert.equal(deltas.has("Esc"), false);
 assert.equal(deltas.has("NewKey"), false);
+
+// Drag slot hysteresis tests: narrow (40px) next to wide (100px) + second row
+const dragSlots = [
+  { index: 0, left: 0, top: 0, width: 40, height: 32 },
+  { index: 1, left: 46, top: 0, width: 100, height: 32 },
+  { index: 2, left: 0, top: 38, width: 60, height: 32 },
+];
+// Moving narrow->wide right: before wide center (46 + 50 = 96) must NOT swap
+assert.equal(
+  resolveDragTargetIndex({
+    slots: dragSlots,
+    pointerX: 80,
+    pointerY: 16,
+    currentIndex: 0,
+    lastSwappedFromIndex: null,
+    lastSwapTimeMs: 0,
+    nowMs: 500,
+  }),
+  null,
+  "Moving right into wider pill must wait until crossing its center"
+);
+assert.equal(
+  resolveDragTargetIndex({
+    slots: dragSlots,
+    pointerX: 100,
+    pointerY: 16,
+    currentIndex: 0,
+    lastSwappedFromIndex: null,
+    lastSwapTimeMs: 0,
+    nowMs: 500,
+  }),
+  1,
+  "Moving right past wider pill center swaps"
+);
+// Moving wide->narrow left: before narrow center (20) must NOT swap
+assert.equal(
+  resolveDragTargetIndex({
+    slots: dragSlots,
+    pointerX: 30,
+    pointerY: 16,
+    currentIndex: 1,
+    lastSwappedFromIndex: null,
+    lastSwapTimeMs: 0,
+    nowMs: 500,
+  }),
+  null,
+  "Moving left into narrower pill must wait until crossing its center"
+);
+assert.equal(
+  resolveDragTargetIndex({
+    slots: dragSlots,
+    pointerX: 18,
+    pointerY: 16,
+    currentIndex: 1,
+    lastSwappedFromIndex: null,
+    lastSwapTimeMs: 0,
+    nowMs: 500,
+  }),
+  0,
+  "Moving left past narrower pill center swaps"
+);
+// Reverse-swap cooldown blocks immediate ping-pong
+assert.equal(
+  resolveDragTargetIndex({
+    slots: dragSlots,
+    pointerX: 18,
+    pointerY: 16,
+    currentIndex: 1,
+    lastSwappedFromIndex: 0,
+    lastSwapTimeMs: 400,
+    nowMs: 520,
+    reverseCooldownMs: 200,
+  }),
+  null,
+  "Reverse-swap within cooldown window must be blocked"
+);
+assert.equal(
+  resolveDragTargetIndex({
+    slots: dragSlots,
+    pointerX: 18,
+    pointerY: 16,
+    currentIndex: 1,
+    lastSwappedFromIndex: 0,
+    lastSwapTimeMs: 400,
+    nowMs: 650,
+    reverseCooldownMs: 200,
+  }),
+  0,
+  "Reverse-swap after cooldown window is allowed"
+);
+// Cross-row downward threshold (25% into row below: 38 + 8 = 46)
+assert.equal(
+  resolveDragTargetIndex({
+    slots: dragSlots,
+    pointerX: 25,
+    pointerY: 42,
+    currentIndex: 0,
+    lastSwappedFromIndex: null,
+    lastSwapTimeMs: 0,
+    nowMs: 500,
+  }),
+  null,
+  "Cross-row downward swap requires passing top 25% of target row"
+);
+assert.equal(
+  resolveDragTargetIndex({
+    slots: dragSlots,
+    pointerX: 25,
+    pointerY: 50,
+    currentIndex: 0,
+    lastSwappedFromIndex: null,
+    lastSwapTimeMs: 0,
+    nowMs: 500,
+  }),
+  2,
+  "Cross-row downward swap triggers past 25% threshold"
+);
 
 // 5. SFTP host picker helpers
 const groups = [
@@ -295,10 +412,13 @@ assert.ok(
 // Ensure toolbarMarker stays used cleanly
 assert.ok(toolbarMarker.length > 0);
 
-// Check VirtualKeyboardBar FLIP animation wiring
+// Check VirtualKeyboardBar hysteresis drag + WAAPI FLIP animation wiring
 const vkb = readClientFile("src/components/VirtualKeyboardBar.tsx");
 assert.ok(vkb.includes("computeFlipDeltas"), "VirtualKeyboardBar must use computeFlipDeltas");
+assert.ok(vkb.includes("resolveDragTargetIndex"), "VirtualKeyboardBar must use resolveDragTargetIndex");
+assert.ok(!vkb.includes("elementFromPoint"), "VirtualKeyboardBar must not use elementFromPoint for drag hit-testing");
 assert.ok(vkb.includes("useLayoutEffect"), "VirtualKeyboardBar must animate FLIP in useLayoutEffect");
+assert.ok(vkb.includes("el.animate("), "VirtualKeyboardBar must animate FLIP via WAAPI el.animate");
 assert.ok(vkb.includes("translate3d"), "VirtualKeyboardBar must apply translate3d FLIP transform");
 
 // Check SftpView & SftpHostSelect
@@ -306,7 +426,11 @@ const sftpView = readClientFile("src/components/SftpView.tsx");
 const sftpHostSelect = readClientFile("src/components/SftpHostSelect.tsx");
 assert.ok(sftpView.includes("SftpHostSelect"), "SftpView must use SftpHostSelect");
 assert.ok(sftpView.includes("resolveSftpHostSelection"), "SftpView must use resolveSftpHostSelection");
+assert.ok(sftpView.includes("flex w-full min-w-0 items-center gap-2 sm:w-auto"), "SftpView must place host selector and Connect button side-by-side");
+assert.ok(sftpView.includes("relative z-30"), "SftpView connection header must establish z-30 stacking");
 assert.ok(!/<select[\s>]/.test(sftpView), "SftpView must not use native <select> for host selection");
+assert.ok(sftpHostSelect.includes("createPortal"), "SftpHostSelect must portal dropdown into document.body");
+assert.ok(sftpHostSelect.includes("z-[95]"), "SftpHostSelect dropdown must render at z-[95] above sibling glass layers");
 assert.ok(sftpHostSelect.includes("HostIconBadge"), "SftpHostSelect must display HostIconBadge");
 assert.ok(sftpHostSelect.includes("searchHostPlaceholder"), "SftpHostSelect must include searchable input");
 

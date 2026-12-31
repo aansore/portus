@@ -761,8 +761,8 @@ export const SftpView: React.FC = () => {
       />
 
       {/* Connection Header */}
-      <div className="mobile-header-safe liquid-glass flex flex-wrap items-center justify-between gap-2.5 rounded-none border-x-0 border-t-0 px-4 pb-3 shadow-none">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="mobile-header-safe liquid-glass relative z-30 flex flex-col gap-2.5 rounded-none border-x-0 border-t-0 px-4 pb-3 shadow-none lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <div className="flex items-center gap-2 text-sm font-bold text-ink">
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-brand-soft text-brand-text">
               <FolderSync className="h-4 w-4" />
@@ -780,47 +780,50 @@ export const SftpView: React.FC = () => {
             />
           </div>
 
-          <SftpHostSelect
-            hosts={hosts}
-            groups={groups}
-            selectedHostId={selectedHostId}
-            connectedHostId={connectedHostId}
-            connecting={connecting}
-            disabled={disconnecting}
-            onSelectHost={handleSelectHost}
-          />
+          <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+            <SftpHostSelect
+              className="min-w-0 flex-1 sm:flex-initial"
+              hosts={hosts}
+              groups={groups}
+              selectedHostId={selectedHostId}
+              connectedHostId={connectedHostId}
+              connecting={connecting}
+              disabled={disconnecting}
+              onSelectHost={handleSelectHost}
+            />
 
-          <button
-            type="button"
-            disabled={!selectedHostId || connecting || disconnecting}
-            onClick={() => void connectSftpHost(selectedHostId)}
-            className="flex items-center gap-1.5 rounded-full bg-brand px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-brand-hover disabled:opacity-50"
-          >
-            {connecting ? (
-              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Server className="h-3.5 w-3.5" />
-            )}
-            <span>{sftpId ? t("sftp.reconnect") : t("sftp.connect")}</span>
-          </button>
-
-          {sftpId && (
             <button
               type="button"
-              disabled={disconnecting || connecting}
-              onClick={() => void handleDisconnectSftp()}
-              className="flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/12 px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300"
+              disabled={!selectedHostId || connecting || disconnecting}
+              onClick={() => void connectSftpHost(selectedHostId)}
+              className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-brand px-3.5 text-xs font-semibold text-white shadow-sm transition hover:bg-brand-hover disabled:opacity-50"
             >
-              {disconnecting ? (
+              {connecting ? (
                 <RefreshCw className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Unplug className="h-3.5 w-3.5" />
+                <Server className="h-3.5 w-3.5" />
               )}
-              <span>
-                {disconnecting ? t("sftp.disconnecting") : t("sftp.disconnect")}
-              </span>
+              <span>{sftpId ? t("sftp.reconnect") : t("sftp.connect")}</span>
             </button>
-          )}
+
+            {sftpId && (
+              <button
+                type="button"
+                disabled={disconnecting || connecting}
+                onClick={() => void handleDisconnectSftp()}
+                className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-rose-500/40 bg-rose-500/12 px-3 text-xs font-semibold text-rose-600 transition hover:bg-rose-500/20 disabled:opacity-50 dark:text-rose-300"
+              >
+                {disconnecting ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Unplug className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {disconnecting ? t("sftp.disconnecting") : t("sftp.disconnect")}
+                </span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Batch Transfer / System File & Folder Picker Upload Buttons */}

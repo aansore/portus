@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, Pin, Search, Server, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
@@ -13,6 +14,7 @@ interface SftpHostSelectProps {
   connectedHostId: string | null;
   connecting: boolean;
   disabled?: boolean;
+  className?: string;
   onSelectHost: (hostId: string) => void;
 }
 
@@ -23,12 +25,18 @@ export const SftpHostSelect: React.FC<SftpHostSelectProps> = ({
   connectedHostId,
   connecting,
   disabled = false,
+  className,
   onSelectHost,
 }) => {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [popoverStyle, setPopoverStyle] = useState<React.CSSProperties | null>(
+    null
+  );
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const selectedHost = useMemo(
@@ -46,6 +54,57 @@ export const SftpHostSelect: React.FC<SftpHostSelectProps> = ({
     [filteredBuckets]
   );
 
+  useLayoutEffect(() => {
+    if (!open) {
+      setPopoverStyle(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const trigger = triggerRef.current;
+      if (!trigger || typeof window === "undefined") return;
+      const rect = trigger.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+
+      if (vw < 640) {
+        const top = Math.min(Math.max(rect.bottom + 8, 56), Math.max(56, vh - 240));
+        const maxHeight = Math.max(
+          180,
+          Math.min(vh - top - 24, Math.floor(vh * 0.65))
+        );
+        setPopoverStyle({
+          left: 16,
+          width: Math.max(200, vw - 32),
+          top,
+          maxHeight,
+        });
+      } else {
+        const width = Math.min(340, vw - 32);
+        const left = Math.min(Math.max(rect.left, 16), vw - width - 16);
+        const spaceBelow = vh - rect.bottom - 16;
+        const spaceAbove = rect.top - 16;
+        if (spaceBelow < 220 && spaceAbove > spaceBelow) {
+          const maxHeight = Math.min(420, Math.max(180, rect.top - 24));
+          const top = Math.max(16, rect.top - maxHeight - 8);
+          setPopoverStyle({ left, width, top, maxHeight });
+        } else {
+          const top = rect.bottom + 8;
+          const maxHeight = Math.min(420, Math.max(200, vh - top - 16));
+          setPopoverStyle({ left, width, top, maxHeight });
+        }
+      }
+    };
+
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) {
       setQuery("");
@@ -54,9 +113,10 @@ export const SftpHostSelect: React.FC<SftpHostSelectProps> = ({
     const overlayId = pushBackOverlay(() => setOpen(false));
     const onPointerDown = (e: MouseEvent | TouchEvent) => {
       const target = e.target as Node | null;
-      if (containerRef.current && target && !containerRef.current.contains(target)) {
-        setOpen(false);
-      }
+      if (!target) return;
+      if (containerRef.current?.contains(target)) return;
+      if (popoverRef.current?.contains(target)) return;
+      setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -87,72 +147,22 @@ export const SftpHostSelect: React.FC<SftpHostSelectProps> = ({
   const isSelectedConnected =
     Boolean(selectedHostId) && selectedHostId === connectedHostId;
 
-  return (
-    <div ref={containerRef} className="relative min-w-0 max-w-full">
-      <button
-        type="button"
-        disabled={disabled}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className={`liquid-glass-pill flex h-9 max-w-[260px] items-center gap-2 rounded-full pl-2 pr-2.5 text-left text-xs transition hover:border-line-strong sm:max-w-[320px] ${
-          open ? "border-brand ring-2 ring-brand/20" : ""
-        } disabled:opacity-50`}
-      >
-        {selectedHost ? (
-          <HostIconBadge
-            icon={selectedHost.icon}
-            seed={selectedHost.id || selectedHost.name}
-            size="xs"
-          />
-        ) : (
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-ink-muted">
-            <Server className="h-3.5 w-3.5" />
-          </span>
-        )}
-
-        <div className="min-w-0 flex-1">
-          {selectedHost ? (
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate font-semibold text-ink">
-                {selectedHost.name}
-              </span>
-              <span className="hidden truncate font-mono text-[10px] text-ink-muted sm:inline">
-                {selectedHost.username}@{selectedHost.hostname}
-              </span>
-            </div>
-          ) : (
-            <span className="truncate font-medium text-ink-muted">
-              {t("sftp.selectHost")}
-            </span>
-          )}
-        </div>
-
-        {selectedHost && (
-          <span
-            className={`h-2 w-2 shrink-0 rounded-full ${
-              connecting
-                ? "animate-pulse bg-amber-400"
-                : isSelectedConnected
-                  ? "bg-emerald-500"
-                  : "bg-ink-muted/35"
-            }`}
-            aria-hidden="true"
-          />
-        )}
-
-        <ChevronDown
-          className={`h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform duration-150 ${
-            open ? "rotate-180" : ""
-          }`}
-        />
-      </button>
-
-      {open && (
-        <div
-          role="listbox"
-          className="liquid-glass-modal fixed inset-x-4 top-[calc(var(--portus-safe-top)+5.75rem)] z-50 flex max-h-[65dvh] flex-col overflow-hidden rounded-3xl shadow-2xl sm:absolute sm:inset-x-auto sm:left-0 sm:top-[calc(100%+0.5rem)] sm:max-h-[420px] sm:w-[340px]"
-        >
+  const popoverNode =
+    open && typeof document !== "undefined"
+      ? createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-[90] bg-black/20 sm:bg-transparent"
+              onClick={() => setOpen(false)}
+              aria-hidden="true"
+            />
+            <div
+              ref={popoverRef}
+              role="listbox"
+              style={popoverStyle ?? undefined}
+              onClick={(e) => e.stopPropagation()}
+              className="liquid-glass-modal fixed z-[95] flex flex-col overflow-hidden rounded-3xl shadow-2xl"
+            >
           <div className="border-b border-line p-2.5">
             <div className="flex items-center gap-2 rounded-2xl border border-line bg-surface-muted px-3 py-1.5 focus-within:border-brand">
               <Search
@@ -259,7 +269,77 @@ export const SftpHostSelect: React.FC<SftpHostSelectProps> = ({
             )}
           </div>
         </div>
-      )}
+          </>,
+          document.body
+        )
+      : null;
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative min-w-0 max-w-full ${className ?? ""}`}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={`liquid-glass-pill flex h-9 w-full items-center gap-2 rounded-full pl-2 pr-2.5 text-left text-xs transition hover:border-line-strong sm:w-auto sm:max-w-[320px] ${
+          open ? "border-brand ring-2 ring-brand/20" : ""
+        } disabled:opacity-50`}
+      >
+        {selectedHost ? (
+          <HostIconBadge
+            icon={selectedHost.icon}
+            seed={selectedHost.id || selectedHost.name}
+            size="xs"
+          />
+        ) : (
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-ink-muted">
+            <Server className="h-3.5 w-3.5" />
+          </span>
+        )}
+
+        <div className="min-w-0 flex-1">
+          {selectedHost ? (
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate font-semibold text-ink">
+                {selectedHost.name}
+              </span>
+              <span className="hidden truncate font-mono text-[10px] text-ink-muted sm:inline">
+                {selectedHost.username}@{selectedHost.hostname}
+              </span>
+            </div>
+          ) : (
+            <span className="truncate font-medium text-ink-muted">
+              {t("sftp.selectHost")}
+            </span>
+          )}
+        </div>
+
+        {selectedHost && (
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              connecting
+                ? "animate-pulse bg-amber-400"
+                : isSelectedConnected
+                  ? "bg-emerald-500"
+                  : "bg-ink-muted/35"
+            }`}
+            aria-hidden="true"
+          />
+        )}
+
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform duration-150 ${
+            open ? "rotate-180" : ""
+          }`}
+        />
+      </button>
+
+      {popoverNode}
     </div>
   );
 };
