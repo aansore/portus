@@ -13,12 +13,17 @@ import {
   ClipboardPaste,
   Code2,
   Copy,
+  FolderSync,
   Search,
   TextSelect,
   X,
 } from "lucide-react";
 import { terminalResize, terminalWrite } from "../lib/tauri";
 import { TerminalKeyRepeatController } from "../lib/keyRepeat";
+import {
+  shouldAutoFocusTerminalOnPaneFocus,
+  shouldOpenMobileKeyboardOnTouchEnd,
+} from "../lib/terminalInput";
 import {
   createMomentumScroller,
   shouldApplyTerminalScrollInertia,
@@ -100,6 +105,32 @@ function applyTerminalModifiers(
   return out;
 }
 
+function isMobileRuntime(): boolean {
+  if (usePortusStore.getState().platform?.isMobile) return true;
+  if (typeof window === "undefined") return false;
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 767px)").matches
+  );
+}
+
+function lockMobileTextarea(term: Terminal | null): void {
+  const ta = term?.textarea;
+  if (!ta) return;
+  ta.readOnly = true;
+  ta.setAttribute("inputmode", "none");
+}
+
+function unlockAndFocusMobileTextarea(term: Terminal | null): void {
+  if (!term) return;
+  const ta = term.textarea;
+  if (ta) {
+    ta.readOnly = false;
+    ta.setAttribute("inputmode", "text");
+  }
+  term.focus();
+}
+
 export const XtermPane: React.FC<XtermPaneProps> = ({
   paneId,
   sessionId,
@@ -114,6 +145,8 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   const settings = usePortusStore((s) => s.settings);
   const setFontSize = usePortusStore((s) => s.setFontSize);
   const pushToast = usePortusStore((s) => s.pushToast);
+  const openHostInSftp = usePortusStore((s) => s.openHostInSftp);
+  const setActiveSection = usePortusStore((s) => s.setActiveSection);
   const session = usePortusStore((s) => s.sessions[sessionId]);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -189,8 +222,13 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     startY: number;
     lastX: number;
     lastY: number;
+    startTimeMs: number;
     moved: boolean;
     triggered: boolean;
+    wasPinching: boolean;
+    wasScrolling: boolean;
+    hadSelectionHandles: boolean;
+    hadContextMenu: boolean;
     cell: { col: number; bufferRow: number } | null;
   } | null>(null);
 
@@ -303,6 +341,9 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     term.loadAddon(unicodeGraphemesAddon);
     term.unicode.activeVersion = "15-graphemes";
     term.open(el);
+    if (isMobileRuntime()) {
+      lockMobileTextarea(term);
+    }
 
     // Load LigaturesAddon before WebglAddon so fontFeatureSettings applies to the WebGL texture atlas
     try {
@@ -474,6 +515,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
           }
           if (longPressRef.current) {
             longPressRef.current.moved = true;
+            longPressRef.current.wasScrolling = true;
           }
         } else {
           return;
@@ -712,6 +754,9 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     };
     const handleTextareaBlur = () => {
       keyRepeat.cancel();
+      if (isMobileRuntime()) {
+        lockMobileTextarea(term);
+      }
     };
     const handleWindowKeyUp = (ev: KeyboardEvent) => {
       keyRepeat.handleKeyUp(ev);
@@ -774,7 +819,11 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         if (term.textarea && document.activeElement === term.textarea) {
           return;
         }
-        term.focus();
+        if (isMobileRuntime()) {
+          unlockAndFocusMobileTextarea(term);
+        } else {
+          term.focus();
+        }
       }
     };
 
@@ -893,7 +942,11 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   useEffect(() => {
     if (isFocused) {
       const term = termRef.current;
-      if (term && (!term.textarea || document.activeElement !== term.textarea)) {
+      if (
+        term &&
+        shouldAutoFocusTerminalOnPaneFocus(isMobileRuntime()) &&
+        (!term.textarea || document.activeElement !== term.textarea)
+      ) {
         term.focus();
       }
       if (needsRefitRef.current) {
@@ -907,7 +960,12 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     if (!text) return;
     if (term) {
       term.paste(text);
-      term.focus();
+      if (
+        !isMobileRuntime() ||
+        (term.textarea && document.activeElement === term.textarea)
+      ) {
+        term.focus();
+      }
     } else {
       void terminalWrite(sessionId, text);
     }
@@ -1043,9 +1101,16 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
+    const term = termRef.current;
     if (e.touches.length === 2) {
       clearLongPressTimer();
+      if (longPressRef.current) {
+        longPressRef.current.wasPinching = true;
+      }
       longPressRef.current = null;
+      if (isMobileRuntime()) {
+        lockMobileTextarea(term);
+      }
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       pinchStartRef.current = {
@@ -1056,6 +1121,15 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     }
 
     if (e.touches.length === 1) {
+      const hadContextMenu = Boolean(contextMenu);
+      const hadSelectionHandles = showSelectionHandlesRef.current;
+      if (
+        isMobileRuntime() &&
+        term &&
+        (!term.textarea || document.activeElement !== term.textarea)
+      ) {
+        lockMobileTextarea(term);
+      }
       setContextMenu(null);
       const touch = e.touches[0];
       const cell = pointToTermCell(touch.clientX, touch.clientY);
@@ -1064,8 +1138,13 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         startY: touch.clientY,
         lastX: touch.clientX,
         lastY: touch.clientY,
+        startTimeMs: Date.now(),
         moved: false,
         triggered: false,
+        wasPinching: false,
+        wasScrolling: false,
+        hadSelectionHandles,
+        hadContextMenu,
         cell,
       };
       clearLongPressTimer();
@@ -1074,6 +1153,10 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         const lp = longPressRef.current;
         if (!lp || lp.moved) return;
         lp.triggered = true;
+        if (isMobileRuntime()) {
+          lockMobileTextarea(termRef.current);
+          termRef.current?.textarea?.blur();
+        }
         try {
           navigator.vibrate?.(12);
         } catch {
@@ -1121,15 +1204,29 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   };
 
   const handleTouchEnd = () => {
+    const wasPinchingNow = Boolean(pinchStartRef.current);
     pinchStartRef.current = null;
     clearLongPressTimer();
     const lp = longPressRef.current;
     longPressRef.current = null;
-    if (!lp || lp.moved || lp.triggered) return;
+    if (!lp) return;
 
     const now = Date.now();
-    if (detectDoubleTap(lastTapRef.current, now, lp.lastX, lp.lastY)) {
+    const durationMs = now - lp.startTimeMs;
+    const isDoubleTap =
+      !lp.moved &&
+      !lp.triggered &&
+      !lp.wasScrolling &&
+      !wasPinchingNow &&
+      !lp.wasPinching &&
+      detectDoubleTap(lastTapRef.current, now, lp.lastX, lp.lastY);
+
+    if (isDoubleTap) {
       lastTapRef.current = null;
+      if (isMobileRuntime()) {
+        lockMobileTextarea(termRef.current);
+        termRef.current?.textarea?.blur();
+      }
       const cell = lp.cell ?? pointToTermCell(lp.lastX, lp.lastY);
       if (cell) {
         selectWordAtCell(cell, true);
@@ -1142,15 +1239,36 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       return;
     }
 
+    if (lp.moved || lp.triggered || lp.wasScrolling || lp.wasPinching || wasPinchingNow) {
+      return;
+    }
+
     lastTapRef.current = {
       timeMs: now,
       clientX: lp.lastX,
       clientY: lp.lastY,
     };
 
-    if (showSelectionHandlesRef.current) {
+    if (lp.hadSelectionHandles || showSelectionHandlesRef.current) {
       termRef.current?.clearSelection();
       clearSelectionHandles();
+      return;
+    }
+
+    if (
+      isMobileRuntime() &&
+      shouldOpenMobileKeyboardOnTouchEnd({
+        moved: lp.moved,
+        longPressTriggered: lp.triggered,
+        durationMs,
+        wasPinching: lp.wasPinching || wasPinchingNow,
+        wasScrolling: lp.wasScrolling,
+        hadSelectionHandles: lp.hadSelectionHandles,
+        hadContextMenu: lp.hadContextMenu,
+        isDoubleTap: false,
+      })
+    ) {
+      unlockAndFocusMobileTextarea(termRef.current);
     }
   };
 
@@ -1310,22 +1428,6 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              setSearchOpen((v) => !v);
-            }}
-            title={t("terminal.searchPlaceholder")}
-            aria-label={t("terminal.searchPlaceholder")}
-            className={`rounded-md p-1 transition ${
-              isLightCanvas
-                ? "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
-                : "text-slate-400 hover:bg-white/10 hover:text-slate-100"
-            }`}
-          >
-            <Search className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
               setSnippetModalOpen(true);
             }}
             title={t("terminal.runSnippet")}
@@ -1337,6 +1439,42 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
             }`}
           >
             <Code2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (session?.hostId) {
+                openHostInSftp(session.hostId);
+              } else {
+                setActiveSection("sftp");
+              }
+            }}
+            title={t("terminal.openSftp")}
+            aria-label={t("terminal.openSftp")}
+            className={`rounded-md p-1 transition ${
+              isLightCanvas
+                ? "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+                : "text-slate-400 hover:bg-white/10 hover:text-slate-100"
+            }`}
+          >
+            <FolderSync className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSearchOpen((v) => !v);
+            }}
+            title={t("terminal.searchPlaceholder")}
+            aria-label={t("terminal.searchPlaceholder")}
+            className={`rounded-md p-1 transition ${
+              isLightCanvas
+                ? "text-slate-500 hover:bg-slate-200/70 hover:text-slate-900"
+                : "text-slate-400 hover:bg-white/10 hover:text-slate-100"
+            }`}
+          >
+            <Search className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -1382,7 +1520,9 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
                 runSearch(e.shiftKey ? "prev" : "next");
               } else if (e.key === "Escape") {
                 setSearchOpen(false);
-                termRef.current?.focus();
+                if (!isMobileRuntime()) {
+                  termRef.current?.focus();
+                }
               }
             }}
             placeholder={t("terminal.searchPlaceholder")}
@@ -1432,7 +1572,9 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
             type="button"
             onClick={() => {
               setSearchOpen(false);
-              termRef.current?.focus();
+              if (!isMobileRuntime()) {
+                termRef.current?.focus();
+              }
             }}
             className="rounded-md p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
           >
@@ -1750,7 +1892,11 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         sessionId={sessionId}
         paneTitle={session?.title || "Terminal"}
         onClose={() => setSnippetModalOpen(false)}
-        onExecuted={() => termRef.current?.focus()}
+        onExecuted={() => {
+          if (!isMobileRuntime()) {
+            termRef.current?.focus();
+          }
+        }}
       />
     </div>
   );

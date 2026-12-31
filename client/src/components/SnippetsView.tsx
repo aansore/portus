@@ -8,16 +8,14 @@ import {
   RefreshCw,
   Search,
   Square,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { extractSnippetVariables } from "../lib/batchExec";
 import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
-import { terminalWrite } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
-import type { Snippet, SplitPaneNode } from "../types";
+import type { Snippet } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { HostIconBadge } from "./HostIconBadge";
 
@@ -25,31 +23,15 @@ function extractVariables(command: string): string[] {
   return extractSnippetVariables(command);
 }
 
-function findSessionIdForPane(
-  node: SplitPaneNode,
-  paneId: string
-): string | null {
-  if (node.type === "leaf") {
-    return node.paneId === paneId ? node.sessionId : null;
-  }
-  return (
-    findSessionIdForPane(node.first, paneId) ??
-    findSessionIdForPane(node.second, paneId)
-  );
-}
-
 export const SnippetsView: React.FC = () => {
   const { t } = useI18n();
   const snippets = usePortusStore((s) => s.snippets);
   const hosts = usePortusStore((s) => s.hosts);
-  const tabs = usePortusStore((s) => s.tabs);
-  const activeTabId = usePortusStore((s) => s.activeTabId);
   const batchExecJob = usePortusStore((s) => s.batchExecJob);
   const setBatchExecModalOpen = usePortusStore((s) => s.setBatchExecModalOpen);
   const startSnippetBatchExec = usePortusStore((s) => s.startSnippetBatchExec);
   const saveSnippet = usePortusStore((s) => s.saveSnippet);
   const deleteSnippet = usePortusStore((s) => s.deleteSnippet);
-  const setActiveSection = usePortusStore((s) => s.setActiveSection);
   const pushToast = usePortusStore((s) => s.pushToast);
 
   const [selectedGroup, setSelectedGroup] = useState("ALL");
@@ -67,11 +49,8 @@ export const SnippetsView: React.FC = () => {
   const [pendingDelete, setPendingDelete] = useState<Snippet | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Variable & Run Modal
-  const [runTarget, setRunTarget] = useState<{
-    snippet: Snippet;
-    mode: "terminal" | "batch";
-  } | null>(null);
+  // Batch Execution Modal
+  const [runTarget, setRunTarget] = useState<Snippet | null>(null);
   const [varValues, setVarValues] = useState<Record<string, string>>({});
   const [batchHostIds, setBatchHostIds] = useState<string[]>([]);
   const [batchSelectionError, setBatchSelectionError] = useState<string | null>(
@@ -81,7 +60,7 @@ export const SnippetsView: React.FC = () => {
   useEffect(() => {
     setBatchHostIds([]);
     setBatchSelectionError(null);
-  }, [runTarget?.snippet.id]);
+  }, [runTarget?.id]);
 
   useEffect(() => {
     if (!editorOpen) return;
@@ -118,12 +97,6 @@ export const SnippetsView: React.FC = () => {
       return true;
     });
   }, [snippets, selectedGroup, searchQuery]);
-
-  const activeSessionId = useMemo(() => {
-    const tab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
-    if (!tab) return null;
-    return findSessionIdForPane(tab.root, tab.focusedPaneId);
-  }, [tabs, activeTabId]);
 
   const openEditor = (snip: Snippet | null) => {
     setEditing(snip);
@@ -185,18 +158,7 @@ export const SnippetsView: React.FC = () => {
     }
   };
 
-  const renderCommandText = (
-    raw: string,
-    vars: Record<string, string>
-  ): string => {
-    let out = raw;
-    for (const [k, v] of Object.entries(vars)) {
-      out = out.replace(new RegExp(`\\{\\{\\s*${k}\\s*\\}\\}`, "g"), v);
-    }
-    return out;
-  };
-
-  const startRunFlow = (snippet: Snippet, mode: "terminal" | "batch") => {
+  const startBatchFlow = (snippet: Snippet) => {
     const vars = snippet.variables?.length
       ? snippet.variables
       : extractVariables(snippet.command);
@@ -205,46 +167,21 @@ export const SnippetsView: React.FC = () => {
       initialVars[v] = "";
     });
 
-    if (mode === "terminal" && vars.length === 0) {
-      void executeInTerminal(snippet.command);
-      return;
-    }
-
     setVarValues(initialVars);
     setBatchHostIds([]);
     setBatchSelectionError(null);
-    setRunTarget({ snippet: { ...snippet, variables: vars }, mode });
-  };
-
-  const executeInTerminal = async (renderedCommand: string) => {
-    if (!activeSessionId) {
-      pushToast({
-        kind: "warning",
-        title: t("snippets.noActiveTerm"),
-        message: t("snippets.noActiveTermMsg"),
-      });
-      return;
-    }
-    await terminalWrite(activeSessionId, `${renderedCommand}\r`);
-    setActiveSection("terminal");
+    setRunTarget({ ...snippet, variables: vars });
   };
 
   const handleRunConfirm = (e: React.FormEvent) => {
     e.preventDefault();
     if (!runTarget) return;
 
-    if (runTarget.mode === "terminal") {
-      const rendered = renderCommandText(runTarget.snippet.command, varValues);
-      setRunTarget(null);
-      void executeInTerminal(rendered);
-      return;
-    }
-
     if (batchHostIds.length === 0) {
       setBatchSelectionError(t("snippets.selectHostHint"));
       return;
     }
-    const snippetToRun = runTarget.snippet;
+    const snippetToRun = runTarget;
     const selectedIds = [...batchHostIds];
     const varsSnapshot = { ...varValues };
     setRunTarget(null);
@@ -379,16 +316,7 @@ export const SnippetsView: React.FC = () => {
                   >
                     <button
                       type="button"
-                      onClick={() => startRunFlow(snip, "terminal")}
-                      className="rounded-full p-2 text-ink-muted transition hover:bg-brand-soft hover:text-brand-text"
-                      title={t("snippets.sendActive")}
-                      aria-label={t("snippets.sendActive")}
-                    >
-                      <Terminal className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => startRunFlow(snip, "batch")}
+                      onClick={() => startBatchFlow(snip)}
                       className="rounded-full p-2 text-ink-muted transition hover:bg-brand-soft hover:text-brand-text"
                       title={t("snippets.batchRun")}
                       aria-label={t("snippets.batchRun")}
@@ -530,9 +458,7 @@ export const SnippetsView: React.FC = () => {
           >
             <div className="flex items-center justify-between border-b border-line pb-3">
               <h2 className="text-sm font-bold text-ink">
-                {runTarget.mode === "batch"
-                  ? t("snippets.batchExecTitle", { name: runTarget.snippet.name })
-                  : t("snippets.fillVarsTitle", { name: runTarget.snippet.name })}
+                {t("snippets.batchExecTitle", { name: runTarget.name })}
               </h2>
               <button
                 type="button"
@@ -544,12 +470,12 @@ export const SnippetsView: React.FC = () => {
             </div>
 
             <div className="mt-4 space-y-4">
-              {runTarget.snippet.variables.length > 0 && (
+              {runTarget.variables.length > 0 && (
                 <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-ink-secondary">
                     {t("snippets.placeholderVars")}
                   </div>
-                  {runTarget.snippet.variables.map((v) => (
+                  {runTarget.variables.map((v) => (
                     <div key={v}>
                       <label className="mb-1 block font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-300">
                         {`{{${v}}}`}
@@ -571,79 +497,77 @@ export const SnippetsView: React.FC = () => {
                 </div>
               )}
 
-              {runTarget.mode === "batch" && (
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-ink-secondary">
-                    <span>
-                      {t("snippets.targetHostsCount", {
-                        count: batchHostIds.length,
-                      })}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setBatchHostIds(
-                          batchHostIds.length === hosts.length
-                            ? []
-                            : hosts.map((h) => h.id)
-                        )
-                      }
-                      className="text-[11px] font-semibold text-brand-text hover:underline"
-                    >
-                      {batchHostIds.length === hosts.length
-                        ? t("snippets.deselectAll")
-                        : t("snippets.selectAll")}
-                    </button>
-                  </div>
-                  <div className="max-h-48 space-y-1 overflow-y-auto rounded-xl border border-line bg-surface-muted p-2">
-                    {hosts.map((h) => {
-                      const selected = batchHostIds.includes(h.id);
-                      return (
-                        <button
-                          key={h.id}
-                          type="button"
-                          onClick={() => {
-                            setBatchSelectionError(null);
-                            setBatchHostIds((prev) =>
-                              selected
-                                ? prev.filter((id) => id !== h.id)
-                                : [...prev, h.id]
-                            );
-                          }}
-                          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                            selected
-                              ? "bg-brand-soft text-brand-text"
-                              : "text-ink-secondary hover:bg-surface-hover"
-                          }`}
-                        >
-                          {selected ? (
-                            <CheckSquare className="h-3.5 w-3.5 shrink-0 text-brand-text" />
-                          ) : (
-                            <Square className="h-3.5 w-3.5 shrink-0" />
-                          )}
-                          <HostIconBadge
-                            icon={h.icon}
-                            seed={h.id || h.name}
-                            size="xs"
-                          />
-                          <span className="truncate font-semibold">{h.name}</span>
-                          <span className="ml-auto shrink-0 font-mono text-[10px] text-ink-muted">
-                            {h.hostname}
-                          </span>
-                        </button>
-                      );
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-ink-secondary">
+                  <span>
+                    {t("snippets.targetHostsCount", {
+                      count: batchHostIds.length,
                     })}
-                  </div>
-                  {(batchHostIds.length === 0 || batchSelectionError) && (
-                    <p
-                      role="alert"
-                      className="mt-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-300"
-                    >
-                      {batchSelectionError || t("snippets.selectHostHint")}
-                    </p>
-                  )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBatchHostIds(
+                        batchHostIds.length === hosts.length
+                          ? []
+                          : hosts.map((h) => h.id)
+                      )
+                    }
+                    className="text-[11px] font-semibold text-brand-text hover:underline"
+                  >
+                    {batchHostIds.length === hosts.length
+                      ? t("snippets.deselectAll")
+                      : t("snippets.selectAll")}
+                  </button>
                 </div>
-              )}
+                <div className="max-h-48 space-y-1 overflow-y-auto rounded-xl border border-line bg-surface-muted p-2">
+                  {hosts.map((h) => {
+                    const selected = batchHostIds.includes(h.id);
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onClick={() => {
+                          setBatchSelectionError(null);
+                          setBatchHostIds((prev) =>
+                            selected
+                              ? prev.filter((id) => id !== h.id)
+                              : [...prev, h.id]
+                          );
+                        }}
+                        className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                          selected
+                            ? "bg-brand-soft text-brand-text"
+                            : "text-ink-secondary hover:bg-surface-hover"
+                        }`}
+                      >
+                        {selected ? (
+                          <CheckSquare className="h-3.5 w-3.5 shrink-0 text-brand-text" />
+                        ) : (
+                          <Square className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <HostIconBadge
+                          icon={h.icon}
+                          seed={h.id || h.name}
+                          size="xs"
+                        />
+                        <span className="truncate font-semibold">{h.name}</span>
+                        <span className="ml-auto shrink-0 font-mono text-[10px] text-ink-muted">
+                          {h.hostname}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {(batchHostIds.length === 0 || batchSelectionError) && (
+                  <p
+                    role="alert"
+                    className="mt-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-300"
+                  >
+                    {batchSelectionError || t("snippets.selectHostHint")}
+                  </p>
+                )}
+              </div>
             </div>
 
             <div className="mt-5 flex justify-end gap-2">
@@ -656,18 +580,16 @@ export const SnippetsView: React.FC = () => {
               </button>
               <button
                 type="submit"
-                disabled={runTarget.mode === "batch" && batchHostIds.length === 0}
+                disabled={batchHostIds.length === 0}
                 title={
-                  runTarget.mode === "batch" && batchHostIds.length === 0
+                  batchHostIds.length === 0
                     ? t("snippets.selectHostHint")
                     : undefined
                 }
                 className="flex items-center gap-1.5 rounded-full bg-brand px-4 py-1.5 text-xs font-semibold text-white hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <span>
-                  {runTarget.mode === "batch"
-                    ? t("snippets.executeOnCount", { count: batchHostIds.length })
-                    : t("snippets.sendToTerminal")}
+                  {t("snippets.executeOnCount", { count: batchHostIds.length })}
                 </span>
               </button>
             </div>

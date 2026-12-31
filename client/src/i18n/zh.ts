@@ -162,6 +162,12 @@ export const zh: Record<TranslationKey, string> = {
   "terminal.renameTabTitle": "重命名标签",
   "terminal.renameTabPlaceholder": "输入标签名称...",
   "terminal.renameTabHint": "双击重命名",
+  "terminal.closeTabConfirmTitle": "关闭终端标签页？",
+  "terminal.closeTabConfirmMsg": "确定关闭标签页「{title}」并断开其中的 {count} 个终端会话吗？",
+  "terminal.closePaneConfirmTitle": "关闭终端会话？",
+  "terminal.closePaneConfirmMsg": "确定关闭终端会话「{title}」并断开连接吗？",
+  "terminal.closeConfirmBtn": "关闭",
+  "terminal.openSftp": "打开 SFTP",
 
   // Broadcast Bar
   "broadcast.label": "广播 ({active}/{total})",
@@ -192,6 +198,11 @@ export const zh: Record<TranslationKey, string> = {
   // SFTP
   "sftp.title": "SFTP 文件管理器",
   "sftp.selectHost": "选择 SSH 主机...",
+  "sftp.searchHostPlaceholder": "搜索主机名称、IP 或分组...",
+  "sftp.noMatchingHosts": "未找到匹配的主机",
+  "sftp.noHostsAvailable": "暂无已保存的主机",
+  "sftp.connectedBadge": "已连接",
+  "sftp.ungrouped": "未分组",
   "sftp.connect": "连接 SFTP",
   "sftp.reconnect": "重新连接",
   "sftp.disconnect": "关闭连接",

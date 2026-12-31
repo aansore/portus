@@ -219,3 +219,25 @@ export function reorderVirtualKeys(
   next.splice(toIndex, 0, moved);
   return next;
 }
+
+export interface RectLike {
+  left: number;
+  top: number;
+}
+
+export function computeFlipDeltas(
+  prev: ReadonlyMap<string, RectLike>,
+  next: ReadonlyMap<string, RectLike>
+): Map<string, { dx: number; dy: number }> {
+  const deltas = new Map<string, { dx: number; dy: number }>();
+  for (const [key, nextRect] of next.entries()) {
+    const prevRect = prev.get(key);
+    if (!prevRect) continue;
+    const dx = prevRect.left - nextRect.left;
+    const dy = prevRect.top - nextRect.top;
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+      deltas.set(key, { dx, dy });
+    }
+  }
+  return deltas;
+}

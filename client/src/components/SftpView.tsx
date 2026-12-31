@@ -48,9 +48,11 @@ import {
   sftpWebEnsureAuth,
 } from "../lib/tauri";
 import { usePortusStore } from "../store/usePortusStore";
+import { resolveSftpHostSelection } from "../lib/sftpHostPicker";
 import type { SftpEntry } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RemoteEditorModal } from "./RemoteEditorModal";
+import { SftpHostSelect } from "./SftpHostSelect";
 import { TransferQueue } from "./TransferQueue";
 
 function joinRemotePath(base: string, name: string): string {
@@ -87,6 +89,7 @@ function formatSize(size: number, isDir: boolean): string {
 export const SftpView: React.FC = () => {
   const { t } = useI18n();
   const hosts = usePortusStore((s) => s.hosts);
+  const groups = usePortusStore((s) => s.groups);
   const platform = usePortusStore((s) => s.platform);
   const activeSection = usePortusStore((s) => s.activeSection);
   const activeSftpHostId = usePortusStore((s) => s.activeSftpHostId);
@@ -434,11 +437,40 @@ export const SftpView: React.FC = () => {
     }
   }, [clearActiveSftpHost, disconnecting, pushToast, t]);
 
+  const handleSelectHost = useCallback(
+    (hostId: string) => {
+      const action = resolveSftpHostSelection({
+        nextHostId: hostId,
+        currentConnectedHostId: connectedHostId,
+        hasActiveSession: Boolean(sftpIdRef.current),
+      });
+      setSelectedHostId(hostId);
+      if (action === "clear") {
+        clearActiveSftpHost();
+        return;
+      }
+      if (action === "noop") {
+        return;
+      }
+      lastAutoConnectHostRef.current = hostId;
+      openHostInSftp(hostId);
+      void connectSftpHost(hostId);
+    },
+    [clearActiveSftpHost, connectedHostId, connectSftpHost, openHostInSftp]
+  );
+
+  useEffect(() => {
+    if (selectedHostId && !hosts.some((h) => h.id === selectedHostId)) {
+      setSelectedHostId("");
+    }
+  }, [hosts, selectedHostId]);
+
   useEffect(() => {
     if (!activeSftpHostId) {
       lastAutoConnectHostRef.current = null;
       return;
     }
+    setSelectedHostId(activeSftpHostId);
     if (
       (!sftpId || activeSftpHostId !== connectedHostId) &&
       lastAutoConnectHostRef.current !== activeSftpHostId
@@ -748,24 +780,15 @@ export const SftpView: React.FC = () => {
             />
           </div>
 
-          <select
-            value={selectedHostId}
-            onChange={(e) => {
-              const id = e.target.value;
-              setSelectedHostId(id);
-              if (id) {
-                openHostInSftp(id);
-              }
-            }}
-            className="rounded-full border border-line bg-surface-solid px-3 py-1.5 text-xs font-medium text-ink shadow-sm outline-none focus:border-brand"
-          >
-            <option value="">{t("sftp.selectHost")}</option>
-            {hosts.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.name} ({h.username}@{h.hostname})
-              </option>
-            ))}
-          </select>
+          <SftpHostSelect
+            hosts={hosts}
+            groups={groups}
+            selectedHostId={selectedHostId}
+            connectedHostId={connectedHostId}
+            connecting={connecting}
+            disabled={disconnecting}
+            onSelectHost={handleSelectHost}
+          />
 
           <button
             type="button"

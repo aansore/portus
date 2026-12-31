@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
-  FolderSync,
   Keyboard,
   Plus,
   Radio,
@@ -15,6 +14,8 @@ import {
 import { useI18n } from "../i18n";
 import { popBackOverlay, pushBackOverlay } from "../lib/mobileBackNav";
 import { isTauriRuntime } from "../lib/tauri";
+import { shouldShowVirtualKeyboard } from "../lib/terminalInput";
+import { collectPaneIds } from "../lib/terminalTabs";
 import { normalizeCursorStyle } from "../lib/theme";
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
@@ -29,6 +30,7 @@ import type {
   TerminalTab,
 } from "../types";
 import { BroadcastBar } from "./BroadcastBar";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { HostIconBadge } from "./HostIconBadge";
 import { SplitPaneTree } from "./SplitPaneTree";
 import { VirtualKeyboardBar } from "./VirtualKeyboardBar";
@@ -78,7 +80,6 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   const setActiveTab = usePortusStore((s) => s.setActiveTab);
   const renameTab = usePortusStore((s) => s.renameTab);
   const setActiveSection = usePortusStore((s) => s.setActiveSection);
-  const openHostInSftp = usePortusStore((s) => s.openHostInSftp);
   const focusPane = usePortusStore((s) => s.focusPane);
   const updateSplitRatio = usePortusStore((s) => s.updateSplitRatio);
   const closePane = usePortusStore((s) => s.closePane);
@@ -102,6 +103,12 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   const [inlineRenameValue, setInlineRenameValue] = useState("");
   const [renameModalTab, setRenameModalTab] = useState<TerminalTab | null>(null);
   const [modalRenameValue, setModalRenameValue] = useState("");
+  const [pendingClose, setPendingClose] = useState<
+    | { kind: "tab"; tabId: string; title: string; paneCount: number }
+    | { kind: "pane"; tabId: string; paneId: string; title: string }
+    | null
+  >(null);
+  const [closingTarget, setClosingTarget] = useState(false);
 
   const fontControlsRef = useRef<HTMLDivElement>(null);
   const tabBarRef = useRef<HTMLDivElement>(null);
@@ -195,9 +202,10 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
   const isMobileViewport =
     platform?.isMobile ||
     (typeof window !== "undefined" && window.innerWidth < 768);
-  const showVirtualKeyboard =
-    (keyboardOpen && Boolean(isMobileViewport)) ||
-    (showVkbOverride ?? Boolean(isMobileViewport));
+  const showVirtualKeyboard = shouldShowVirtualKeyboard(
+    showVkbOverride,
+    Boolean(isMobileViewport)
+  );
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null,
@@ -208,8 +216,6 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
     if (!activeTab) return null;
     return findSessionIdForPane(activeTab.root, activeTab.focusedPaneId);
   }, [activeTab]);
-
-  const focusedSession = focusedSessionId ? sessions[focusedSessionId] : null;
 
   const cycleCursorStyle = () => {
     const idx = CURSOR_STYLE_CYCLE.indexOf(cursorStyle);
@@ -267,11 +273,18 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
     );
   };
 
-  const handleQuickSftp = () => {
-    if (focusedSession?.hostId) {
-      openHostInSftp(focusedSession.hostId);
-    } else {
-      setActiveSection("sftp");
+  const handleConfirmClose = async () => {
+    if (!pendingClose) return;
+    setClosingTarget(true);
+    try {
+      if (pendingClose.kind === "tab") {
+        await closeTab(pendingClose.tabId);
+      } else {
+        await closePane(pendingClose.tabId, pendingClose.paneId);
+      }
+      setPendingClose(null);
+    } finally {
+      setClosingTarget(false);
     }
   };
 
@@ -304,28 +317,6 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
           <div className="liquid-glass-pill flex shrink-0 items-center gap-1 rounded-full p-1">
             <button
               type="button"
-              onClick={handleQuickSftp}
-              title={t("nav.sftp")}
-              aria-label={t("nav.sftp")}
-              className="rounded-full p-1.5 text-ink-secondary transition hover:bg-surface-hover hover:text-ink"
-            >
-              <FolderSync className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowVkbOverride(!showVirtualKeyboard)}
-              title={t("terminal.toggleVkb")}
-              aria-label={t("terminal.toggleVkb")}
-              className={`rounded-full p-1.5 transition ${
-                showVirtualKeyboard
-                  ? "bg-brand-soft text-brand-text"
-                  : "text-ink-secondary hover:bg-surface-hover hover:text-ink"
-              }`}
-            >
-              <Keyboard className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
               disabled={!activeTab}
               onClick={() => {
                 if (!activeTab) return;
@@ -340,6 +331,49 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
               className="rounded-full p-1.5 text-ink-secondary transition hover:bg-surface-hover hover:text-ink disabled:opacity-35"
             >
               <SplitSquareHorizontal className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!activeTab}
+              onClick={() => {
+                if (!activeTab) return;
+                handleOpenSplitPicker(
+                  activeTab.id,
+                  activeTab.focusedPaneId,
+                  "vertical"
+                );
+              }}
+              title={t("terminal.splitDown")}
+              aria-label={t("terminal.splitDown")}
+              className="rounded-full p-1.5 text-ink-secondary transition hover:bg-surface-hover hover:text-ink disabled:opacity-35"
+            >
+              <SplitSquareVertical className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setBroadcastEnabled(!broadcastEnabled)}
+              title={t("terminal.broadcastTitle")}
+              aria-label={t("terminal.broadcastTitle")}
+              className={`rounded-full p-1.5 transition ${
+                broadcastEnabled
+                  ? "bg-amber-500/15 text-amber-600 ring-1 ring-amber-500/40 dark:text-amber-300"
+                  : "text-ink-secondary hover:bg-surface-hover hover:text-ink"
+              }`}
+            >
+              <Radio className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowVkbOverride(!showVirtualKeyboard)}
+              title={t("terminal.toggleVkb")}
+              aria-label={t("terminal.toggleVkb")}
+              className={`rounded-full p-1.5 transition ${
+                showVirtualKeyboard
+                  ? "bg-brand-soft text-brand-text"
+                  : "text-ink-secondary hover:bg-surface-hover hover:text-ink"
+              }`}
+            >
+              <Keyboard className="h-3.5 w-3.5" />
             </button>
           </div>
         </div>
@@ -356,7 +390,7 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
               el.scrollLeft += e.deltaY;
             }
           }}
-          className="no-scrollbar portus-momentum-x flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-2"
+          className="no-scrollbar portus-momentum-x flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-0 md:pr-2"
         >
           {tabs.map((tab) => {
             const active = tab.id === activeTab?.id;
@@ -463,7 +497,12 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    void closeTab(tab.id);
+                    setPendingClose({
+                      kind: "tab",
+                      tabId: tab.id,
+                      title: tab.title,
+                      paneCount: collectPaneIds(tab.root).length,
+                    });
                   }}
                   className="ml-auto rounded-full p-0.5 text-ink-muted hover:bg-surface hover:text-ink"
                   title={t("terminal.closeTab")}
@@ -488,8 +527,8 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
           </button>
         </div>
 
-        {/* Workspace Controls */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        {/* Workspace Controls (desktop/tablet only; mobile uses top header pill) */}
+        <div className="hidden shrink-0 items-center gap-1.5 md:flex">
           <div
             ref={fontControlsRef}
             className="flex shrink-0 items-center rounded-full border border-line bg-surface p-0.5 shadow-sm"
@@ -681,7 +720,17 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
                   setStickyAlt(false);
                 }}
                 onFocusPane={(paneId) => focusPane(tab.id, paneId)}
-                onClosePane={(paneId) => void closePane(tab.id, paneId)}
+                onClosePane={(paneId) => {
+                  const sid = findSessionIdForPane(tab.root, paneId);
+                  const paneTitle =
+                    (sid && sessions[sid]?.title) || tab.title;
+                  setPendingClose({
+                    kind: "pane",
+                    tabId: tab.id,
+                    paneId,
+                    title: paneTitle,
+                  });
+                }}
                 onUpdateRatio={(splitId, ratio) =>
                   updateSplitRatio(tab.id, splitId, ratio)
                 }
@@ -690,6 +739,35 @@ export const TerminalWorkspace: React.FC<TerminalWorkspaceProps> = ({
           ))
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingClose)}
+        title={
+          pendingClose?.kind === "tab"
+            ? t("terminal.closeTabConfirmTitle")
+            : t("terminal.closePaneConfirmTitle")
+        }
+        message={
+          pendingClose?.kind === "tab"
+            ? t("terminal.closeTabConfirmMsg", {
+                title: pendingClose.title,
+                count: pendingClose.paneCount,
+              })
+            : pendingClose
+              ? t("terminal.closePaneConfirmMsg", {
+                  title: pendingClose.title,
+                })
+              : ""
+        }
+        confirmLabel={t("terminal.closeConfirmBtn")}
+        cancelLabel={t("common.cancel")}
+        tone="danger"
+        loading={closingTarget}
+        onConfirm={handleConfirmClose}
+        onCancel={() => {
+          if (!closingTarget) setPendingClose(null);
+        }}
+      />
 
       <VirtualKeyboardBar
         visible={showVirtualKeyboard && tabs.length > 0}

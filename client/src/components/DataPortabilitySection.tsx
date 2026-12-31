@@ -107,7 +107,7 @@ export const DataPortabilitySection: React.FC = () => {
   }> => {
     const input = {
       vault: buildSnapshot(),
-      appVersion: platform?.appVersion ?? "0.3.6",
+      appVersion: platform?.appVersion ?? "0.3.7",
       includeSnippets,
       includeTunnels,
       includeSettings,

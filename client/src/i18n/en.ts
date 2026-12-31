@@ -160,6 +160,12 @@ export const en = {
   "terminal.renameTabTitle": "Rename Tab",
   "terminal.renameTabPlaceholder": "Enter tab name...",
   "terminal.renameTabHint": "Double-click to rename",
+  "terminal.closeTabConfirmTitle": "Close Terminal Tab?",
+  "terminal.closeTabConfirmMsg": "Close tab \"{title}\" and disconnect {count} active session(s)?",
+  "terminal.closePaneConfirmTitle": "Close Terminal Session?",
+  "terminal.closePaneConfirmMsg": "Close terminal session \"{title}\" and disconnect?",
+  "terminal.closeConfirmBtn": "Close",
+  "terminal.openSftp": "Open SFTP",
 
   // Broadcast Bar
   "broadcast.label": "Broadcast ({active}/{total})",
@@ -190,6 +196,11 @@ export const en = {
   // SFTP
   "sftp.title": "SFTP File Manager",
   "sftp.selectHost": "Select SSH host...",
+  "sftp.searchHostPlaceholder": "Search hosts by name, IP, or group...",
+  "sftp.noMatchingHosts": "No matching hosts found",
+  "sftp.noHostsAvailable": "No saved hosts yet",
+  "sftp.connectedBadge": "Connected",
+  "sftp.ungrouped": "Ungrouped",
   "sftp.connect": "Connect SFTP",
   "sftp.reconnect": "Reconnect",
   "sftp.disconnect": "Disconnect",

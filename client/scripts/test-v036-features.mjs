@@ -296,21 +296,22 @@ const capConf = JSON.parse(fs.readFileSync(path.join(clientDir, "src-tauri/capab
 assert.equal(capConf.permissions.includes("core:window:allow-set-theme"), true);
 assert.equal(capConf.permissions.includes("core:window:allow-start-dragging"), true);
 
-// 8. Version 0.3.6 & package-lock.json sync checks
+// 8. Version >= 0.3.6 & package-lock.json sync checks
 const pkg = JSON.parse(fs.readFileSync(path.join(clientDir, "package.json"), "utf8"));
 const lock = JSON.parse(fs.readFileSync(path.join(clientDir, "package-lock.json"), "utf8"));
 const tauriConf = JSON.parse(fs.readFileSync(path.join(clientDir, "src-tauri/tauri.conf.json"), "utf8"));
 const cargoToml = fs.readFileSync(path.join(clientDir, "src-tauri/Cargo.toml"), "utf8");
 const webBackend = fs.readFileSync(path.join(srcDir, "lib/webBackend.ts"), "utf8");
 
-assert.equal(pkg.version, "0.3.6");
-assert.equal(lock.version, "0.3.6");
-assert.equal(lock.packages[""].version, "0.3.6");
-assert.equal(tauriConf.version, "0.3.6");
+const [maj, min, pat] = pkg.version.split(".").map(Number);
+assert.equal(maj > 0 || min > 3 || (min === 3 && pat >= 6), true, `Expected version >= 0.3.6, got ${pkg.version}`);
+assert.equal(lock.version, pkg.version);
+assert.equal(lock.packages[""].version, pkg.version);
+assert.equal(tauriConf.version, pkg.version);
 assert.equal(tauriConf.app.windows[0].titleBarStyle, "Overlay");
 assert.equal(tauriConf.app.windows[0].hiddenTitle, true);
 assert.equal(tauriConf.app.windows[0].backgroundColor, "#090b10");
-assert.match(cargoToml, /^version = "0\.3\.6"/m);
-assert.match(webBackend, /const APP_VERSION = "0\.3\.6";/);
+assert.equal(cargoToml.includes(`version = "${pkg.version}"`), true);
+assert.equal(webBackend.includes(`const APP_VERSION = "${pkg.version}";`), true);
 
-console.log("v0.3.6 terminal selection, inertia, vkb drag-reorder, pane snippets, tab rename, desktop frame, error sanitization, and version sync checks passed.");
+console.log(`v0.3.6 terminal selection, inertia, vkb drag-reorder, pane snippets, tab rename, desktop frame, error sanitization, and version (${pkg.version}) sync checks passed.`);

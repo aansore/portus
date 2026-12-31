@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -18,6 +18,7 @@ import {
 } from "../lib/scrollInertia";
 import { terminalWrite } from "../lib/tauri";
 import {
+  computeFlipDeltas,
   getArrowDirection,
   getVirtualKeyAriaLabel,
   reorderVirtualKeys,
@@ -152,6 +153,19 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   const keysStripRef = useRef<HTMLDivElement>(null);
   const velocityTrackerRef = useRef(new VelocityTracker(100, 3.8));
   const momentumRef = useRef<MomentumScroller | null>(null);
+  const pillRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
+  const flipCleanupTimersRef = useRef<Map<string, number>>(new Map());
+
+  const capturePillRects = useCallback(() => {
+    const next = new Map<string, DOMRect>();
+    for (const [k, el] of pillRefs.current.entries()) {
+      if (el) {
+        next.set(k, el.getBoundingClientRect());
+      }
+    }
+    prevRectsRef.current = next;
+  }, []);
 
   const draftKeysRef = useRef<string[] | null>(null);
   draftKeysRef.current = draftKeys;
@@ -461,6 +475,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       const base = draftKeysRef.current ?? settingsRef.current.virtualKeyboardKeys;
       const reordered = reorderVirtualKeys(base, drag.currentIndex, targetIdx);
       if (reordered !== base) {
+        capturePillRects();
         drag.currentIndex = targetIdx;
         draftKeysRef.current = reordered;
         setDraftKeys(reordered);
@@ -498,12 +513,60 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
       window.removeEventListener("pointerup", finishDrag);
       window.removeEventListener("pointercancel", finishDrag);
     };
-  }, [editorOpen]);
+  }, [editorOpen, capturePillRects]);
 
   const keys = settings.virtualKeyboardKeys;
   // Strictly honor the user's customized key order whether or not the soft keyboard is open.
   const displayKeys = keys;
   const activeOrderedKeys = draftKeys ?? keys;
+
+  // FLIP animation when active virtual keys are reordered, removed, or reset
+  useLayoutEffect(() => {
+    const prev = prevRectsRef.current;
+    if (!editorOpen || prev.size === 0) return;
+
+    const next = new Map<string, DOMRect>();
+    for (const [k, el] of pillRefs.current.entries()) {
+      if (el) {
+        next.set(k, el.getBoundingClientRect());
+      }
+    }
+    const deltas = computeFlipDeltas(prev, next);
+    prevRectsRef.current = new Map();
+
+    const timers = flipCleanupTimersRef.current;
+    for (const [k, { dx, dy }] of deltas.entries()) {
+      const el = pillRefs.current.get(k);
+      if (!el) continue;
+      const existingTimer = timers.get(k);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+      el.style.transition = "none";
+      el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      // Force layout reflow so the browser commits the starting transform before animating back.
+      void el.offsetWidth;
+      el.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+      el.style.transform = "";
+      const timer = window.setTimeout(() => {
+        timers.delete(k);
+        if (el.isConnected) {
+          el.style.transition = "";
+        }
+      }, 240);
+      timers.set(k, timer);
+    }
+  }, [activeOrderedKeys, editorOpen]);
+
+  useEffect(() => {
+    const timers = flipCleanupTimersRef.current;
+    return () => {
+      for (const id of timers.values()) {
+        window.clearTimeout(id);
+      }
+      timers.clear();
+    };
+  }, []);
 
   if (!visible) return null;
 
@@ -615,6 +678,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
 
   const handleRemoveOrderedKey = async (keyLabel: string) => {
     if (keys.length <= 1) return;
+    capturePillRects();
     await saveSettings({
       ...settings,
       virtualKeyboardKeys: keys.filter((k) => k !== keyLabel),
@@ -622,6 +686,7 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
   };
 
   const handleResetDefaults = async () => {
+    capturePillRects();
     await saveSettings({
       ...settings,
       virtualKeyboardKeys: [...DEFAULT_VIRTUAL_KEYS],
@@ -769,14 +834,21 @@ export const VirtualKeyboardBar: React.FC<VirtualKeyboardBarProps> = ({
                   return (
                     <div
                       key={k}
+                      ref={(node) => {
+                        if (node) {
+                          pillRefs.current.set(k, node);
+                        } else {
+                          pillRefs.current.delete(k);
+                        }
+                      }}
                       data-vkb-order-index={idx}
                       onContextMenu={(e) => e.preventDefault()}
                       onPointerDown={(e) => handleOrderPillPointerDown(idx, e)}
                       aria-label={ariaLabel}
                       title={ariaLabel}
-                      className={`portus-vkb-key inline-flex h-8 cursor-grab items-center gap-1 rounded-full border pl-2 pr-1 font-mono text-xs font-medium transition active:cursor-grabbing ${
+                      className={`portus-vkb-key inline-flex h-8 cursor-grab items-center gap-1 rounded-full border pl-2 pr-1 font-mono text-xs font-medium transition-[box-shadow,background-color,border-color,opacity] duration-150 will-change-transform active:cursor-grabbing ${
                         isDragged
-                          ? "z-10 scale-105 border-brand bg-brand text-white shadow-lg ring-2 ring-brand/40"
+                          ? "z-10 scale-105 border-brand bg-brand text-white shadow-xl ring-2 ring-brand/50"
                           : "border-brand/45 bg-brand-soft text-brand-text"
                       }`}
                     >
